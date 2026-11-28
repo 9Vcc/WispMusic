@@ -1,10 +1,11 @@
 use std::ops::Range;
+use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
     App, Context, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable,
-    FontWeight, Global, InteractiveElement, MouseButton, Render, SharedString, UTF16Selection,
-    Window, canvas, div, px,
+    FontWeight, Global, InteractiveElement, MouseButton, Render, SharedString, Task,
+    UTF16Selection, Window, canvas, div, px,
 };
 use i18n::t;
 use state::{ImportPhase, Wisp};
@@ -366,6 +367,9 @@ pub struct PlaylistText {
     text: String,
     focus: FocusHandle,
     selected: Range<usize>,
+    focused: bool,
+    caret_visible: bool,
+    blink: Option<Task<()>>,
 }
 
 impl PlaylistText {
@@ -374,13 +378,53 @@ impl PlaylistText {
             text: String::new(),
             focus: cx.focus_handle(),
             selected: 0..0,
+            focused: false,
+            caret_visible: false,
+            blink: None,
         }
+    }
+
+    fn wake_caret(&mut self) {
+        self.caret_visible = true;
+    }
+
+    fn set_focused(&mut self, focused: bool, cx: &mut Context<Self>) {
+        if self.focused == focused {
+            return;
+        }
+        self.focused = focused;
+        self.caret_visible = focused;
+        self.blink = None;
+        if focused {
+            self.blink = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(530))
+                        .await;
+                    if this
+                        .update(cx, |this, cx| {
+                            if !this.focused {
+                                this.blink = None;
+                                return;
+                            }
+                            this.caret_visible = !this.caret_visible;
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
+        cx.notify();
     }
 
     fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
         self.text.replace_range(self.selected.clone(), text);
         let end = self.selected.start + text.len();
         self.selected = end..end;
+        self.wake_caret();
         cx.notify();
     }
 
@@ -396,6 +440,7 @@ impl PlaylistText {
             self.text.replace_range(start..self.selected.start, "");
             self.selected = start..start;
         }
+        self.wake_caret();
         cx.notify();
     }
 }
@@ -459,6 +504,7 @@ impl EntityInputHandler for PlaylistText {
         self.text.replace_range(start..end, text);
         let caret = start + text.len();
         self.selected = caret..caret;
+        self.wake_caret();
         cx.notify();
     }
 
@@ -493,14 +539,29 @@ impl EntityInputHandler for PlaylistText {
 }
 
 impl Render for PlaylistText {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let entity = cx.entity();
         let focus = self.focus.clone();
+        let focused = self.focus.is_focused(window);
+        if focused != self.focused {
+            let entity = cx.entity();
+            cx.defer(move |cx| {
+                entity.update(cx, |this, cx| this.set_focused(focused, cx));
+            });
+        }
         let hint = self
             .text
             .is_empty()
             .then(|| t!("playlist-import-text-placeholder"));
+        let caret = || {
+            div()
+                .w(px(1.5))
+                .h(px(16.))
+                .mt(px(2.))
+                .flex_none()
+                .bg(theme.foreground)
+        };
         div()
             .id("playlist-import-text-area")
             .h(px(140.))
@@ -538,16 +599,27 @@ impl Render for PlaylistText {
                     window.focus(&this.focus, cx);
                 }),
             )
-            .when_some(hint, |this, hint| {
-                this.child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(hint),
-                )
-            })
-            .when(!self.text.is_empty(), |this| {
-                this.child(div().text_sm().child(self.text.clone()))
+            .child(if self.text.is_empty() {
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(2.))
+                    .when(focused && self.caret_visible, |this| this.child(caret()))
+                    .when_some(hint, |this, hint| {
+                        this.child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(hint),
+                        )
+                    })
+            } else {
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(px(2.))
+                    .child(div().text_sm().child(self.text.clone()))
+                    .when(focused && self.caret_visible, |this| this.child(caret()))
             })
             .child(
                 canvas(
