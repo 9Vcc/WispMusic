@@ -678,10 +678,10 @@ impl LibraryView {
     /// The shown section's table, framed like the artist page's when `framed` is true.
     fn listed(&self, framed: bool, cx: &App) -> AnyElement {
         match self.section {
-            Section::Songs => page::bleed(table(&self.songs), framed, cx),
-            Section::Albums => page::bleed(table(&self.albums), framed, cx),
-            Section::Playlists => page::bleed(table(&self.playlists), framed, cx),
-            Section::Artists => page::bleed(table(&self.artists), framed, cx),
+            Section::Songs => page::bleed(table(&self.songs), framed, false, cx),
+            Section::Albums => page::bleed(table(&self.albums), framed, true, cx),
+            Section::Playlists => page::bleed(table(&self.playlists), framed, true, cx),
+            Section::Artists => page::bleed(table(&self.artists), framed, true, cx),
         }
         .into_any_element()
     }

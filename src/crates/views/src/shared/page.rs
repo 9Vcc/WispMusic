@@ -185,8 +185,14 @@ pub(crate) fn bleed_width(window: &Window, cx: &App) -> Pixels {
 }
 
 /// Wraps a table that fills the page and draws the frame around it when `framed` is true. The
-/// table's width has to come from `bleed_width` so its rows match the frame.
-pub(crate) fn bleed<S: TableSource>(table: Table<S>, framed: bool, cx: &App) -> Div {
+/// table's width has to come from `bleed_width` so its rows match the frame. `at_top` marks a
+/// page with no header above the table, whose head reaches the sheet's rounded corners at rest.
+pub(crate) fn bleed<S: TableSource>(
+    table: Table<S>,
+    framed: bool,
+    at_top: bool,
+    cx: &App,
+) -> Div {
     let theme = cx.theme();
     div()
         .when(framed, |this| this.px(theme.metrics.inset))
@@ -195,7 +201,16 @@ pub(crate) fn bleed<S: TableSource>(table: Table<S>, framed: bool, cx: &App) -> 
                 .rounded(theme.radius)
                 .border_1()
                 .border_color(theme.border),
-            false => table.stuck_corners(inner_corners(cx)),
+            false => {
+                let corners = inner_corners(cx);
+                let table = table.stuck_corners(corners);
+                match at_top {
+                    true => table
+                        .rounded_tl(corners.top_left)
+                        .rounded_tr(corners.top_right),
+                    false => table,
+                }
+            }
         })
 }
 

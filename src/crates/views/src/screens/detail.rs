@@ -886,7 +886,7 @@ impl Render for DetailView {
                     .pt(inset)
                     .pb(inset)
                     .child(div().px(inset).child(self.header(window, cx)))
-                    .child(page::bleed(table(&self.table), framed, cx))
+                    .child(page::bleed(table(&self.table), framed, false, cx))
                     .children(self.notices(cx))
                     .child(div().px(inset).pt_10().children(rails)),
             )

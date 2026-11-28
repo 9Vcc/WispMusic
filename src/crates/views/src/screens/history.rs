@@ -208,7 +208,7 @@ impl Render for HistoryView {
             .pt(inset)
             .pb(inset)
             .child(div().px(inset).child(self.header(cx)))
-            .child(page::bleed(table(&self.table), framed, cx))
+            .child(page::bleed(table(&self.table), framed, false, cx))
             .when_some(note, |this, note| {
                 this.child(
                     div()
