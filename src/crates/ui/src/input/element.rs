@@ -308,11 +308,11 @@ impl Element for Text {
 impl Render for Input {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
-        let height = match (self.bare, self.compact) {
+        let height = self.height.unwrap_or(match (self.bare, self.compact) {
             (true, _) => theme.metrics.list_row,
             (false, true) => theme.metrics.control_small,
             (false, false) => theme.metrics.field,
-        };
+        });
         let radius = match self.tucked {
             true => crate::tucked(theme.radius, window),
             false => theme.radius,

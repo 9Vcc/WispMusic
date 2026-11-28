@@ -39,9 +39,11 @@ impl PlaylistImport {
             let entity = cx.new(|cx| Self {
                 open: false,
                 mode: Mode::Link,
-                link: cx.new(|cx| Input::new("playlist-import-link-placeholder", cx)),
+                link: cx
+                    .new(|cx| Input::new("playlist-import-link-placeholder", cx).height(px(42.))),
                 text: cx.new(|cx| PlaylistText::new(cx)),
-                name: cx.new(|cx| Input::new("playlist-import-name-placeholder", cx)),
+                name: cx
+                    .new(|cx| Input::new("playlist-import-name-placeholder", cx).height(px(42.))),
                 focus: cx.focus_handle(),
                 restore: None,
             });
