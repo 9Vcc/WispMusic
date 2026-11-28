@@ -1,13 +1,16 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use anyhow::Context as _;
 use gpui::{Context, Entity, Task};
 use music::{MusicApi, Playlist, external_playlist};
 use tokio::sync::mpsc;
 
-use crate::{Io, Library, Session, SessionEvent};
+use crate::{Io, Library, Session, SessionEvent, Shelf};
+
+const COVER_LIMIT: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ImportPhase {
@@ -16,6 +19,7 @@ pub enum ImportPhase {
     Parsing,
     Matching,
     Adding,
+    Cover,
     Finished,
     Failed,
     Cancelled,
@@ -33,12 +37,6 @@ pub struct ImportProgress {
     pub unmatched: usize,
     pub failed: usize,
     pub error: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-pub enum ImportTarget {
-    New(String),
-    Existing(String),
 }
 
 struct Outcome {
@@ -64,7 +62,10 @@ impl PlaylistImport {
     ) -> Self {
         cx.subscribe(&session, |this, _, event, cx| {
             if matches!(event, SessionEvent::SignedOut | SessionEvent::SignedIn) {
-                this.cancel(cx);
+                this.cancel();
+                this.task = None;
+                this.library
+                    .update(cx, |library, cx| library.end_playlist_import(cx));
                 this.progress = None;
                 cx.notify();
             }
@@ -88,21 +89,21 @@ impl PlaylistImport {
         self.progress.as_ref().is_some_and(|progress| {
             matches!(
                 progress.phase,
-                ImportPhase::Parsing | ImportPhase::Matching | ImportPhase::Adding
+                ImportPhase::Parsing
+                    | ImportPhase::Matching
+                    | ImportPhase::Adding
+                    | ImportPhase::Cover
             )
         })
     }
 
-    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+    pub fn cancel(&mut self) {
         if self.running() {
             self.cancel.store(true, Ordering::Relaxed);
             if let Some(progress) = &mut self.progress {
                 progress.phase = ImportPhase::Cancelled;
             }
-            self.library
-                .update(cx, |library, cx| library.end_playlist_import(cx));
         }
-        self.task = None;
     }
 
     pub fn dismiss(&mut self) {
@@ -111,7 +112,7 @@ impl PlaylistImport {
         }
     }
 
-    pub fn start(&mut self, input: String, target: ImportTarget, cx: &mut Context<Self>) {
+    pub fn start(&mut self, input: String, name: String, cx: &mut Context<Self>) {
         if self.running() {
             return;
         }
@@ -124,37 +125,17 @@ impl PlaylistImport {
             cx.notify();
             return;
         };
-        let existing = match &target {
-            ImportTarget::Existing(id) => self
-                .library
-                .read(cx)
-                .playlist(id)
-                .filter(|playlist| playlist.takes_tracks())
-                .cloned(),
-            ImportTarget::New(_) => None,
-        };
-        if matches!(target, ImportTarget::Existing(_)) && existing.is_none() {
-            self.progress = Some(ImportProgress {
-                phase: ImportPhase::Failed,
-                error: Some("choose an editable playlist".to_owned()),
-                ..Default::default()
-            });
-            cx.notify();
-            return;
-        }
-        let target_name = match &target {
-            ImportTarget::New(name) => name.clone(),
-            ImportTarget::Existing(_) => existing
-                .as_ref()
-                .map(|playlist| playlist.name.clone())
-                .unwrap_or_default(),
-        };
         let provider = self
             .session
             .read(cx)
             .provider_slug()
             .unwrap_or_default()
             .to_owned();
+        let cover_capable = self
+            .session
+            .read(cx)
+            .capabilities_of(Shelf::Streaming)
+            .playlist_covers;
         let library = self.library.clone();
         if !library.update(cx, |library, cx| library.begin_playlist_import(cx)) {
             self.progress = Some(ImportProgress {
@@ -169,7 +150,7 @@ impl PlaylistImport {
         self.cancel = cancel.clone();
         self.progress = Some(ImportProgress {
             phase: ImportPhase::Parsing,
-            target_name,
+            target_name: name.trim().to_owned(),
             ..Default::default()
         });
         let (sender, mut incoming) = mpsc::unbounded_channel();
@@ -177,9 +158,9 @@ impl PlaylistImport {
         let worker = io.spawn(run(
             client,
             input,
-            target,
-            existing,
+            name,
             provider,
+            cover_capable,
             cancel.clone(),
             sender,
         ));
@@ -212,9 +193,9 @@ impl PlaylistImport {
 async fn run(
     client: Arc<dyn MusicApi>,
     input: String,
-    target: ImportTarget,
-    existing: Option<Playlist>,
+    name: String,
     provider: String,
+    cover_capable: bool,
     cancel: Arc<AtomicBool>,
     updates: mpsc::UnboundedSender<ImportProgress>,
 ) -> anyhow::Result<Outcome> {
@@ -222,9 +203,9 @@ async fn run(
     let result = import(
         &client,
         &input,
-        target,
-        existing.as_ref(),
+        &name,
         &provider,
+        cover_capable,
         cancel,
         &updates,
         &mut progress,
@@ -251,9 +232,9 @@ async fn run(
 async fn import(
     client: &Arc<dyn MusicApi>,
     input: &str,
-    target: ImportTarget,
-    existing: Option<&Playlist>,
+    name: &str,
     provider: &str,
+    cover_capable: bool,
     cancel: Arc<AtomicBool>,
     updates: &mpsc::UnboundedSender<ImportProgress>,
     progress: &mut ImportProgress,
@@ -269,44 +250,32 @@ async fn import(
     progress.total = source.tracks.len();
     updates.send(progress.clone()).ok();
 
-    let (playlist_id, playlist) = match target {
-        ImportTarget::New(name) => {
-            let name = if name.trim().is_empty() {
-                if source.name.trim().is_empty() {
-                    i18n::t!("playlist-import-default-name").to_string()
-                } else {
-                    source.name.trim().to_owned()
-                }
-            } else {
-                name.trim().to_owned()
-            };
-            progress.target_name = name.clone();
-            let id = client.create_playlist(&name).await?;
-            let fetched = client
-                .playlist(&id)
-                .await
-                .ok()
-                .map(|detail| detail.playlist);
-            let playlist = fetched.unwrap_or_else(|| Playlist {
-                id: id.clone(),
-                name,
-                owned: true,
-                ..Default::default()
-            });
-            (id, playlist)
+    let name = if name.trim().is_empty() {
+        if source.name.trim().is_empty() {
+            i18n::t!("playlist-import-default-name").to_string()
+        } else {
+            source.name.trim().to_owned()
         }
-        ImportTarget::Existing(id) => {
-            let playlist = existing.cloned().context("target playlist disappeared")?;
-            (id, playlist)
-        }
+    } else {
+        name.trim().to_owned()
     };
+    progress.target_name = name.clone();
+    let playlist_id = client.create_playlist(&name).await?;
+    let fetched = client
+        .playlist(&playlist_id)
+        .await
+        .ok()
+        .map(|detail| detail.playlist);
+    let mut playlist = fetched.unwrap_or_else(|| Playlist {
+        id: playlist_id.clone(),
+        name,
+        owned: true,
+        ..Default::default()
+    });
+
     let mut known = HashSet::new();
-    if existing.is_some() {
-        if let Ok(tracks) = client.playlist_tracks(&playlist_id).await {
-            known.extend(tracks.into_iter().filter_map(|track| track.id));
-        }
-    }
     let mut added = Vec::new();
+    let mut covers = Vec::new();
     let mut order: Vec<usize> = (0..source.tracks.len()).collect();
     if provider == "kugou" {
         order.reverse();
@@ -337,7 +306,7 @@ async fn import(
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
         if cancel.load(Ordering::Relaxed) {
             progress.phase = ImportPhase::Cancelled;
@@ -346,6 +315,7 @@ async fn import(
         match matched {
             Some(found) => {
                 let track = found.track;
+                let cover = track.cover.clone();
                 match track.id {
                     None => progress.unmatched += 1,
                     Some(track_id) if known.contains(&track_id) => progress.unmatched += 1,
@@ -355,6 +325,9 @@ async fn import(
                             Ok(()) => {
                                 known.insert(track_id.clone());
                                 added.push(track_id);
+                                if let Some(cover) = cover {
+                                    covers.push(cover);
+                                }
                                 progress.success += 1;
                             }
                             Err(error) => {
@@ -375,5 +348,55 @@ async fn import(
         progress.done = position + 1;
         updates.send(progress.clone()).ok();
     }
+
+    if cover_capable
+        && !covers.is_empty()
+        && progress.error.is_none()
+        && !cancel.load(Ordering::Relaxed)
+    {
+        progress.phase = ImportPhase::Cover;
+        progress.current.clear();
+        updates.send(progress.clone()).ok();
+        if let Err(error) = set_random_cover(client, &playlist_id, &covers).await {
+            log::warn!("playlist import: cannot set cover: {error:#}");
+        } else if let Ok(detail) = client.playlist(&playlist_id).await
+            && let Some(cover) = detail.playlist.cover
+        {
+            playlist.cover = Some(cover);
+        }
+    }
     Ok(Outcome { playlist, added })
+}
+
+async fn set_random_cover(
+    client: &Arc<dyn MusicApi>,
+    playlist_id: &str,
+    covers: &[String],
+) -> anyhow::Result<()> {
+    let cover = &covers[fastrand::usize(..covers.len())];
+    let mut url = reqwest::Url::parse(cover).context("invalid song cover URL")?;
+    if url.scheme() == "http" {
+        url.set_scheme("https")
+            .map_err(|_| anyhow::anyhow!("cannot secure cover URL"))?;
+    }
+    let http = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36")
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .build()?;
+    let response = http.get(url).send().await?;
+    if !response.status().is_success() {
+        anyhow::bail!("cover server returned {}", response.status());
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length as usize > COVER_LIMIT)
+    {
+        anyhow::bail!("song cover is too large");
+    }
+    let bytes = response.bytes().await?;
+    if bytes.len() > COVER_LIMIT {
+        anyhow::bail!("song cover is too large");
+    }
+    client.set_playlist_cover(playlist_id, Some(&bytes)).await
 }

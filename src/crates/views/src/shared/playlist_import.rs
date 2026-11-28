@@ -2,14 +2,14 @@ use std::ops::Range;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, Global,
-    InteractiveElement, MouseButton, Render, SharedString, UTF16Selection, Window, canvas, div, px,
+    App, Context, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable,
+    FontWeight, Global, InteractiveElement, MouseButton, Render, SharedString, UTF16Selection,
+    Window, canvas, div, px,
 };
 use i18n::t;
-use state::{ImportPhase, ImportTarget, Wisp};
+use state::{ImportPhase, Wisp};
 use ui::{
-    ActiveTheme as _, Button, Dismiss, Dropdown, FORM_CONTEXT, INPUT_CONTEXT, Input, Modal, Paste,
-    TabBar,
+    ActiveTheme as _, Button, Dismiss, FORM_CONTEXT, INPUT_CONTEXT, Input, Modal, Paste, TabBar,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -18,20 +18,12 @@ enum Mode {
     Text,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Target {
-    New,
-    Existing,
-}
-
 pub struct PlaylistImport {
     open: bool,
     mode: Mode,
-    target: Target,
     link: Entity<Input>,
     text: Entity<PlaylistText>,
     name: Entity<Input>,
-    selected: Option<String>,
     focus: FocusHandle,
     restore: Option<FocusHandle>,
 }
@@ -46,11 +38,9 @@ impl PlaylistImport {
             let entity = cx.new(|cx| Self {
                 open: false,
                 mode: Mode::Link,
-                target: Target::New,
                 link: cx.new(|cx| Input::new("playlist-import-link-placeholder", cx)),
                 text: cx.new(|cx| PlaylistText::new(cx)),
                 name: cx.new(|cx| Input::new("playlist-import-name-placeholder", cx)),
-                selected: None,
                 focus: cx.focus_handle(),
                 restore: None,
             });
@@ -81,143 +71,83 @@ impl PlaylistImport {
         cx.notify();
     }
 
+    fn can_start(&self, cx: &App) -> bool {
+        match self.mode {
+            Mode::Link => !self.link.read(cx).text().trim().is_empty(),
+            Mode::Text => !self.text.read(cx).text.trim().is_empty(),
+        }
+    }
+
     fn start(&mut self, cx: &mut Context<Self>) {
+        if !self.can_start(cx) {
+            return;
+        }
         let input = match self.mode {
             Mode::Link => self.link.read(cx).text().trim().to_owned(),
             Mode::Text => self.text.read(cx).text.clone(),
         };
-        if input.trim().is_empty() {
-            return;
-        }
-        let target = match self.target {
-            Target::New => ImportTarget::New(self.name.read(cx).text().trim().to_owned()),
-            Target::Existing => ImportTarget::Existing(self.selected.clone().unwrap_or_default()),
-        };
+        let name = self.name.read(cx).text().trim().to_owned();
         let import = Wisp::global(cx).playlist_import.clone();
-        import.update(cx, |import, cx| import.start(input, target, cx));
+        import.update(cx, |import, cx| import.start(input, name, cx));
         cx.notify();
     }
 
-    fn input(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    fn input(&self, cx: &mut Context<Self>) -> gpui::Div {
         let theme = *cx.theme();
         let mode = self.mode;
         let source = div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_3()
             .child(
-                TabBar::new("playlist-import-mode")
-                    .name(t!("playlist-import-source"))
-                    .items([
-                        Button::new("playlist-import-link")
-                            .label(t!("playlist-import-link"))
-                            .small()
-                            .selected(mode == Mode::Link)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.mode = Mode::Link;
-                                cx.notify();
-                            })),
-                        Button::new("playlist-import-text")
-                            .label(t!("playlist-import-text"))
-                            .small()
-                            .selected(mode == Mode::Text)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.mode = Mode::Text;
-                                cx.notify();
-                            })),
-                    ]),
+                TabBar::new("playlist-import-mode").items([
+                    Button::new("playlist-import-link")
+                        .label(t!("playlist-import-link"))
+                        .small()
+                        .flex_1()
+                        .selected(mode == Mode::Link)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.mode = Mode::Link;
+                            cx.notify();
+                        })),
+                    Button::new("playlist-import-text")
+                        .label(t!("playlist-import-text"))
+                        .small()
+                        .flex_1()
+                        .selected(mode == Mode::Text)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.mode = Mode::Text;
+                            cx.notify();
+                        })),
+                ]),
             )
             .child(match mode {
                 Mode::Link => self.link.clone().into_any_element(),
                 Mode::Text => self.text.clone().into_any_element(),
             });
-        let target = self.target;
-        let playlists = Wisp::global(cx)
-            .library
-            .read(cx)
-            .editable_streaming_playlists();
-        if self
-            .selected
-            .as_ref()
-            .is_none_or(|id| !playlists.iter().any(|playlist| &playlist.id == id))
-        {
-            self.selected = playlists.first().map(|playlist| playlist.id.clone());
-        }
-        let selected_name = playlists
-            .iter()
-            .find(|playlist| Some(&playlist.id) == self.selected.as_ref())
-            .map(|playlist| playlist.name.clone())
-            .unwrap_or_default();
-        let anchor = Button::new("playlist-import-target")
-            .label(if selected_name.is_empty() {
-                t!("playlist-import-no-target")
-            } else {
-                SharedString::from(selected_name)
-            })
-            .outline()
-            .flex_1();
-        let choices = playlists
-            .iter()
-            .enumerate()
-            .map(|(index, playlist)| {
-                let id = playlist.id.clone();
-                Button::new(("playlist-import-choice", index))
-                    .label(playlist.name.clone())
-                    .flex_1()
-                    .selected(self.selected.as_ref() == Some(&id))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = Some(id.clone());
-                        cx.notify();
-                    }))
-            })
-            .collect::<Vec<_>>();
-        let target_picker = Dropdown::new("playlist-import-target-picker", anchor).when(
-            !choices.is_empty(),
-            |dropdown| {
-                dropdown.child(
-                    div()
-                        .w(px(360.))
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .children(choices),
-                )
-            },
-        );
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_4()
             .child(source)
             .child(
-                TabBar::new("playlist-import-target-mode")
-                    .name(t!("playlist-import-target"))
-                    .items([
-                        Button::new("playlist-import-new")
-                            .label(t!("playlist-import-new"))
-                            .small()
-                            .selected(target == Target::New)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.target = Target::New;
-                                cx.notify();
-                            })),
-                        Button::new("playlist-import-existing")
-                            .label(t!("playlist-import-existing"))
-                            .small()
-                            .selected(target == Target::Existing)
-                            .disabled(playlists.is_empty())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.target = Target::Existing;
-                                cx.notify();
-                            })),
-                    ]),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(t!("playlist-import-name-label")),
+                    )
+                    .child(self.name.clone()),
             )
-            .child(match self.target {
-                Target::New => self.name.clone().into_any_element(),
-                Target::Existing => target_picker.into_any_element(),
-            })
             .child(
                 div()
+                    .p_3()
+                    .rounded(theme.radius)
+                    .bg(theme.foreground.opacity(0.04))
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(t!("playlist-import-hint")),
@@ -231,12 +161,13 @@ impl PlaylistImport {
         };
         let running = matches!(
             progress.phase,
-            ImportPhase::Parsing | ImportPhase::Matching | ImportPhase::Adding
+            ImportPhase::Parsing | ImportPhase::Matching | ImportPhase::Adding | ImportPhase::Cover
         );
         let phase = match progress.phase {
             ImportPhase::Parsing => t!("playlist-import-parsing"),
             ImportPhase::Matching => t!("playlist-import-matching"),
             ImportPhase::Adding => t!("playlist-import-adding"),
+            ImportPhase::Cover => t!("playlist-import-cover"),
             ImportPhase::Finished => t!("playlist-import-finished"),
             ImportPhase::Cancelled => t!("playlist-import-cancelled"),
             ImportPhase::Failed => t!("playlist-import-failed"),
@@ -250,14 +181,19 @@ impl PlaylistImport {
         div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_4()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(phase)
-                    .child(SharedString::from(format!("{percent}%"))),
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(phase))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(SharedString::from(format!("{percent}%"))),
+                    ),
             )
             .child(
                 div()
@@ -273,35 +209,46 @@ impl PlaylistImport {
                             .w(gpui::relative(percent as f32 / 100.0)),
                     ),
             )
-            .when(!progress.source_name.is_empty(), |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!(
-                            "{} · {}",
-                            t!("playlist-import-source"),
-                            progress.source_name
-                        )),
-                )
-            })
-            .when(!progress.target_name.is_empty(), |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!(
-                            "{} · {}",
-                            t!("playlist-import-target"),
-                            progress.target_name
-                        )),
-                )
-            })
+            .when(
+                !progress.source_name.is_empty() || !progress.target_name.is_empty(),
+                |this| {
+                    this.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .when(!progress.source_name.is_empty(), |this| {
+                                this.child(
+                                    div().text_xs().text_color(theme.muted_foreground).child(
+                                        format!(
+                                            "{} · {}",
+                                            t!("playlist-import-source"),
+                                            progress.source_name
+                                        ),
+                                    ),
+                                )
+                            })
+                            .when(!progress.target_name.is_empty(), |this| {
+                                this.child(
+                                    div().text_xs().text_color(theme.muted_foreground).child(
+                                        format!(
+                                            "{} · {}",
+                                            t!("playlist-import-target"),
+                                            progress.target_name
+                                        ),
+                                    ),
+                                )
+                            }),
+                    )
+                },
+            )
             .when(!progress.current.is_empty(), |this| {
                 this.child(
                     div()
+                        .p_3()
+                        .rounded(theme.radius)
+                        .bg(theme.foreground.opacity(0.04))
                         .text_sm()
-                        .text_color(theme.muted_foreground)
                         .child(progress.current.clone()),
                 )
             })
@@ -332,9 +279,13 @@ impl Render for PlaylistImport {
         let running = progress.as_ref().is_some_and(|progress| {
             matches!(
                 progress.phase,
-                ImportPhase::Parsing | ImportPhase::Matching | ImportPhase::Adding
+                ImportPhase::Parsing
+                    | ImportPhase::Matching
+                    | ImportPhase::Adding
+                    | ImportPhase::Cover
             )
         });
+        let can_start = progress.is_none() && self.can_start(cx);
         let body = if progress.is_some() {
             self.progress(cx)
         } else {
@@ -352,7 +303,7 @@ impl Render for PlaylistImport {
             .child(
                 Modal::new("playlist-import", t!("playlist-import-title"))
                     .detail(t!("playlist-import-detail"))
-                    .w(px(480.))
+                    .w(px(460.))
                     .child(body)
                     .when(!running && progress.is_none(), |modal| {
                         modal.action(
@@ -369,6 +320,7 @@ impl Render for PlaylistImport {
                             Button::new("start-playlist-import")
                                 .primary()
                                 .label(t!("playlist-import-start"))
+                                .disabled(!can_start)
                                 .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
                         )
                     })
@@ -379,7 +331,7 @@ impl Render for PlaylistImport {
                                 .label(t!("common-cancel"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     let import = Wisp::global(cx).playlist_import.clone();
-                                    import.update(cx, |import, cx| import.cancel(cx));
+                                    import.update(cx, |import, _| import.cancel());
                                     this.close(window, cx);
                                 })),
                         )

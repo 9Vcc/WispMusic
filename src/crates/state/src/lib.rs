@@ -65,7 +65,7 @@ pub use playback::{
     Origin, PlayMode, Playback, PlaybackState, PositionTick, Sleep, Unreachable, VOLUME_STEP,
     Whence,
 };
-pub use playlist_import::{ImportPhase, ImportProgress, ImportTarget, PlaylistImport};
+pub use playlist_import::{ImportPhase, ImportProgress, PlaylistImport};
 pub use plugins::{Plugins, PluginsEvent};
 pub use profile::Profile;
 pub use queue::{

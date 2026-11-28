@@ -3467,15 +3467,6 @@ impl Library {
             .find(|playlist| playlist.id == id)
     }
 
-    pub fn editable_streaming_playlists(&self) -> Vec<Playlist> {
-        self.state(Shelf::Streaming)
-            .playlists()
-            .iter()
-            .filter(|playlist| playlist.takes_tracks())
-            .cloned()
-            .collect()
-    }
-
     pub fn record_imported_playlist(
         &mut self,
         playlist: Playlist,
