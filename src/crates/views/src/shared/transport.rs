@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use gpui::accesskit::Toggled;
 use gpui::prelude::*;
-use gpui::{App, Entity, Global, SharedString, div};
+use gpui::{App, Entity, Global, SharedString, div, px};
 use i18n::t;
 use state::{PlayMode, Playback, Wisp};
 use ui::{ActiveTheme as _, Button, Side};
@@ -114,7 +114,7 @@ pub(crate) fn like(track: Option<&music::Track>, playback: &Entity<Playback>, cx
 pub(crate) fn transport(playback: &Entity<Playback>, big: bool, cx: &App) -> impl IntoElement {
     let frosted = big && ambient::shown(cx);
 
-    controls(playback, big, frosted, cx).child(climax(playback, frosted, cx))
+    controls(playback, big, frosted, cx).child(climax(playback, big, frosted, cx))
 }
 
 /// The transport without the climax button, for a bar whose climax key sits elsewhere.
@@ -126,21 +126,30 @@ fn controls(playback: &Entity<Playback>, big: bool, frosted: bool, cx: &App) -> 
     div()
         .flex()
         .items_center()
-        .gap_2()
-        .child(previous(playback, frosted, cx))
+        .gap(px(match big {
+            true => 12.,
+            false => 8.,
+        }))
+        .child(previous(playback, big, frosted, cx))
         .child(toggle(playback, big, frosted, cx))
-        .child(next(playback, frosted, cx))
+        .child(next(playback, big, frosted, cx))
 }
 
 /// Jumps to the next climax start, or back to the first once the track has passed them all.
-pub(crate) fn climax(playback: &Entity<Playback>, frosted: bool, cx: &App) -> Button {
+pub(crate) fn climax(
+    playback: &Entity<Playback>,
+    big: bool,
+    frosted: bool,
+    cx: &App,
+) -> Button {
     let enabled = !Wisp::global(cx).climax.read(cx).marks().is_empty();
     let playback = playback.clone();
 
     Button::new("jump-climax")
         .ghost()
         .when(frosted, Button::frosted)
-        .small()
+        .when(!big, Button::small)
+        .when(big, |this| this.icon_size(px(20.)))
         .icon("icons/flame.svg")
         .tooltip_above("player-climax")
         .disabled(!enabled)
@@ -171,6 +180,7 @@ pub(crate) fn toggle(playback: &Entity<Playback>, big: bool, frosted: bool, cx: 
         .ghost()
         .when(frosted, Button::frosted)
         .when(!big, Button::small)
+        .when(big, |this| this.icon_size(px(20.)))
         .icon(icon)
         .tooltip_above(tooltip)
         .disabled(idle)
@@ -239,7 +249,12 @@ pub(crate) fn play_mode(playback: &Entity<Playback>, frosted: bool, cx: &App) ->
         })
 }
 
-pub(crate) fn previous(playback: &Entity<Playback>, frosted: bool, cx: &App) -> Button {
+pub(crate) fn previous(
+    playback: &Entity<Playback>,
+    big: bool,
+    frosted: bool,
+    cx: &App,
+) -> Button {
     let queue = playback.read(cx).shown_queue(cx);
     let enabled = !queue.editable() || queue.sections.current || queue.sections.past > 0;
     let playback = playback.clone();
@@ -247,7 +262,8 @@ pub(crate) fn previous(playback: &Entity<Playback>, frosted: bool, cx: &App) -> 
     Button::new("previous")
         .ghost()
         .when(frosted, Button::frosted)
-        .small()
+        .when(!big, Button::small)
+        .when(big, |this| this.icon_size(px(20.)))
         .icon("icons/skip-back.svg")
         .belt(Side::Left)
         .tooltip_above("player-previous")
@@ -257,7 +273,12 @@ pub(crate) fn previous(playback: &Entity<Playback>, frosted: bool, cx: &App) -> 
         })
 }
 
-pub(crate) fn next(playback: &Entity<Playback>, frosted: bool, cx: &App) -> Button {
+pub(crate) fn next(
+    playback: &Entity<Playback>,
+    big: bool,
+    frosted: bool,
+    cx: &App,
+) -> Button {
     let queue = playback.read(cx).shown_queue(cx);
     // 最后一首上仍可点：列表循环/随机回绕，顺序模式由播放层处理。
     let enabled = !queue.editable() || queue.sections.current || queue.sections.upcoming > 0;
@@ -266,7 +287,8 @@ pub(crate) fn next(playback: &Entity<Playback>, frosted: bool, cx: &App) -> Butt
     Button::new("next")
         .ghost()
         .when(frosted, Button::frosted)
-        .small()
+        .when(!big, Button::small)
+        .when(big, |this| this.icon_size(px(20.)))
         .icon("icons/skip-forward.svg")
         .belt(Side::Right)
         .tooltip_above("player-next")

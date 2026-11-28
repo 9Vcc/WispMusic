@@ -745,9 +745,9 @@ impl MiniPlayer {
                                         .justify_center()
                                         .invisible()
                                         .group_hover("mini-info", |style| style.visible())
-                                        .child(previous(&self.playback, false, cx))
+                                        .child(previous(&self.playback, false, false, cx))
                                         .child(toggle(&self.playback, false, false, cx))
-                                        .child(next(&self.playback, false, cx)),
+                                        .child(next(&self.playback, false, false, cx)),
                                 )
                             }),
                     )
@@ -933,9 +933,9 @@ impl MiniPlayer {
             .gap(px(4.))
             .px(px(ROW_PAD))
             .pt(px(2.))
-            .child(previous(&self.playback, false, cx))
+            .child(previous(&self.playback, false, false, cx))
             .child(toggle(&self.playback, false, false, cx))
-            .child(next(&self.playback, false, cx))
+            .child(next(&self.playback, false, false, cx))
             .child(div().flex_1())
             .child(
                 Button::new("mini-mute")

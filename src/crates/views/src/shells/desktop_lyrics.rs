@@ -1406,9 +1406,9 @@ impl DesktopLyric {
             .border_color(white().opacity(0.15))
             .bg(black().opacity(0.45))
             .p(px(2.))
-            .child(previous(&self.playback, false, cx).tint(white()))
+            .child(previous(&self.playback, false, false, cx).tint(white()))
             .child(toggle(&self.playback, false, false, cx).tint(white()))
-            .child(next(&self.playback, false, cx).tint(white()))
+            .child(next(&self.playback, false, false, cx).tint(white()))
             .into_any_element()
     }
 

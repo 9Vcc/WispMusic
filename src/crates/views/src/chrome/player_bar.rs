@@ -1315,7 +1315,7 @@ impl Render for PlayerBar {
                             .bottom_0()
                             .flex()
                             .items_center()
-                            .child(climax(&self.playback, false, cx)),
+                            .child(climax(&self.playback, false, false, cx)),
                     );
                 let column = div().flex().flex_col().items_center();
                 let column = match floating {
