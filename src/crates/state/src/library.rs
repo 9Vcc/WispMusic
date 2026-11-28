@@ -1295,6 +1295,8 @@ pub struct Library {
     session: Entity<Session>,
     io: Io,
     playlist_task: Option<Task<()>>,
+    /// Blocks playlist mutations and order writes while an external import adds tracks.
+    importing: bool,
     /// Reads the streaming playlists again after one changed elsewhere, without the rest of
     /// the shelf.
     relisting: Option<Task<()>>,
@@ -1450,6 +1452,7 @@ impl Library {
             session,
             io,
             playlist_task: None,
+            importing: false,
             relisting: None,
             pin_targets_task: None,
             pin_task: None,
@@ -2927,7 +2930,27 @@ impl Library {
 
     /// Whether a playlist change is running, so another one cannot start yet.
     pub fn playlist_busy(&self) -> bool {
-        self.playlist_task.is_some()
+        self.playlist_task.is_some() || self.importing
+    }
+
+    pub fn begin_playlist_import(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.playlist_busy() {
+            return false;
+        }
+        self.importing = true;
+        cx.notify();
+        true
+    }
+
+    pub fn end_playlist_import(&mut self, cx: &mut Context<Self>) {
+        if !self.importing {
+            return;
+        }
+        self.importing = false;
+        if !self.reorders.is_empty() {
+            self.arm_reorders(Duration::ZERO, cx);
+        }
+        cx.notify();
     }
 
     /// Writes the next pending order after `after`, replacing any write already waiting.
@@ -2944,7 +2967,7 @@ impl Library {
 
     /// Writes one playlist's pending order, or tries again shortly when another change runs.
     fn write_reorder(&mut self, cx: &mut Context<Self>) {
-        if self.playlist_task.is_some() {
+        if self.playlist_busy() {
             self.arm_reorders(REORDER_RETRY, cx);
             return;
         }
@@ -3444,6 +3467,18 @@ impl Library {
             .find(|playlist| playlist.id == id)
     }
 
+    pub fn record_imported_playlist(
+        &mut self,
+        playlist: Playlist,
+        added: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        self.insert_playlist(playlist.clone(), cx);
+        if !added.is_empty() {
+            self.note_added(&playlist.id, added.to_vec(), cx);
+        }
+    }
+
     fn playlists_mut(&mut self, id: &str) -> Option<&mut Rows<Playlist>> {
         self.held_mut(Shelf::of(id))
             .ready_mut()
@@ -3499,7 +3534,7 @@ impl Library {
             invalidated,
             shelf,
         } = mutation_info;
-        if self.playlist_task.is_some() {
+        if self.playlist_busy() {
             log::warn!("library: cannot {action} while another change is running");
             Toasts::show(Outcome::Failed, "toast-playlist-busy", cx);
             on_result(self, Err(()), cx);

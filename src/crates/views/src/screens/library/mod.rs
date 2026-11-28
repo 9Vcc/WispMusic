@@ -1399,6 +1399,17 @@ impl Tooled for LibraryView {
 
         let mut tools = Vec::new();
         tools.extend(create);
+        tools.extend((self.section == Section::Playlists).then(|| {
+            Button::new("import-external-playlist")
+                .icon("icons/file-music.svg")
+                .tooltip("menu-import-external-playlist")
+                .small()
+                .ghost()
+                .on_click(|_, window, cx| {
+                    crate::shared::playlist_import::PlaylistImport::open(window, cx);
+                })
+                .into_any_element()
+        }));
         let switchable = !self.section.listing();
         tools.extend(switchable.then(|| {
             tools::views(&self.popovers, self.mode(), move |mode, cx| {

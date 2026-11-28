@@ -391,6 +391,7 @@ pub struct Input {
     /// The Fluent key of what a screen reader calls the field, when that differs from its hint.
     name: Option<SharedString>,
     icon: Option<SharedString>,
+    height: Option<Pixels>,
     compact: bool,
     tucked: bool,
     blurred: bool,
@@ -442,6 +443,7 @@ impl Input {
             hint: hint.into(),
             name: None,
             icon: None,
+            height: None,
             compact: false,
             tucked: false,
             blurred: false,
@@ -477,6 +479,11 @@ impl Input {
 
     pub fn compact(mut self) -> Self {
         self.compact = true;
+        self
+    }
+
+    pub fn height(mut self, height: Pixels) -> Self {
+        self.height = Some(height);
         self
     }
 
