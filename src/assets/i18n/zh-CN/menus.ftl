@@ -1,6 +1,7 @@
 # track menu
 menu-new-playlist = 新建播放列表
 menu-import-playlist = 导入播放列表…
+menu-import-external-playlist = 导入外部歌单…
 menu-edit-tags = 编辑标签
 menu-no-playlists = 没有播放列表
 menu-search-playlists = 搜索播放列表
@@ -78,6 +79,31 @@ menu-add-to-playlist = 添加到歌单
 menu-add-tracks-to-playlist = 把 { $count } 首歌加入歌单
 menu-new-smart-playlist = 新建智能歌单
 menu-smart-playlist-rules = 智能规则
+
+# external playlist import
+playlist-import-title = 导入外部歌单
+playlist-import-detail = 读取网易云、QQ 音乐、酷狗歌单或文本，在当前音源中匹配歌曲。
+playlist-import-source = 来源
+playlist-import-link = 歌单链接
+playlist-import-text = 文本歌单
+playlist-import-link-placeholder = 粘贴歌单链接
+playlist-import-text-placeholder = 每行一首，支持“歌手 - 歌名”
+playlist-import-target = 目标
+playlist-import-new = 新建歌单
+playlist-import-existing = 已有歌单
+playlist-import-name-placeholder = 新歌单名称（留空使用来源名称）
+playlist-import-default-name = 导入的歌单
+playlist-import-no-target = 没有可写入的歌单
+playlist-import-hint = 仅支持公开歌单。匹配失败的歌曲会跳过，已导入的歌曲会保留。
+playlist-import-start = 开始导入
+playlist-import-background = 后台运行
+playlist-import-parsing = 正在读取歌单
+playlist-import-matching = 正在匹配歌曲
+playlist-import-adding = 正在写入歌单
+playlist-import-finished = 导入完成
+playlist-import-failed = 导入失败
+playlist-import-cancelled = 已停止，已导入的歌曲会保留
+playlist-import-summary = 成功 { $success } · 未匹配 { $unmatched } · 失败 { $failed }
 smart-rules-create-title = 新建智能歌单
 smart-rules-edit-title = 智能规则
 smart-rules-loading = 正在从服务器读取规则…

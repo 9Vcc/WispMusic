@@ -6,6 +6,7 @@ pub mod convert;
 pub mod cover;
 pub mod credentials;
 pub mod escape;
+pub mod external_playlist;
 mod japanese;
 pub mod link;
 mod models;

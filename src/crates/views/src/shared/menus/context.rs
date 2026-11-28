@@ -1459,6 +1459,13 @@ pub(crate) fn new_playlist_menu(
                     SmartPlaylistEditor::open(SmartEdit::Create { shelf }, window, cx);
                 })
         }))
+        .items((!shelf.local()).then(|| {
+            MenuItem::new("import-external-playlist", t!("menu-import-external-playlist"))
+                .icon("icons/list-plus.svg")
+                .on_click(|_, window, cx| {
+                    crate::shared::playlist_import::PlaylistImport::open(window, cx);
+                })
+        }))
         .item(
             MenuItem::new("import-playlist", t!("menu-import-playlist"))
                 .icon("icons/file-music.svg")

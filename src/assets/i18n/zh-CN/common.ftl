@@ -6,6 +6,7 @@ common-unknown = 未知
 common-not-provided = 未提供
 common-not-available = 不可用
 common-cancel = 取消
+common-close = 关闭
 common-save = 保存
 common-delete = 删除
 common-play = 播放

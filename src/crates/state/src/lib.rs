@@ -18,6 +18,7 @@ mod outputs;
 mod overload;
 mod pins;
 mod playback;
+mod playlist_import;
 mod plugins;
 mod profile;
 mod queue;
@@ -64,6 +65,7 @@ pub use playback::{
     Origin, PlayMode, Playback, PlaybackState, PositionTick, Sleep, Unreachable, VOLUME_STEP,
     Whence,
 };
+pub use playlist_import::{ImportPhase, ImportProgress, ImportTarget, PlaylistImport};
 pub use plugins::{Plugins, PluginsEvent};
 pub use profile::Profile;
 pub use queue::{
@@ -210,6 +212,7 @@ pub struct Wisp {
     pub climax: Entity<Climax>,
     pub equalizer: Entity<Equalizer>,
     pub library: Entity<Library>,
+    pub playlist_import: Entity<PlaylistImport>,
     pub links: Entity<Links>,
     pub history: Entity<History>,
     pub lyrics: Entity<Lyrics>,
@@ -371,6 +374,7 @@ pub fn init(
     let wake = cx.new(|cx| Wake::new(settings.clone(), playback.clone(), io.clone(), cx));
     let links = cx.new(|cx| Links::new(session.clone(), settings.clone(), cx));
     let control = cx.new(|cx| Control::new(session.clone(), playback.clone(), library.clone(), cx));
+    let playlist_import = cx.new(|cx| PlaylistImport::new(library.clone(), session.clone(), io.clone(), cx));
 
     cx.set_global(Wisp {
         session,
@@ -379,6 +383,7 @@ pub fn init(
         climax,
         equalizer,
         library,
+        playlist_import,
         links,
         history,
         lyrics,
