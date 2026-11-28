@@ -22,6 +22,7 @@ pub use sound::dns::{bind_dns_runtime, dns as dns_resolver};
 pub use sound::{Analyzer, Level, Listening, Spectrum, Watch};
 pub use sound::{Meter, SoundServer, missing_bridge};
 pub use sound::{audio, dns, equalizer, output, ranged, spectrum, speed, stream};
+pub use sound::transition::{MAX_FADE_SECS, TransitionMode, TransitionSettings};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -520,7 +521,8 @@ pub trait LyricsProvider: Send + Sync {
 #[derive(Clone, Debug)]
 pub struct PlaybackConfig {
     pub normalisation: bool,
-    pub gapless: bool,
+    /// How one track gives way to the next, and the crossfade it uses.
+    pub transition: TransitionSettings,
     pub position_interval: Duration,
     pub gain: f32,
     pub equalizer: Equalizer,
@@ -752,6 +754,14 @@ pub enum PlaybackEvent {
         id: Option<String>,
         at: Duration,
     },
+    /// The incoming track of a transition has reached the output, while the outgoing one
+    /// fades under it. The queue moves on without loading anything.
+    Transition {
+        from: String,
+        to: String,
+        at: Duration,
+        overlap: Duration,
+    },
     Length {
         id: Option<String>,
         duration: Duration,
@@ -824,8 +834,15 @@ pub trait Player: Send + Sync {
     fn load_paused_at(&self, track_id: &str, at: Duration) -> Result<()>;
 
     /// Fetches a track ahead of time so a later `load` starts at once. `segue` marks the next
-    /// queue item, which a gapless engine may already line up behind the current one.
-    fn preload(&self, track_id: &str, segue: bool) -> Result<()>;
+    /// queue item, which an engine may already line up behind the current one. The durations
+    /// let a transition choose its cue points without waiting for the provider again.
+    fn preload(
+        &self,
+        track_id: &str,
+        segue: bool,
+        current_duration: Option<Duration>,
+        next_duration: Option<Duration>,
+    ) -> Result<()>;
 
     /// Takes back what `preload` lined up behind the current track, as when a change of repeat
     /// altered what follows it. An engine that cannot is left as it is.
@@ -843,6 +860,9 @@ pub trait Player: Send + Sync {
     /// `Seeked` event follows once audio from there reaches the output.
     fn seek(&self, position: Duration);
     fn set_gain(&self, gain: f32);
+
+    /// Changes how the next track is joined without restarting the one playing.
+    fn set_transition(&self, _settings: TransitionSettings) {}
 
     /// 无缝变速：写入共享控制，由音频线程在下一个缓冲周期应用。
     fn set_speed(&self, _speed: f32) {}

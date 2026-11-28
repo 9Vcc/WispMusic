@@ -623,7 +623,7 @@ pub struct Playback {
     /// The level the volume slider is being dragged to, heard and shown but not yet saved.
     sliding: Option<f32>,
     normalisation: bool,
-    gapless: bool,
+    transition: music::TransitionSettings,
     transcode: Transcode,
     quality: Quality,
     /// 播放速度（Wisp 变速控件）
@@ -857,7 +857,7 @@ impl Playback {
         let level = settings.read(cx).volume();
         let preamp_db = settings.read(cx).preamp_db();
         let normalisation = settings.read(cx).normalisation();
-        let gapless = settings.read(cx).gapless();
+        let transition = settings.read(cx).transition();
         // [wisp] 转码原本是某类自建服务端的能力，provider 裁剪后恒为默认（无转码）。
         let transcode = music::Transcode::default();
         let quality = settings.read(cx).quality();
@@ -891,7 +891,7 @@ impl Playback {
             mute: MuteMemory::default(),
             sliding: None,
             normalisation,
-            gapless,
+            transition,
             transcode,
             quality,
             speed,
@@ -1078,6 +1078,13 @@ impl Playback {
         if self.engine_for(id).is_none() {
             return;
         }
+        if self
+            .preloaded
+            .as_ref()
+            .is_some_and(|held| held.id != id)
+        {
+            self.unline();
+        }
         if !track.playable || self.track.as_ref().and_then(|track| track.id.as_deref()) == Some(id)
         {
             return;
@@ -1100,7 +1107,13 @@ impl Playback {
         let Some(engine) = self.engine_for(id) else {
             return;
         };
-        if let Err(error) = engine.preload(id, segue) {
+        let current = self
+            .track
+            .as_ref()
+            .map(|track| track.duration)
+            .filter(|duration| !duration.is_zero());
+        let next = (!track.duration.is_zero()).then_some(track.duration);
+        if let Err(error) = engine.preload(id, segue, current, next) {
             self.preloaded = None;
             log::warn!("playback: cannot preload {}: {error:#}", track.name);
         }
@@ -2066,19 +2079,23 @@ impl Playback {
         }
     }
 
-    /// Lines the next track up behind the current one once it is near its end, so a gapless
-    /// engine can join them. An engine that fetched it already only queues it here.
+    /// Lines the next track up behind the current one once it is near its end, so the engine can
+    /// analyse both sides and join them. A hard cut still preloads, so a skip starts sooner.
     fn preload_next(&mut self, position: Duration, cx: &Context<Self>) {
         let Some(duration) = self.track.as_ref().map(|track| track.duration) else {
             return;
         };
+        let lead = self
+            .transition
+            .prefetch_lead_secs()
+            .max(PRELOAD_BEFORE_END.as_secs_f64());
         if duration.is_zero()
             || self.state != PlaybackState::Playing
-            || duration.saturating_sub(position) > PRELOAD_BEFORE_END
+            || duration.saturating_sub(position).as_secs_f64() > lead
         {
             return;
         }
-        self.preload_upcoming(true, cx);
+        self.preload_upcoming(self.transition.mode != music::TransitionMode::None, cx);
     }
 
     /// Asks the engine to fetch the track that plays after this one. With `segue` it is also
@@ -2086,7 +2103,9 @@ impl Playback {
     fn preload_upcoming(&mut self, segue: bool, cx: &Context<Self>) {
         // Random play has no predictable next track, so nothing is lined up behind this one.
         if self.queue.read(cx).shuffle() {
-            self.preloaded = None;
+            if self.preloaded.is_some() {
+                self.unline();
+            }
             return;
         }
         let queue = self.queue.read(cx);
@@ -2103,7 +2122,11 @@ impl Playback {
             _ => queue.upcoming().next().cloned(),
         };
         let Some(next) = next else {
-            self.preloaded = None;
+            if self.preloaded.is_some() {
+                self.unline();
+            } else {
+                self.preloaded = None;
+            }
             return;
         };
 
@@ -2514,6 +2537,76 @@ impl Playback {
 
     /// Decides what follows a track that ended: the same one on repeat-one, the queue's start
     /// on repeat-all, more radio when it is on and the queue ran out, else the next in line.
+    /// Moves onto a track an engine has already mixed in, without loading it again. The queue has
+/// to land on the same track the engine announced, since the audio is already sounding.
+    fn transition_to(
+        &mut self,
+        from: String,
+        to: String,
+        at: Duration,
+        overlap: Duration,
+        cx: &mut Context<Self>,
+    ) {
+        if self.track.as_ref().and_then(|track| track.id.as_deref()) != Some(from.as_str()) {
+            log::warn!("playback: a transition from {from} is no longer current");
+            return;
+        }
+        if self.fm_session && let Some(track) = self.track.clone() {
+            self.fm_seed = Some(FmSeed {
+                id: track.id.unwrap_or_default(),
+                playtime: track.duration.as_secs().min(u64::from(u32::MAX)) as u32,
+                overplay: false,
+            });
+        }
+        let next = self.queue.read(cx).upcoming().next().cloned();
+        let track = match next.filter(|track| track.id.as_deref() == Some(to.as_str())) {
+            Some(_track) => {
+                let played = self.queue.update(cx, |queue, cx| queue.next(cx));
+                match played {
+                    Some((track, suggested)) => {
+                        if suggested {
+                            self.leave_station(cx);
+                        }
+                        Some(track)
+                    }
+                    None => None,
+                }
+            }
+            None => match self.repeat {
+                // The last track of a looping queue wraps to its first, the same one the
+                // engine prepared.
+                Repeat::All if self.queue.read(cx).ahead() == 0 => self
+                    .queue
+                    .update(cx, |queue, cx| queue.rewind(cx))
+                    .filter(|track| track.id.as_deref() == Some(to.as_str())),
+                _ => None,
+            },
+        };
+        let Some(track) = track else {
+            log::warn!("playback: the queue no longer has the transition's incoming track {to}");
+            return;
+        };
+        self.track = Some(track);
+        self.preloaded = None;
+        self.state = PlaybackState::Playing;
+        self.intent = Intent::Play;
+        self.pressed = None;
+        self.paused_at = None;
+        self.position = at;
+        self.clock.reset(at, true);
+        self.seek_in_flight = None;
+        self.seek_next = None;
+        self.resume_ready = false;
+        self.failures = 0;
+        self.throttles = 0;
+        log::debug!(
+            "playback: transitioned from {from} to {to} at {at:?} over {overlap:?}"
+        );
+        cx.emit(PlaybackEvent::EndedPlayback);
+        cx.emit(PlaybackEvent::StartedPlayback);
+        cx.notify();
+    }
+
     fn advance(&mut self, ended: Option<Track>, cx: &mut Context<Self>) {
         if self.fm_session
             && let Some(track) = ended.as_ref()
@@ -3119,6 +3212,9 @@ impl Playback {
         if self.active_engine().is_none() {
             return;
         }
+        // A seek moves the track the transition was planned against, so nothing lined up
+        // behind it can be trusted any more.
+        self.unline();
         // The clock parks at the target; the engine's Seeked starts it again once audio from
         // there is playing. A loading or paused engine takes the seek at once and reports the
         // position with its Playing, so only a playing one needs the seek tracked.
@@ -3338,8 +3434,8 @@ impl Playback {
         self.normalisation
     }
 
-    pub fn gapless(&self) -> bool {
-        self.gapless
+    pub fn transition(&self) -> music::TransitionSettings {
+        self.transition
     }
 
     pub fn transcode(&self) -> Transcode {
@@ -3450,14 +3546,26 @@ impl Playback {
         cx.notify();
     }
 
-    pub fn set_gapless(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.gapless == on {
+    pub fn set_transition(
+        &mut self,
+        transition: music::TransitionSettings,
+        cx: &mut Context<Self>,
+    ) {
+        let transition = transition.sanitized();
+        if self.transition == transition {
             return;
         }
-        self.gapless = on;
+        self.transition = transition;
         self.settings
-            .update(cx, |settings, cx| settings.set_gapless(on, cx));
-        self.restart_engine(cx);
+            .update(cx, |settings, cx| settings.set_transition(transition, cx));
+        self.preloaded = None;
+        if let Some(engine) = self.engine.as_deref() {
+            engine.set_transition(transition);
+        }
+        if let Some(engine) = self.local_engine.as_deref() {
+            engine.set_transition(transition);
+        }
+        cx.notify();
     }
 
     /// Changes the stream level asked of a streaming service. The streaming engine restarts, so
@@ -3662,7 +3770,7 @@ impl Playback {
             .within(self.session.read(cx).capabilities().qualities);
         let config = PlaybackConfig {
             normalisation: self.normalisation,
-            gapless: self.gapless,
+            transition: self.transition,
             position_interval: POSITION_INTERVAL,
             gain: gain(self.level) * preamp_factor(self.preamp_db),
             transcode: self.transcode,
@@ -3692,7 +3800,7 @@ impl Playback {
     fn start_local_engine(&mut self, playback: Arc<dyn PlaybackFactory>, cx: &mut Context<Self>) {
         let config = PlaybackConfig {
             normalisation: self.normalisation,
-            gapless: self.gapless,
+            transition: self.transition,
             position_interval: POSITION_INTERVAL,
             gain: gain(self.level) * preamp_factor(self.preamp_db),
             transcode: self.transcode,
@@ -3747,6 +3855,16 @@ impl Playback {
         if local != self.local_active() {
             return;
         }
+        if let BackendEvent::Transition {
+            from,
+            to,
+            at,
+            overlap,
+        } = event
+        {
+            self.transition_to(from, to, at, overlap, cx);
+            return;
+        }
         let current_id = self.track.as_ref().and_then(|track| track.id.as_deref());
         if let Some(event_id) = event.id()
             && current_id != Some(event_id)
@@ -3772,7 +3890,9 @@ impl Playback {
         }
         match event {
             // rebuilt or kept before the filters above
-            BackendEvent::OutputChanged { .. } | BackendEvent::Signal { .. } => {}
+            BackendEvent::OutputChanged { .. }
+            | BackendEvent::Signal { .. }
+            | BackendEvent::Transition { .. } => {}
             BackendEvent::Unavailable { .. }
             | BackendEvent::Throttled { .. }
             | BackendEvent::Refused

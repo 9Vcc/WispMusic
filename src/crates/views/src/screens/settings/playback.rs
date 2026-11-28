@@ -4,9 +4,9 @@ use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Div, MouseUpEvent, SharedString, Window, div, relative};
 use i18n::t;
-use music::{Capabilities, Encoding, Offer, Quality};
+use music::{Capabilities, Encoding, Offer, Quality, TransitionMode};
 use state::{PREAMP_MAX, PREAMP_MIN, Sleep};
-use ui::{ActiveTheme as _, OptionCard, Scrubber, Switch, Text};
+use ui::{ActiveTheme as _, MenuItem, OptionCard, Picker, Scrubber, Switch, Text};
 
 use super::rows::{Announced as _, grid};
 use super::{Group, SettingsView, Slot};
@@ -14,6 +14,16 @@ use super::{Group, SettingsView, Slot};
 /// How many quality cards a row is laid out for, however few levels a service has.
 const QUALITY_COLUMNS: usize = 4;
 const STREAM_BITRATES: &str = "stream-bitrates";
+/// The transition choices, in the order the menu lists them.
+const TRANSITIONS: [(TransitionMode, &str); 5] = [
+    (TransitionMode::AutomixPro, "settings-transition-automix-pro"),
+    (TransitionMode::AutomixBasic, "settings-transition-automix-basic"),
+    (TransitionMode::Fade, "settings-transition-fade"),
+    (TransitionMode::Gapless, "settings-transition-gapless"),
+    (TransitionMode::None, "settings-transition-off"),
+];
+/// The crossfade lengths a fade may use, in seconds.
+const FADE_SECONDS: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 /// How wide the sleep slider and the time beside it stand, in covers.
 const SLEEP_WIDTH: f32 = 1.;
 const SLEEP_LABEL: f32 = 0.7;
@@ -31,7 +41,14 @@ const SLEEP_LAST: usize = (SLEEP_MAX_MINUTES - SLEEP_MIN_MINUTES + 1) as usize
 impl SettingsView {
     pub(super) fn playback_groups(&self, cx: &App) -> Vec<Group> {
         let capabilities = self.session.read(cx).capabilities();
-        let mut playing = vec![Slot::Normalisation, Slot::Gapless, Slot::Preamp];
+        let transition = self.playback.read(cx).transition();
+        let mut playing = vec![Slot::Normalisation, Slot::Transition];
+        match transition.mode {
+            TransitionMode::Fade => playing.push(Slot::TransitionFade),
+            TransitionMode::AutomixPro => playing.push(Slot::TransitionMatch),
+            _ => {}
+        }
+        playing.push(Slot::Preamp);
         playing.extend([Slot::Sleep, Slot::StayAwake]);
         let mut groups = vec![Group::new("settings-group-playing", "icons/play.svg").rows(playing)];
         // The listener picks a level; a provider that cannot serve it falls back to its nearest.
@@ -112,16 +129,76 @@ impl SettingsView {
         )
     }
 
-    pub(super) fn gapless_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let on = self.playback.read(cx).gapless();
+    pub(super) fn transition_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.playback.read(cx).transition();
+        let label = TRANSITIONS
+            .iter()
+            .find(|(mode, _)| *mode == current.mode)
+            .map_or_else(|| t!("settings-transition-off"), |(_, key)| {
+                i18n::lookup(key, None)
+            });
+        let picker = Picker::new("transition-mode", &self.popovers, label)
+            .name(t!("settings-transition"))
+            .width(Picker::WIDE)
+            .items(TRANSITIONS.map(|(mode, key)| {
+                MenuItem::new(key, i18n::lookup(key, None))
+                    .detail(i18n::lookup(&format!("{key}-detail"), None))
+                    .selected(mode == current.mode)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let mut wanted = this.playback.read(cx).transition();
+                        wanted.mode = mode;
+                        this.playback
+                            .update(cx, |playback, cx| playback.set_transition(wanted, cx));
+                        this.remeasure(cx);
+                    }))
+            }));
+
+        self.row(t!("settings-transition"), picker.into_any_element())
+    }
+
+    /// The length of the overlap for a timed fade.
+    pub(super) fn transition_fade_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.playback.read(cx).transition();
+        let seconds = current.fade_secs.round().clamp(0., 15.) as u8;
+        let label = t!("settings-transition-seconds", value = seconds);
+        let picker = Picker::new("transition-fade", &self.popovers, label)
+            .name(t!("settings-transition-fade-length"))
+            .width(Picker::NARROW)
+            .items(FADE_SECONDS.map(|value| {
+                MenuItem::new(
+                    format!("transition-fade-{value}"),
+                    t!("settings-transition-seconds", value = value),
+                )
+                .selected(value == seconds)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let mut wanted = this.playback.read(cx).transition();
+                    wanted.fade_secs = f32::from(value);
+                    this.playback
+                        .update(cx, |playback, cx| playback.set_transition(wanted, cx));
+                    cx.notify();
+                }))
+            }));
 
         self.row(
-            t!("settings-gapless"),
-            Switch::new("gapless", on)
-                .name(t!("settings-gapless"))
+            t!("settings-transition-fade-length"),
+            picker.into_any_element(),
+        )
+    }
+
+    /// Whether the outgoing track is stretched to the incoming one's tempo.
+    pub(super) fn transition_match_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.playback.read(cx).transition().match_tempo;
+
+        self.row(
+            t!("settings-transition-match-tempo"),
+            Switch::new("transition-match-tempo", on)
+                .name(t!("settings-transition-match-tempo"))
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    let mut wanted = this.playback.read(cx).transition();
+                    wanted.match_tempo = !on;
                     this.playback
-                        .update(cx, |playback, cx| playback.set_gapless(!on, cx));
+                        .update(cx, |playback, cx| playback.set_transition(wanted, cx));
+                    cx.notify();
                 }))
                 .into_any_element(),
         )

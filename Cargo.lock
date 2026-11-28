@@ -6895,6 +6895,7 @@ dependencies = [
  "rustfft",
  "rusty_aac",
  "serde",
+ "serde_json",
  "soundtouch-rs",
  "symphonia",
  "tempfile",

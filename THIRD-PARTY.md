@@ -14,6 +14,11 @@ WispMusic continues the application from Yee Music (<https://github.com/1sen3/Ye
 The upstream copyright and licence notices are retained; its source remains available from the
 upstream repository.
 
+The song transition analysis, cue selection, effect automation and overlap mixer in
+`crates/sound/src/transition` are adapted from EchoMusic's `echo-audio-player`
+(<https://github.com/hoowhoami/EchoMusic>), licensed under the GNU General Public License v3.0
+only. GPL-3.0 §13 allows the combined work to be distributed under AGPL-3.0.
+
 The binary embeds:
 
 - Inter — SIL Open Font License 1.1, `assets/fonts/LICENSE.txt`

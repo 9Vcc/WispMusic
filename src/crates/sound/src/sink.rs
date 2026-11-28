@@ -393,6 +393,31 @@ impl Paced {
         self.spares.take(wanted)
     }
 
+    /// Queues samples already at the output's rate in two channels, bypassing the resampler.
+    /// The engine brings every deck to this format itself, so an overlap can be mixed sample
+    /// for sample before it reaches the queue and the queue's own delay moves both decks alike.
+    pub fn write_device(&mut self, samples: Vec<f32>) -> Result<usize, Gone> {
+        if self.output.failed() {
+            return Err(self.disconnected());
+        }
+        if !self.cue.admit() {
+            self.spares.keep(samples);
+            return Ok(0);
+        }
+        self.forget_cleared();
+        let rate = self.rate();
+        let Some(packet) = packet(samples, 2, rate) else {
+            return Ok(0);
+        };
+        let queued = packet.samples.len();
+        self.cue.appended.fetch_add(queued as u64, Ordering::Relaxed);
+        self.cue.pace.store(2 * rate, Ordering::Relaxed);
+        let format = self.output.format();
+        let chunk = Chunk::new(packet, format, &self.cue, &self.live, &self.spares);
+        self.output.sink().append(chunk);
+        Ok(queued)
+    }
+
     /// Queues one packet. A packet the cue refuses is dropped, so a decoder that has been
     /// retired makes no sound while it winds down. This never blocks: a caller with nothing
     /// else to do waits through `drain`, one with commands to answer waits through `full`.

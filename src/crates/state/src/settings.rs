@@ -27,7 +27,7 @@ use gpui::{
     WindowBounds, point, px, size,
 };
 use lyrics::LOCAL;
-use music::{Quality, WritingSystem};
+use music::{Quality, TransitionMode, TransitionSettings, WritingSystem};
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -346,7 +346,15 @@ struct Values {
     #[serde(skip_serializing_if = "Option::is_none")]
     provider: Option<String>,
     normalisation: bool,
+    /// The old on/off key, kept so a settings file written before transitions still says what
+    /// its owner chose. `transition_mode` takes over as soon as it is written.
     gapless: bool,
+    /// How tracks give way to one another. Missing in a file from before transitions, where
+    /// the old `gapless` decides between a seam and a hard cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transition_mode: Option<TransitionMode>,
+    transition_fade_secs: f32,
+    transition_match_tempo: bool,
     /// [wisp] 缓存目录自定义；空 = 用 Wisp 默认的缓存目录。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cache_dir: Option<String>,
@@ -728,6 +736,9 @@ impl Default for Values {
             provider: None,
             normalisation: false,
             gapless: true,
+            transition_mode: None,
+            transition_fade_secs: 15.0,
+            transition_match_tempo: false,
             cache_dir: None,
             // [wisp] 默认歌词偏移：默认不动，逐曲微调会覆盖它。
             lyric_offset_default_ms: 0,
@@ -1190,8 +1201,18 @@ impl AppSettings {
         self.values.normalisation
     }
 
-    pub fn gapless(&self) -> bool {
-        self.values.gapless
+    /// How the next track is joined: the mode chosen since transitions arrived, or the old
+    /// seam/hard-cut choice for a settings file that predates them.
+    pub fn transition(&self) -> TransitionSettings {
+        TransitionSettings {
+            mode: self.values.transition_mode.unwrap_or(match self.values.gapless {
+                true => TransitionMode::Gapless,
+                false => TransitionMode::None,
+            }),
+            fade_secs: self.values.transition_fade_secs,
+            match_tempo: self.values.transition_match_tempo,
+        }
+        .sanitized()
     }
 
     /// [wisp] 自定义缓存目录；`None` 表示用默认位置。
@@ -2018,8 +2039,14 @@ impl AppSettings {
         self.schedule_save(cx);
     }
 
-    pub fn set_gapless(&mut self, gapless: bool, cx: &mut Context<Self>) {
-        self.values.gapless = gapless;
+    /// Chooses how one track gives way to the next. The old `gapless` key follows the new
+    /// choice so a settings file shared with an older build still says something true.
+    pub fn set_transition(&mut self, settings: TransitionSettings, cx: &mut Context<Self>) {
+        let settings = settings.sanitized();
+        self.values.transition_mode = Some(settings.mode);
+        self.values.transition_fade_secs = settings.fade_secs;
+        self.values.transition_match_tempo = settings.match_tempo;
+        self.values.gapless = settings.mode != TransitionMode::None;
         self.schedule_save(cx);
     }
 

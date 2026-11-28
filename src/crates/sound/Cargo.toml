@@ -29,6 +29,7 @@ rtrb.workspace = true
 rustfft.workspace = true
 rusty_aac.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 soundtouch-rs.workspace = true
 symphonia.workspace = true
 tempfile.workspace = true

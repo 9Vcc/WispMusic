@@ -13,6 +13,7 @@
 //! Loudness normalisation lives here too. A provider only reports how loud a track is, and the
 //! engine decides what gain that earns.
 
+use std::collections::VecDeque;
 use std::mem::DropGuard;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -25,9 +26,14 @@ use music::{
 };
 use sound::audio::{Chain, Volume};
 use sound::decode::Decoded;
-use sound::sink::{Cue, Paced, packet, watch_for_output};
+use sound::deck::{CHANNELS, Deck};
+use sound::sink::{Cue, Gone, Paced, watch_for_output};
 use sound::spectrum::Spectrum;
 use sound::speed::SpeedControl;
+use sound::transition::{
+    DeckInput, MixerConfig, TrackAnalysis, TrackAnalyzer, TransitionMixer, TransitionMode,
+    TransitionPlan, TransitionRequest, TransitionSettings, TransitionTrigger, decide_transition,
+};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 /// How many frames the decoder hands over at a time. Small enough that a skip is heard at once,
@@ -175,6 +181,8 @@ enum Command {
     Preload {
         id: String,
         segue: bool,
+        current_duration: Option<Duration>,
+        next_duration: Option<Duration>,
     },
     /// Take back the gapless join lined up behind the current track. A join the decoder has
     /// already crossed stays, and the load that follows replaces it.
@@ -183,6 +191,7 @@ enum Command {
     Pause,
     Seek(Duration),
     Gain(f32),
+    Transition(TransitionSettings),
 }
 
 /// What the audio thread is told to do. Everything that touches the network has happened by the
@@ -199,6 +208,12 @@ enum Job<F: Fetch> {
     Queue {
         id: String,
         loaded: F::Loaded,
+    },
+    /// Open this track at its cue and hold it until the outgoing track reaches the cut.
+    ArmTransition {
+        id: String,
+        loaded: F::Loaded,
+        plan: TransitionPlan,
     },
     /// Drop the track lined up behind the current one, so it ends with nothing after it.
     Unqueue,
@@ -242,11 +257,19 @@ impl Player for Handle {
             .context("cannot reach the playback engine")
     }
 
-    fn preload(&self, track_id: &str, segue: bool) -> Result<()> {
+    fn preload(
+        &self,
+        track_id: &str,
+        segue: bool,
+        current_duration: Option<Duration>,
+        next_duration: Option<Duration>,
+    ) -> Result<()> {
         self.commands
             .send(Command::Preload {
                 id: track_id.to_owned(),
                 segue,
+                current_duration,
+                next_duration,
             })
             .context("cannot reach the playback engine")
     }
@@ -269,6 +292,12 @@ impl Player for Handle {
 
     fn set_gain(&self, gain: f32) {
         self.commands.send(Command::Gain(gain)).ok();
+    }
+
+    fn set_transition(&self, settings: TransitionSettings) {
+        self.commands
+            .send(Command::Transition(settings.sanitized()))
+            .ok();
     }
 
     fn set_speed(&self, speed: f32) {
@@ -336,6 +365,24 @@ fn abort_on_drop(handle: tokio::task::AbortHandle) -> AbortOnDrop {
     DropGuard::new(handle, |handle| handle.abort())
 }
 
+/// What a transition's analysis decided, ready for the audio thread.
+struct PreparedTransition {
+    epoch: u64,
+    from: String,
+    to: String,
+    plan: Option<TransitionPlan>,
+}
+
+/// The windows the cue selection reads from each track, in seconds. A timed fade needs no
+/// analysis, a silence-trimmed handoff only the edges, and a musical blend the openings and
+/// endings where cues can be chosen.
+const GAPLESS_HEAD_SECS: f64 = 6.0;
+const GAPLESS_TAIL_SECS: f64 = 12.0;
+const AUTOMIX_HEAD_SECS: f64 = 45.0;
+const AUTOMIX_TAIL_SECS: f64 = 90.0;
+/// The least audio an analysis window must yield to be worth deciding from.
+const ANALYSIS_MIN_SECS: f64 = 2.0;
+
 /// What the fetch of one track came back with, and whether anything still wants it.
 struct Fetched<F: Fetch> {
     epoch: u64,
@@ -360,6 +407,169 @@ fn settle(current: &mut Option<String>, join: Joined) {
     if current.as_deref() == Some(join.ended.as_str()) {
         *current = join.next;
     }
+}
+
+/// Decodes one window of a track into an analysis, for cue selection. Runs off the engine
+/// runtime, since reading a window can wait on the download behind it.
+fn analysed_window<F: Fetch>(
+    fetch: &F,
+    id: &str,
+    loaded: &F::Loaded,
+    start: Duration,
+    window: Duration,
+    duration: Duration,
+) -> Result<TrackAnalysis> {
+    let (mut source, base) = fetch
+        .open_near(id, loaded, start)
+        .with_context(|| format!("cannot open {id} for analysis"))?;
+    let rate = source.sample_rate().max(1);
+    let channels = usize::from(source.channels()).max(1);
+    let mut analyzer = TrackAnalyzer::new(
+        rate,
+        channels,
+        duration.as_secs_f64(),
+        base.as_secs_f64(),
+    );
+    let want = (window.as_secs_f64() * f64::from(rate)) as usize;
+    let mut read = 0usize;
+    let mut samples = Vec::new();
+    while read < want {
+        let asked = (CHUNK * channels).min(want.saturating_sub(read) * channels).max(channels);
+        samples = source.read(asked, 1.0, std::mem::take(&mut samples));
+        if samples.is_empty() {
+            break;
+        }
+        read += samples.len() / channels;
+        analyzer.push_interleaved(&samples);
+    }
+    if read < (ANALYSIS_MIN_SECS * f64::from(rate)) as usize {
+        return Err(anyhow::anyhow!(
+            "only {}s of {id} could be read for analysis",
+            read as f64 / f64::from(rate)
+        ));
+    }
+    Ok(analyzer.finish())
+}
+
+/// Analyses both sides of a segue and decides how to join them. Returns no plan when the mode
+/// is off or the tracks are too short, which leaves the engine on its ordinary hand-off.
+#[allow(clippy::too_many_arguments)]
+fn prepared_transition<F: Fetch>(
+    fetch: &F,
+    from: &str,
+    a_loaded: &F::Loaded,
+    a_duration: Option<Duration>,
+    to: &str,
+    b_loaded: &F::Loaded,
+    b_duration: Option<Duration>,
+    settings: TransitionSettings,
+    speed: f32,
+) -> Option<TransitionPlan> {
+    let settings = settings.sanitized();
+    if settings.mode == TransitionMode::None {
+        return None;
+    }
+    let a_duration = a_duration
+        .or_else(|| fetch.length(a_loaded))
+        .filter(|duration| !duration.is_zero());
+    let b_duration = b_duration
+        .or_else(|| fetch.length(b_loaded))
+        .filter(|duration| !duration.is_zero());
+    if settings.mode == TransitionMode::Fade {
+        let a = TrackAnalysis {
+            duration_secs: a_duration?.as_secs_f64(),
+            ..TrackAnalysis::default()
+        };
+        let b = TrackAnalysis {
+            duration_secs: b_duration.unwrap_or_default().as_secs_f64(),
+            ..TrackAnalysis::default()
+        };
+        return decide_transition(&TransitionRequest {
+            settings,
+            trigger: TransitionTrigger::EndOfTrack,
+            a: &a,
+            b: &b,
+            a_position_secs: 0.0,
+        });
+    }
+    let a_duration = a_duration?;
+    let b_duration = b_duration?;
+    // The provider's decoder already applies the listener's speed, so a window read now runs
+    // faster than the track. Cues from it would land at the wrong second; fall back to the
+    // duration-only plan while a speed other than 1x is in force.
+    if (speed - 1.0).abs() > 0.001 {
+        let a = TrackAnalysis {
+            duration_secs: a_duration.as_secs_f64(),
+            ..TrackAnalysis::default()
+        };
+        let b = TrackAnalysis {
+            duration_secs: b_duration.as_secs_f64(),
+            ..TrackAnalysis::default()
+        };
+        return decide_transition(&TransitionRequest {
+            settings,
+            trigger: TransitionTrigger::EndOfTrack,
+            a: &a,
+            b: &b,
+            a_position_secs: 0.0,
+        });
+    }
+    let (head_window, tail_window) = match settings.mode {
+        TransitionMode::Gapless => (GAPLESS_HEAD_SECS, GAPLESS_TAIL_SECS),
+        TransitionMode::AutomixBasic | TransitionMode::AutomixPro => {
+            (AUTOMIX_HEAD_SECS, AUTOMIX_TAIL_SECS)
+        }
+        TransitionMode::None | TransitionMode::Fade => unreachable!("handled above"),
+    };
+    let tail_start = a_duration.saturating_sub(Duration::from_secs_f64(tail_window));
+    let a = analysed_window(
+        fetch,
+        from,
+        a_loaded,
+        tail_start,
+        Duration::from_secs_f64(tail_window + 1.0),
+        a_duration,
+    )
+    .unwrap_or_else(|error| {
+        log::warn!("playback: no tail analysis for {from}: {error:#}");
+        TrackAnalysis {
+            duration_secs: a_duration.as_secs_f64(),
+            ..TrackAnalysis::default()
+        }
+    });
+    let b = analysed_window(
+        fetch,
+        to,
+        b_loaded,
+        Duration::ZERO,
+        Duration::from_secs_f64(head_window),
+        b_duration,
+    )
+    .unwrap_or_else(|error| {
+        log::warn!("playback: no head analysis for {to}: {error:#}");
+        TrackAnalysis {
+            duration_secs: b_duration.as_secs_f64(),
+            ..TrackAnalysis::default()
+        }
+    });
+    let plan = decide_transition(&TransitionRequest {
+        settings,
+        trigger: TransitionTrigger::EndOfTrack,
+        a: &a,
+        b: &b,
+        a_position_secs: 0.0,
+    });
+    if let Some(plan) = &plan {
+        log::info!(
+            "playback: transition {} → {} at {:.2}s, {:.2}s overlap, {:?}",
+            from,
+            to,
+            plan.a_cut_secs,
+            plan.overlap_secs,
+            plan.template
+        );
+    }
+    plan
 }
 
 fn run<F: Fetch>(
@@ -459,6 +669,18 @@ async fn engine_loop<F: Fetch>(
     // the wait on the current track's download, so the state hears when all of it is in
     let mut watching = None;
     let (downloads, mut downloaded) = unbounded_channel::<String>();
+    // The loaded handle of the track being heard, so its tail can be analysed without opening
+    // the provider again.
+    let mut current_loaded: Option<F::Loaded> = None;
+    // The durations the state knows for the two ends of the pending segue.
+    let mut preload_context: Option<(Option<Duration>, Option<Duration>)> = None;
+    // Whether the current preload is still wanted as a transition.
+    let mut transition_requested = false;
+    // The incoming track the audio thread has armed, and the loaded handle the engine takes
+    // once its first sample is heard.
+    let mut transition_next: Option<(String, F::Loaded)> = None;
+    let mut transition_settings = config.transition.sanitized();
+    let (prepared, mut preparations) = unbounded_channel::<PreparedTransition>();
 
     loop {
         tokio::select! {
@@ -486,6 +708,10 @@ async fn engine_loop<F: Fetch>(
                         }
                         segued = None;
                         waiting = None;
+                        transition_next = None;
+                        transition_requested = false;
+                        preload_context = None;
+                        current_loaded = None;
                         epoch += 1;
                         preloading = None;
                         inflight = None;
@@ -517,6 +743,7 @@ async fn engine_loop<F: Fetch>(
                             Some(loaded) => {
                                 announce_length(&events, &id, fetch.length(&loaded));
                                 watching = Some(watch(&fetch, &id, &loaded, &downloads));
+                                current_loaded = Some(loaded.clone());
                                 jobs.send(Job::Play {
                                     id,
                                     loaded,
@@ -532,20 +759,58 @@ async fn engine_loop<F: Fetch>(
                             }
                         }
                     }
-                    Command::Preload { id, segue } => {
+                    Command::Preload {
+                        id,
+                        segue,
+                        current_duration,
+                        next_duration,
+                    } => {
                         if current.is_none() || current.as_deref() == Some(id.as_str()) {
                             continue;
                         }
+                        let stale = ahead
+                            .as_ref()
+                            .is_some_and(|(cached, _)| cached != &id)
+                            || transition_next
+                                .as_ref()
+                                .is_some_and(|(armed, _)| armed != &id);
+                        if stale {
+                            ahead = None;
+                            transition_next = None;
+                            jobs.send(Job::Unqueue).ok();
+                        }
+                        preload_context = segue.then_some((current_duration, next_duration));
+                        transition_requested =
+                            segue && transition_settings.mode != TransitionMode::None;
                         let held = ahead
                             .as_ref()
                             .filter(|(cached, _)| *cached == id)
                             .map(|(_, loaded)| loaded.clone());
                         match held {
                             // Fetched already, as the next track is once the current one is
-                            // all in. A segue only has to line it up.
+                            // all in.
                             Some(loaded) => {
                                 preloading = None;
                                 if !segue || segued.as_deref() == Some(id.as_str()) {
+                                    continue;
+                                }
+                                if transition_requested
+                                    && let (Some(from), Some(a_loaded)) =
+                                        (current.clone(), current_loaded.clone())
+                                {
+                                    prepare(
+                                        &fetch,
+                                        epoch,
+                                        from,
+                                        a_loaded,
+                                        current_duration,
+                                        id,
+                                        loaded,
+                                        next_duration,
+                                        transition_settings,
+                                        speed_control.applied(),
+                                        &prepared,
+                                    );
                                     continue;
                                 }
                                 segued = Some(id.clone());
@@ -566,6 +831,9 @@ async fn engine_loop<F: Fetch>(
                     Command::Unline => {
                         segued = None;
                         waiting = None;
+                        transition_next = None;
+                        transition_requested = false;
+                        preload_context = None;
                         if let Some(pending) = preloading.as_mut() {
                             pending.segue = false;
                         }
@@ -601,6 +869,19 @@ async fn engine_loop<F: Fetch>(
                     }
                     Command::Gain(level) => {
                         jobs.send(Job::Gain(level)).ok();
+                    }
+                    Command::Transition(settings) => {
+                        if transition_settings == settings {
+                            continue;
+                        }
+                        transition_settings = settings;
+                        segued = None;
+                        waiting = None;
+                        preloading = None;
+                        transition_next = None;
+                        transition_requested = false;
+                        preload_context = None;
+                        jobs.send(Job::Unqueue).ok();
                     }
                 }
             }
@@ -644,6 +925,7 @@ async fn engine_loop<F: Fetch>(
                 if current_load {
                     announce_length(&events, &id, fetch.length(&loaded));
                     watching = Some(watch(&fetch, &id, &loaded, &downloads));
+                    current_loaded = Some(loaded.clone());
                     jobs.send(Job::Play {
                         id,
                         loaded,
@@ -655,19 +937,77 @@ async fn engine_loop<F: Fetch>(
                     continue;
                 }
                 if segue {
-                    segued = Some(id.clone());
-                    let held = (id.clone(), loaded.clone());
-                    match inflight.is_some() {
-                        // The track this follows has not started decoding yet, and its `Play`
-                        // will clear the queue. Hold the join back until then.
-                        true => waiting = Some(held),
-                        false => {
-                            let (id, loaded) = held;
-                            jobs.send(Job::Queue { id, loaded }).ok();
+                    if transition_requested
+                        && let (Some(from), Some(a_loaded)) =
+                            (current.clone(), current_loaded.clone())
+                    {
+                        let (current_duration, next_duration) =
+                            preload_context.unwrap_or((None, None));
+                        prepare(
+                            &fetch,
+                            epoch,
+                            from,
+                            a_loaded,
+                            current_duration,
+                            id.clone(),
+                            loaded.clone(),
+                            next_duration,
+                            transition_settings,
+                            speed_control.applied(),
+                            &prepared,
+                        );
+                    } else {
+                        segued = Some(id.clone());
+                        let held = (id.clone(), loaded.clone());
+                        match inflight.is_some() {
+                            // The track this follows has not started decoding yet, and its
+                            // `Play` will clear the queue. Hold the join back until then.
+                            true => waiting = Some(held),
+                            false => {
+                                let (id, loaded) = held;
+                                jobs.send(Job::Queue { id, loaded }).ok();
+                            }
                         }
                     }
                 }
                 ahead = Some((id, loaded));
+            }
+            prepared_transition = preparations.recv() => {
+                let Some(PreparedTransition { epoch: at, from, to, plan }) = prepared_transition else {
+                    break;
+                };
+                if at != epoch
+                    || !transition_requested
+                    || current.as_deref() != Some(from.as_str())
+                {
+                    continue;
+                }
+                let Some((id, loaded)) = ahead
+                    .as_ref()
+                    .filter(|(id, _)| id == &to)
+                    .map(|(id, loaded)| (id.clone(), loaded.clone()))
+                else {
+                    continue;
+                };
+                transition_requested = false;
+                preload_context = None;
+                match plan {
+                    Some(plan) => {
+                        transition_next = Some((id.clone(), loaded.clone()));
+                        jobs.send(Job::ArmTransition { id, loaded, plan }).ok();
+                    }
+                    None => {
+                        segued = Some(id.clone());
+                        let held = (id, loaded);
+                        match inflight.is_some() {
+                            true => waiting = Some(held),
+                            false => {
+                                let (id, loaded) = held;
+                                jobs.send(Job::Queue { id, loaded }).ok();
+                            }
+                        }
+                    }
+                }
             }
             heard = written.recv() => {
                 if heard.is_none() {
@@ -690,11 +1030,24 @@ async fn engine_loop<F: Fetch>(
                     break;
                 };
                 let before = current.clone();
+                let next = join.next.clone();
                 // A join heard while a load is fetching comes from the decoder that load stopped.
                 if inflight.is_none() {
                     settle(&mut current, join);
                 }
                 if current != before {
+                    if let Some(id) = next {
+                        current_loaded = match transition_next
+                            .as_ref()
+                            .is_some_and(|(armed, _)| armed == &id)
+                        {
+                            true => transition_next.take().map(|(_, loaded)| loaded),
+                            false => ahead
+                                .take_if(|(known, _)| known == &id)
+                                .map(|(_, loaded)| loaded),
+                        };
+                        transition_requested = false;
+                    }
                     watch_ahead(&fetch, &current, &ahead, &downloads, &mut watching);
                 }
             }
@@ -840,6 +1193,55 @@ fn spawn<F: Fetch>(
     .abort_handle()
 }
 
+/// Analyses both sides of a segue off the engine's own task, so fetching and commands keep
+/// moving while a tail or an opening is read.
+#[allow(clippy::too_many_arguments)]
+fn prepare<F: Fetch>(
+    fetch: &Arc<F>,
+    epoch: u64,
+    from: String,
+    a_loaded: F::Loaded,
+    a_duration: Option<Duration>,
+    to: String,
+    b_loaded: F::Loaded,
+    b_duration: Option<Duration>,
+    settings: TransitionSettings,
+    speed: f32,
+    prepared: &UnboundedSender<PreparedTransition>,
+) {
+    let fetch = fetch.clone();
+    let prepared = prepared.clone();
+    let answer = (from.clone(), to.clone());
+    tokio::spawn(async move {
+        let plan = tokio::task::spawn_blocking(move || {
+            prepared_transition(
+                fetch.as_ref(),
+                &from,
+                &a_loaded,
+                a_duration,
+                &to,
+                &b_loaded,
+                b_duration,
+                settings,
+                speed,
+            )
+        })
+        .await
+        .unwrap_or_else(|error| {
+            log::warn!("playback: transition analysis ended: {error}");
+            None
+        });
+        prepared
+            .send(PreparedTransition {
+                epoch,
+                from: answer.0,
+                to: answer.1,
+                plan,
+            })
+            .ok();
+    });
+}
+
 /// The track the audio thread is decoding, and where its samples land in real time.
 struct Playing<F: Fetch> {
     /// The track's id, as the provider knows it and the engine's events report it.
@@ -848,14 +1250,9 @@ struct Playing<F: Fetch> {
     /// Kept so a seek can open a second decoder over the same download.
     loaded: F::Loaded,
 
-    /// The decoder. `Paced` resamples what it decodes to the device's rate.
-    source: Decoded,
-
-    /// The number of channels the source has.
-    channels: u16,
-
-    /// The source's rate, which its packets are written at.
-    rate: u32,
+    /// The decoder, brought to the output's rate and two channels. A transition hands this same
+    /// deck to the mixer, so handing it back needs no seek or format change.
+    deck: Deck,
 
     /// Where in the track decoding started: the open, or the last seek.
     base: Duration,
@@ -865,20 +1262,22 @@ struct Playing<F: Fetch> {
     /// of that one may still be in the resampler then, so this counts what it will add too.
     offset: u64,
 
-    /// The track's normalisation gain, applied to every sample as it is decoded. Each track
-    /// carries its own, so a gapless join changes it on the first sample of the next one.
-    gain: f32,
+    /// Frames this deck has produced since it opened, at the output's rate. A transition
+    /// compares this with its cut point without waiting for the sound to be heard.
+    decoded_frames: u64,
 }
 
 impl<F: Fetch> Playing<F> {
     /// Opens a decoder for one track and reports what it decodes to as a `Signal` event, or
     /// returns `None` when it cannot be played.
+    #[allow(clippy::too_many_arguments)]
     fn open(
         fetch: &F,
         id: &str,
         loaded: F::Loaded,
         at: Duration,
         offset: u64,
+        out_rate: u32,
         normalise: bool,
         events: &UnboundedSender<PlaybackEvent>,
     ) -> Option<Self> {
@@ -902,22 +1301,32 @@ impl<F: Fetch> Playing<F> {
             .ok();
         Some(Self {
             id: id.to_owned(),
-            channels,
-            rate,
             loaded,
-            source,
+            deck: Deck::new(source, gain, out_rate),
             base,
             offset,
-            gain,
+            decoded_frames: 0,
         })
+    }
+
+    /// How far into the track the deck has read, in track time. `speed` is how many track
+    /// seconds one output second carries.
+    fn position(&self, rate: u32, speed: f32) -> Duration {
+        let seconds = self.decoded_frames as f64 / f64::from(rate.max(1))
+            * f64::from(speed.max(0.01));
+        self.base + Duration::from_secs_f64(seconds)
     }
 
     /// Where this track's sound is read from, given `rate`, the device's, which is what the queue
     /// counts samples at.
+    fn source_rate(&self) -> u32 {
+        self.deck.source_rate()
+    }
+
     fn mark(&self, rate: u32) -> Mark {
         Mark {
             id: self.id.clone(),
-            channels: self.channels,
+            channels: CHANNELS as u16,
             rate,
             base: self.base,
             offset: self.offset,
@@ -926,15 +1335,21 @@ impl<F: Fetch> Playing<F> {
 
     /// How many samples `frames` frames of this track hold, across every channel.
     fn samples(&self, frames: usize) -> usize {
-        frames * usize::from(self.channels).max(1)
+        frames * CHANNELS
     }
 
-    /// Pulls up to `frames` frames out of the decoder into `samples`, which starts empty.
+    /// Pulls up to `frames` frames out of the deck into `samples`, which starts empty.
     /// `None` means the track ended.
-    fn take(&mut self, frames: usize, samples: Vec<f32>) -> Option<Vec<f32>> {
-        let wanted = self.samples(frames);
-        let samples = self.source.read(wanted, self.gain, samples);
-        (!samples.is_empty()).then_some(samples)
+    fn take(&mut self, frames: usize, mut samples: Vec<f32>) -> Option<Vec<f32>> {
+        let filled = self.fill(frames, &mut samples);
+        (filled > 0).then_some(samples)
+    }
+
+    /// Fills `samples` with up to `frames` frames from the deck and says how many it wrote.
+    fn fill(&mut self, frames: usize, samples: &mut Vec<f32>) -> usize {
+        let filled = self.deck.fill(frames, samples);
+        self.decoded_frames += filled as u64;
+        filled
     }
 }
 
@@ -996,6 +1411,118 @@ struct Join<F: Fetch> {
     at: u64,
 }
 
+/// The next track, opened at its cue and waiting for the outgoing deck to reach the cut.
+struct ArmedTransition<F: Fetch> {
+    plan: TransitionPlan,
+    next: String,
+    source: Playing<F>,
+    /// The last seconds of the outgoing deck before the cut, for the tempo stretcher to settle
+    /// on when the overlap begins.
+    preroll: VecDeque<f32>,
+}
+
+/// One overlap being mixed. Both decks are at the output's format already; the mixer owns the
+/// effect chains and the sample-accurate envelopes between them.
+struct RunningTransition<F: Fetch> {
+    a: Option<Playing<F>>,
+    b: Playing<F>,
+    mixer: TransitionMixer,
+    a_buffer: Vec<f32>,
+    b_buffer: Vec<f32>,
+    a_ended: bool,
+    b_ended: bool,
+    /// Output frames of A left to feed, before the cut at its end.
+    a_left: u64,
+}
+
+/// What the state must hear once the first mixed sample reaches the output, which is later
+/// than the write that queued it.
+struct TransitionAnnounce {
+    from: String,
+    to: String,
+    at: Duration,
+    overlap: Duration,
+    boundary: u64,
+    mark: Mark,
+}
+
+impl<F: Fetch> RunningTransition<F> {
+    /// Feeds both decks and writes whatever the mixer is ready to give. Returns whether the
+    /// overlap has finished after that write.
+    fn step(&mut self, paced: &mut Paced, written: &mut u64) -> Result<bool, Gone> {
+        if paced.full() {
+            return Ok(false);
+        }
+        let feed = 8_192usize;
+        if !self.a_ended {
+            if self.a_left == 0 {
+                self.a_ended = true;
+                self.a = None;
+                self.mixer.push_a(DeckInput::End);
+            } else if self.mixer.a_queued_frames() < feed {
+                let want = (feed - self.mixer.a_queued_frames())
+                    .min(self.a_left as usize);
+                if let Some(a) = &mut self.a {
+                    let filled = a.fill(want, &mut self.a_buffer);
+                    if filled > 0 {
+                        self.a_left = self.a_left.saturating_sub(filled as u64);
+                        self.mixer.push_a(DeckInput::Samples(&self.a_buffer));
+                        if self.a_left == 0 {
+                            self.a_ended = true;
+                            self.a = None;
+                            self.mixer.push_a(DeckInput::End);
+                        }
+                    } else {
+                        self.a_ended = true;
+                        self.a = None;
+                        self.mixer.push_a(DeckInput::End);
+                    }
+                }
+            }
+        }
+        if !self.b_ended && self.mixer.b_queued_frames() < feed {
+            let want = feed - self.mixer.b_queued_frames();
+            if self.b.fill(want, &mut self.b_buffer) > 0 {
+                self.mixer.push_b(DeckInput::Samples(&self.b_buffer));
+            } else {
+                self.b_ended = true;
+                self.mixer.push_b(DeckInput::End);
+            }
+        }
+        let mixed = self.mixer.render(CHUNK);
+        if !mixed.samples.is_empty() {
+            let samples = mixed.samples;
+            *written += paced.write_device(samples)? as u64;
+        }
+        Ok(self.mixer.is_finished())
+    }
+}
+
+/// Moves a cue that has already passed to `now`, keeping the end it was aiming for. A late
+/// analysis can otherwise start the overlap after the outgoing track has already ended.
+fn rebase(plan: &mut TransitionPlan, now: f64) {
+    if now <= plan.a_cut_secs {
+        return;
+    }
+    let end = plan.a_end_secs.max(now);
+    plan.a_cut_secs = now;
+    plan.a_end_secs = end;
+    if plan.overlap_secs <= 0.0 {
+        return;
+    }
+    let span = end - now;
+    plan.overlap_secs = match plan.a_tempo_ratio > 0.0 && (plan.a_tempo_ratio - 1.0).abs() > 1e-6
+    {
+        true => span / plan.a_tempo_ratio,
+        false => span,
+    }
+    .min(plan.overlap_secs)
+    .max(0.0);
+    if plan.overlap_secs <= 0.02 {
+        plan.overlap_secs = 0.0;
+    }
+}
+
 /// Decodes and writes until told otherwise. Every wait here is on the queue draining or on a
 /// command, never on the network: the bytes are already arriving in the background.
 #[allow(clippy::too_many_arguments)]
@@ -1030,6 +1557,9 @@ fn audio_loop<F: Fetch>(
     let mut written = 0u64;
     let mut joining: Option<Join<F>> = None;
     let mut queued: Option<(String, F::Loaded)> = None;
+    let mut armed: Option<ArmedTransition<F>> = None;
+    let mut running: Option<RunningTransition<F>> = None;
+    let mut announce: Option<TransitionAnnounce> = None;
     let mut playing = false;
     let mut reported_at = Instant::now();
     // The job found behind a run of seeks, which goes next.
@@ -1039,7 +1569,7 @@ fn audio_loop<F: Fetch>(
         // anything but decoding means waiting for work rather than spinning: no
         // track, a paused one, or a full queue. A restored track sits paused
         // with an empty queue, which the old condition mistook for decoding.
-        let idle = current.is_none() || !playing || paced.full();
+        let idle = (current.is_none() && running.is_none()) || !playing || paced.full();
         let job = match (stashed.take(), idle) {
             (Some(job), _) => Some(job),
             (None, false) => match jobs.try_recv() {
@@ -1073,7 +1603,7 @@ fn audio_loop<F: Fetch>(
             match next {
                 Some((id, duration)) => {
                     if let Some(following) = &current {
-                        paced.follow_rate(following.rate);
+                        paced.follow_rate(following.source_rate());
                     }
                     announce_length(&events, &id, duration);
                     events
@@ -1112,11 +1642,23 @@ fn audio_loop<F: Fetch>(
                 } => {
                     queued = None;
                     joining = None;
+                    armed = None;
+                    running = None;
+                    announce = None;
                     written = 0;
-                    current = Playing::open(fetch.as_ref(), &id, loaded, at, 0, normalise, &events);
+                    current = Playing::open(
+                        fetch.as_ref(),
+                        &id,
+                        loaded,
+                        at,
+                        0,
+                        paced.rate(),
+                        normalise,
+                        &events,
+                    );
                     heard.set(current.as_ref().map(|held| held.mark(paced.rate())));
                     if let Some(held) = &current {
-                        paced.follow_rate(held.rate);
+                        paced.follow_rate(held.source_rate());
                     }
                     playing = start && current.is_some();
                     match playing {
@@ -1141,18 +1683,53 @@ fn audio_loop<F: Fetch>(
                 // late to stop the join can line up a second time.
                 Job::Queue { id, .. } if current.as_ref().is_some_and(|held| held.id == id) => {}
                 Job::Queue { id, loaded } => queued = Some((id, loaded)),
-                Job::Unqueue => queued = None,
+                Job::ArmTransition { id, loaded, plan } => {
+                    if current.as_ref().is_some_and(|held| held.id == id) {
+                        continue;
+                    }
+                    let fallback = loaded.clone();
+                    match Playing::open(
+                        fetch.as_ref(),
+                        &id,
+                        loaded,
+                        Duration::from_secs_f64(plan.b_start_secs.max(0.0)),
+                        0,
+                        paced.rate(),
+                        normalise,
+                        &events,
+                    ) {
+                        Some(source) => {
+                            armed = Some(ArmedTransition {
+                                plan,
+                                next: id,
+                                source,
+                                preroll: VecDeque::new(),
+                            });
+                        }
+                        None => {
+                            log::warn!("playback: cannot open {id} for its transition");
+                            queued = Some((id, fallback));
+                        }
+                    }
+                }
+                Job::Unqueue => {
+                    queued = None;
+                    armed = None;
+                }
                 Job::Stop => {
                     current = None;
                     queued = None;
                     joining = None;
+                    armed = None;
+                    running = None;
+                    announce = None;
                     heard.set(None);
                     written = 0;
                     playing = false;
                     paced.pause();
                 }
                 Job::Resume => {
-                    playing = current.is_some();
+                    playing = current.is_some() || running.is_some();
                     if playing && paced.play().is_err() {
                         return;
                     }
@@ -1191,6 +1768,7 @@ fn audio_loop<F: Fetch>(
                         join.loaded,
                         position,
                         0,
+                        paced.rate(),
                         normalise,
                         &events,
                     );
@@ -1208,7 +1786,59 @@ fn audio_loop<F: Fetch>(
                     heard.set(current.as_ref().map(|held| held.mark(paced.rate())));
                     cue.arm();
                 }
+                Job::Seek(position) if running.is_some() => {
+                    // Throwing the overlap away would leave the incoming deck at a position
+                    // the listener did not ask for, so reopen it where they seeked and let the
+                    // pending announcement hand it over there.
+                    let Some(finished) = running.take() else { continue };
+                    // Before the incoming track is audible the listener is still looking at the
+                    // outgoing one, so a seek goes there and the pending overlap is dropped.
+                    let before = announce.is_some();
+                    let (id, loaded) = match before.then_some(finished.a).flatten() {
+                        Some(a) => {
+                            announce = None;
+                            (a.id, a.loaded)
+                        }
+                        None => (finished.b.id, finished.b.loaded),
+                    };
+                    current = Playing::open(
+                        fetch.as_ref(),
+                        &id,
+                        loaded,
+                        position,
+                        0,
+                        paced.rate(),
+                        normalise,
+                        &events,
+                    );
+                    let Some(fresh) = &current else {
+                        events
+                            .send(PlaybackEvent::Unavailable {
+                                id: Some(id),
+                                timed_out: false,
+                            })
+                            .ok();
+                        continue;
+                    };
+                    written = 0;
+                    if let Some(due) = announce.as_mut() {
+                        due.boundary = 0;
+                        due.at = position;
+                        due.mark.base = position;
+                        due.mark.offset = 0;
+                    }
+                    heard.set(Some(fresh.mark(paced.rate())));
+                    armed = None;
+                    queued = None;
+                    cue.arm();
+                }
                 Job::Seek(position) => {
+                    if let Some(due) = announce.as_mut() {
+                        due.boundary = 0;
+                        due.at = position;
+                        due.mark.base = position;
+                        due.mark.offset = 0;
+                    }
                     let Some(held) = &mut current else { continue };
                     match fetch.reopen_to_seek(&held.loaded) {
                         // A second decoder over the same download. Whatever is lined up behind
@@ -1222,6 +1852,7 @@ fn audio_loop<F: Fetch>(
                                 loaded,
                                 position,
                                 0,
+                                paced.rate(),
                                 normalise,
                                 &events,
                             ) {
@@ -1241,7 +1872,7 @@ fn audio_loop<F: Fetch>(
                             }
                         }
                         false => {
-                            if let Err(error) = held.source.try_seek(position) {
+                            if let Err(error) = held.deck.try_seek(position) {
                                 log::warn!("playback: cannot seek {}: {error}", held.id);
                             }
                             held.base = position;
@@ -1258,13 +1889,177 @@ fn audio_loop<F: Fetch>(
             continue;
         }
 
+        // The mixed audio was written before it could be heard, so the state learns of the new
+        // track only once the output has played up to the boundary.
+        if announce
+            .as_ref()
+            .is_some_and(|due| cue.played() >= due.boundary)
+        {
+            let due = announce.take().expect("checked above");
+            heard.set(Some(due.mark));
+            joins
+                .send(Joined {
+                    ended: due.from.clone(),
+                    next: Some(due.to.clone()),
+                })
+                .ok();
+            events
+                .send(PlaybackEvent::Transition {
+                    from: due.from,
+                    to: due.to,
+                    at: due.at,
+                    overlap: due.overlap,
+                })
+                .ok();
+        }
+
+        if let Some(run) = &mut running {
+            if !idle {
+                match run.step(&mut paced, &mut written) {
+                    Ok(true) => {
+                        let Some(mut finished) = running.take() else { continue };
+                        let remainder = finished.mixer.take_b_remainder();
+                        if !remainder.is_empty() {
+                            match paced.write_device(remainder) {
+                                Ok(queued) => written += queued as u64,
+                                Err(_) => return,
+                            }
+                        }
+                        current = Some(finished.b);
+                        armed = None;
+                        queued = None;
+                    }
+                    Ok(false) => {}
+                    Err(_) => return,
+                }
+            }
+            continue;
+        }
+
+        if let (Some(arm), Some(held)) = (armed.take(), current.as_mut()) {
+            let speed = speed_control.applied();
+            let now = held.position(paced.rate(), speed).as_secs_f64();
+            if now + 0.001 < arm.plan.a_cut_secs {
+                armed = Some(arm);
+            } else {
+                let mut plan = arm.plan.clone();
+                rebase(&mut plan, now);
+                let rate = paced.rate();
+                let overlap_frames =
+                    (plan.overlap_secs.max(0.0) * f64::from(rate) / f64::from(speed))
+                        .round() as usize;
+                let config = MixerConfig {
+                    sample_rate: rate,
+                    channels: CHANNELS,
+                    overlap_frames,
+                    plan: plan.template.map(|template| template.load()),
+                    linear_fade: plan.uses_plain_fade(),
+                    a_tempo_ratio: plan.a_tempo_ratio as f32,
+                    a_gain: 1.0,
+                    b_gain: 1.0,
+                    a_beat_secs: plan.a_beat_secs.map(|secs| (secs / f64::from(speed)) as f32),
+                    b_beat_secs: plan.b_beat_secs.map(|secs| (secs / f64::from(speed)) as f32),
+                };
+                match TransitionMixer::new(config) {
+                    Ok(mut mixer) => {
+                        let wanted = mixer.a_preroll_frames_wanted();
+                        if wanted > 0 {
+                            let have = arm.preroll.len() / CHANNELS;
+                            let take = wanted.min(have) * CHANNELS;
+                            let start = arm.preroll.len() - take;
+                            let pre: Vec<f32> = arm.preroll.range(start..).copied().collect();
+                            mixer.preroll_a(&pre);
+                        }
+                        let boundary = written;
+                        let spine = (plan.a_end_secs - plan.a_cut_secs).max(0.0);
+                        let a_left =
+                            (spine * f64::from(rate) / f64::from(speed)).round() as u64;
+                        let mut b = arm.source;
+                        b.offset = boundary;
+                        let next = arm.next;
+                        let mark = Mark {
+                            id: next.clone(),
+                            channels: CHANNELS as u16,
+                            rate,
+                            base: b.base,
+                            offset: boundary,
+                        };
+                        announce = Some(TransitionAnnounce {
+                            from: held.id.clone(),
+                            to: next,
+                            at: b.base,
+                            overlap: Duration::from_secs_f64(plan.overlap_secs.max(0.0)),
+                            boundary,
+                            mark,
+                        });
+                        running = Some(RunningTransition {
+                            a: Some(current.take().expect("the playing deck")),
+                            b,
+                            mixer,
+                            a_buffer: Vec::new(),
+                            b_buffer: Vec::new(),
+                            a_ended: false,
+                            b_ended: false,
+                            a_left,
+                        });
+                    }
+                    Err(error) => {
+                        log::warn!("playback: cannot mix the transition: {error}");
+                        armed = Some(arm);
+                    }
+                }
+            }
+            continue;
+        }
+
         let Some(held) = &mut current else { continue };
         if idle {
             continue;
         }
 
-        let buffer = paced.buffer(held.samples(CHUNK));
-        let Some(samples) = held.take(CHUNK, buffer) else {
+        let frames = match &armed {
+            Some(arm) => {
+                let speed = speed_control.applied().max(0.01);
+                let now = held.position(paced.rate(), speed).as_secs_f64();
+                let left = arm.plan.a_cut_secs - now;
+                if left <= 0.0 {
+                    continue;
+                }
+                ((left * f64::from(paced.rate()) / f64::from(speed)).ceil() as usize)
+                    .clamp(1, CHUNK)
+            }
+            None => CHUNK,
+        };
+        let buffer = paced.buffer(held.samples(frames));
+        let Some(samples) = held.take(frames, buffer) else {
+            // A cue beyond the last decoded frame (a duration rounded a little long) would
+            // otherwise lose the incoming track; hand it over at the end instead.
+            if announce.is_none()
+                && let Some(arm) = armed.take()
+            {
+                let Some(ended) = current.take() else { continue };
+                let boundary = written;
+                let mut b = arm.source;
+                b.offset = boundary;
+                let mark = Mark {
+                    id: arm.next.clone(),
+                    channels: CHANNELS as u16,
+                    rate: paced.rate(),
+                    base: b.base,
+                    offset: boundary,
+                };
+                announce = Some(TransitionAnnounce {
+                    from: ended.id,
+                    to: arm.next,
+                    at: b.base,
+                    overlap: Duration::ZERO,
+                    boundary,
+                    mark,
+                });
+                current = Some(b);
+                queued = None;
+                continue;
+            }
             // the decoder is done, but its last samples are still queued
             let Some(Playing {
                 id: ended, loaded, ..
@@ -1280,6 +2075,7 @@ fn audio_loop<F: Fetch>(
                     loaded,
                     Duration::ZERO,
                     0,
+                    paced.rate(),
                     normalise,
                     &events,
                 );
@@ -1309,10 +2105,16 @@ fn audio_loop<F: Fetch>(
             continue;
         };
 
-        let Some(chunk) = packet(samples, held.channels, held.rate) else {
-            continue;
-        };
-        match paced.write(chunk) {
+        if let Some(arm) = armed.as_mut()
+            && (arm.plan.a_tempo_ratio - 1.0).abs() > 1.0e-3
+        {
+            arm.preroll.extend(samples.iter().copied());
+            let keep = 3 * paced.rate() as usize * CHANNELS;
+            while arm.preroll.len() > keep {
+                arm.preroll.pop_front();
+            }
+        }
+        match paced.write_device(samples) {
             Ok(queued) => written += queued as u64,
             Err(_) => return,
         }

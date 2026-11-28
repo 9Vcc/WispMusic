@@ -5,6 +5,7 @@
 pub mod aac;
 pub mod audio;
 pub mod decode;
+pub mod deck;
 pub mod dns;
 pub mod equalizer;
 pub mod mp4;
@@ -14,6 +15,7 @@ pub mod sink;
 pub mod spectrum;
 pub mod speed;
 pub mod stream;
+pub mod transition;
 pub mod trim;
 
 pub use audio::Meter;
