@@ -67,6 +67,7 @@ album-also-like = 你可能也喜欢
 album-tab-albums = 专辑
 album-tab-artists = 歌手
 album-label = ℗ { $label }
+album-disc = 第 { $number } 碟
 
 # user profile page
 user-eyebrow = 个人资料

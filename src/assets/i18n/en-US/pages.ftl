@@ -82,6 +82,7 @@ album-also-like = You might also like
 album-tab-albums = Albums
 album-tab-artists = Artists
 album-label = ℗ { $label }
+album-disc = Disc { $number }
 
 # user profile page
 user-eyebrow = Profile
