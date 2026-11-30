@@ -93,9 +93,9 @@ impl Store {
             .context("cannot read most played local tracks")
     }
 
-    /// Reports references to files that are gone, but only inside the folders still being
-    /// scanned: one in a removed folder stays stored for when that folder comes back.
-    pub fn missing_tracks(&self, tracks: &[Track], roots: &[PathBuf]) -> Result<Vec<String>> {
+    /// Counts playlist and favorite references whose files are gone, but only inside the folders
+    /// still being scanned: one in a removed folder stays stored for when that folder comes back.
+    pub fn missing_tracks(&self, tracks: &[Track], roots: &[PathBuf]) -> Result<usize> {
         let ids: HashSet<&str> = tracks
             .iter()
             .filter_map(|track| track.id.as_deref())
@@ -110,17 +110,14 @@ impl Store {
         let rows = query
             .query_map([], |row| row.get::<_, String>(0))
             .context("cannot read local references")?;
-        let mut missing = Vec::new();
+        let mut missing = 0;
         for id in rows {
             let id = id?;
             if !ids.contains(id.as_str())
-                && let Some(path) = super::wire::path_from_track_id(&id)
-                && roots.iter().any(|root| path.starts_with(root))
+                && super::wire::path_from_track_id(&id)
+                    .is_some_and(|path| roots.iter().any(|root| path.starts_with(root)))
             {
-                missing.push(format!(
-                    "cannot find music file referenced by a playlist or favorite: {}",
-                    path.display()
-                ));
+                missing += 1;
             }
         }
         Ok(missing)

@@ -50,7 +50,7 @@ impl LocalProvider {
         let thorough = self
             .thorough
             .swap(false, std::sync::atomic::Ordering::Relaxed);
-        let mut scanned =
+        let scanned =
             tokio::task::spawn_blocking(move || scan::scan(&paths, &cache_dir, &index, thorough))
                 .await
                 .context("local scan task panicked")?;
@@ -62,7 +62,10 @@ impl LocalProvider {
             log::warn!("local: cannot move track references: {error:#}");
         }
         match store.missing_tracks(&scanned.tracks, &roots) {
-            Ok(missing) => scanned.issues.extend(missing),
+            Ok(0) => {}
+            Ok(missing) => {
+                log::info!("local: {missing} playlist or favorite songs point to missing files")
+            }
             Err(error) => log::warn!("local: cannot check stored references: {error:#}"),
         }
 
