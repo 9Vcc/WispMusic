@@ -684,7 +684,7 @@ impl PlayerBar {
                         .flex()
                         .items_center()
                         .min_w_0()
-                        .min_h(theme.text(ui::Text::Body) * ui::LEADING)
+                        .min_h(theme.text(ui::Text::Body) * ui::STACKED_LEADING)
                         .child(title)
                         .child(
                             actions
@@ -703,7 +703,7 @@ impl PlayerBar {
                 .flex()
                 .min_w_0()
                 .items_center()
-                .h(theme.text(ui::Text::Body) * ui::LEADING)
+                .h(theme.text(ui::Text::Body) * ui::STACKED_LEADING)
                 .gap_1()
                 // Let the title take only what it needs, so the heart sits beside it instead
                 // of at the far edge of a stretched row. It still shrinks for long titles.
@@ -754,8 +754,8 @@ impl PlayerBar {
         div()
             .flex()
             .flex_col()
-            .line_height(gpui::relative(ui::LEADING))
-            .gap(theme.metrics.pad / 2.)
+            .line_height(gpui::relative(ui::STACKED_LEADING))
+            .gap_1p5()
             .when(centered, |this| this.items_center())
             .justify_center()
             .flex_1()
@@ -842,7 +842,7 @@ impl PlayerBar {
     pub(crate) fn island(cx: &App) -> (Pixels, Pixels) {
         let theme = cx.theme();
         let metrics = theme.metrics;
-        let lines = (theme.text(ui::Text::Body) + theme.text(ui::Text::Small)) * ui::LEADING;
+        let lines = (theme.text(ui::Text::Body) + theme.text(ui::Text::Small)) * ui::STACKED_LEADING;
         let pill = metrics.thumb.max(lines) + metrics.pad * (LINE_DROP + ISLAND_INSET) * 2.;
         (pill, metrics.pad * ISLAND_CLEAR)
     }
