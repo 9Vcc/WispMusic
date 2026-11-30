@@ -27,6 +27,10 @@ const TEXT_TINT: f32 = 0.12;
 const MAX_WASH_SATURATION: f32 = 0.7;
 const MIN_ACCENT_SATURATION: f32 = 0.6;
 const MAX_ACCENT_SATURATION: f32 = 0.85;
+/// The contrast secondary text keeps against every fill it sits on, the WCAG minimum for text.
+const READABLE: f32 = 4.5;
+/// How far `readable_muted` moves secondary text's lightness per try.
+const LIFT_STEP: f32 = 0.005;
 /// Art lighter than this wears a dark control and art darker than it a light
 /// one, which is the whole of what tells a white sleeve from a black one.
 const NEUTRAL_PIVOT: f32 = 0.5;
@@ -681,7 +685,42 @@ impl Theme {
             ..self.selection
         };
         self.table_active_border = self.primary;
+        self.muted_foreground = self.readable_muted(dark);
         self
+    }
+
+    /// `muted_foreground` moved away from the background just far enough to read at `READABLE`
+    /// on every surface and fill secondary text sits on. A tint keeps each colour's lightness but
+    /// not its luminance, so a saturated cover would otherwise sink secondary text into a selected
+    /// row.
+    fn readable_muted(&self, dark: bool) -> Hsla {
+        let grounds = [self.background, self.popover, self.sidebar];
+        let fills = [
+            self.table_active,
+            self.table_hover,
+            self.secondary_active,
+            self.secondary_hover,
+            self.secondary,
+            self.muted,
+            self.sidebar_accent,
+        ];
+        let reads = |text: Hsla| {
+            grounds.iter().all(|&ground| {
+                contrast(text, ground) >= READABLE
+                    && fills
+                        .iter()
+                        .all(|&fill| contrast(text, ground.blend(fill)) >= READABLE)
+            })
+        };
+        let step = match dark {
+            true => LIFT_STEP,
+            false => -LIFT_STEP,
+        };
+        let mut text = self.muted_foreground;
+        while !reads(text) && (0. ..=1.).contains(&(text.l + step)) {
+            text.l += step;
+        }
+        text
     }
 
     /// The primary fill for a hue the theme is not wearing, so an element can
@@ -970,6 +1009,11 @@ impl Theme {
         }
         theme.radius = look.rounding.radius();
         theme = theme.with_overrides(overrides);
+        // A theme file sets its own secondary text, which then has to survive the tint over every
+        // fill.
+        if look.tint.is_some() {
+            theme.muted_foreground = theme.readable_muted(theme.background.l < 0.5);
+        }
         theme.opacity = match look.transparent {
             true => 1. - look.transparency.clamp(0., MAX_TRANSPARENCY),
             false => 1.,
@@ -1081,6 +1125,22 @@ fn wash(base: Hsla, tint: Hsla, strength: f32) -> Hsla {
     }
 }
 
+/// The WCAG contrast ratio between two opaque colours, from 1 to 21.
+fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The WCAG relative luminance of a colour, ignoring its alpha.
+fn luminance(color: Hsla) -> f32 {
+    let Rgba { r, g, b, .. } = color.to_rgb();
+    let linear = |c: f32| match c <= 0.04045 {
+        true => c / 12.92,
+        false => ((c + 0.055) / 1.055).powf(2.4),
+    };
+    0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+}
+
 fn parse_color(value: &str) -> Option<Hsla> {
     let value = value
         .trim()
@@ -1124,6 +1184,33 @@ mod tests {
         assert_eq!(tinted.secondary.l, base.secondary.l);
         assert_eq!(tinted.background.h, TINT.h);
         assert!(tinted.background.s > base.background.s);
+    }
+
+    #[test]
+    fn tinting_keeps_secondary_text_readable() {
+        for theme in [Theme::dark().tinted(TINT), Theme::light().tinted(TINT)] {
+            let grounds = [theme.background, theme.popover, theme.sidebar];
+            let fills = [
+                theme.table_active,
+                theme.table_hover,
+                theme.secondary_active,
+                theme.secondary_hover,
+                theme.secondary,
+                theme.muted,
+                theme.sidebar_accent,
+            ];
+            for ground in grounds {
+                assert!(contrast(theme.muted_foreground, ground) >= READABLE);
+                for fill in fills {
+                    assert!(
+                        contrast(theme.muted_foreground, ground.blend(fill)) >= READABLE,
+                        "muted text on {} over {}",
+                        fill,
+                        ground
+                    );
+                }
+            }
+        }
     }
 
     #[test]
