@@ -7,6 +7,7 @@ use music::progress;
 use music::{Album, ReleaseType, SavedArtist, Track};
 
 use super::index::{Changes, Index, Remembered};
+use super::remote;
 use super::wire::{self, Tagged};
 
 const SEPARATORS: [char; 8] = ['-', '–', '—', '.', '_', '·', ':', ' '];
@@ -102,8 +103,11 @@ pub(super) struct Look {
 /// folder's time, so a folder that has not been touched is listed from memory and the files in
 /// it are never opened. A folder's time moves when an entry is added, removed or renamed, so an
 /// edit in place hides from it: Wisp's own tag editor drops the file it wrote from the index,
-/// and the Rescan button drops every folder, which is what makes it thorough.
+/// and the Rescan button lists every folder, which is what makes it thorough. A thorough scan
+/// of folders on network storage falls back to the quicker one, where every stat is a round
+/// trip to the server.
 pub fn scan(roots: &[PathBuf], cache_dir: &Path, index: &Index, thorough: bool) -> Scanned {
+    let thorough = thorough && !remote::any(roots);
     let started = std::time::Instant::now();
     let progress = progress::start();
     let mut scanned = Scanned::default();

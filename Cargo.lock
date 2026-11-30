@@ -4054,6 +4054,7 @@ dependencies = [
  "async-trait",
  "engine",
  "fastrand",
+ "libc",
  "lofty",
  "log",
  "lyrics",
@@ -4069,6 +4070,7 @@ dependencies = [
  "symphonia",
  "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -5,6 +5,7 @@ mod index;
 mod lyrics;
 mod m3u;
 mod playback;
+mod remote;
 mod scan;
 mod store;
 mod tags;
