@@ -727,7 +727,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 [[package]]
 name = "bench_metrics"
 version = "0.1.0"
-source = "git+https://github.com/sonorahq/gpui?rev=6adab7008c1be45154ccb302cc7a2d5d123aa449#6adab7008c1be45154ccb302cc7a2d5d123aa449"
+source = "git+https://github.com/sonorahq/gpui?rev=d5f5fe3f3a3248dee85f57a60449abe9d645fe40#d5f5fe3f3a3248dee85f57a60449abe9d645fe40"
 dependencies = [
  "anyhow",
  "criterion",
@@ -1146,7 +1146,7 @@ dependencies = [
 [[package]]
 name = "collections"
 version = "0.1.0"
-source = "git+https://github.com/sonorahq/gpui?rev=6adab7008c1be45154ccb302cc7a2d5d123aa449#6adab7008c1be45154ccb302cc7a2d5d123aa449"
+source = "git+https://github.com/sonorahq/gpui?rev=d5f5fe3f3a3248dee85f57a60449abe9d645fe40#d5f5fe3f3a3248dee85f57a60449abe9d645fe40"
 dependencies = [
  "gpui_util",
  "indexmap",
@@ -1778,7 +1778,7 @@ dependencies = [
 [[package]]
 name = "derive_refineable"
 version = "0.1.0"
-source = "git+https://github.com/sonorahq/gpui?rev=6adab7008c1be45154ccb302cc7a2d5d123aa449#6adab7008c1be45154ccb302cc7a2d5d123aa449"
+source = "git+https://github.com/sonorahq/gpui?rev=d5f5fe3f3a3248dee85f57a60449abe9d645fe40#d5f5fe3f3a3248dee85f57a60449abe9d645fe40"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2143,7 +2143,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2704,7 +2704,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.2.2"
-source = "git+https://github.com/sonorahq/gpui?rev=6adab7008c1be45154ccb302cc7a2d5d123aa449#6adab7008c1be45154ccb302cc7a2d5d123aa449"
+source = "git+https://github.com/sonorahq/gpui?rev=d5f5fe3f3a3248dee85f57a60449abe9d645fe40#d5f5fe3f3a3248dee85f57a60449abe9d645fe40"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2782,7 +2782,7 @@ dependencies = [
 [[package]]
 name = "gpui_apple"
 version = "0.1.0"
-source = "git+https://github.com/sonorahq/gpui?rev=6adab7008c1be45154ccb302cc7a2d5d123aa449#6adab7008c1be45154ccb302cc7a2d5d123aa449"
+source = "git+https://github.com/sonorahq/gpui?rev=d5f5fe3f3a3248dee85f57a60449abe9d645fe40#d5f5fe3f3a3248dee85f57a60449abe9d645fe40"
 dependencies = [
  "anyhow",
  "async-task",
@@ -2822,7 +2822,7 @@ dependencies = [
 [[package]]
 name = "gpui_linux"
 version = "0.1.0"
-source = "git+https://github.com/sonorahq/gpui?rev=6adab7008c1be45154ccb302cc7a2d5d123aa449#6adab7008c1be45154ccb302cc7a2d5d123aa449"
+source = "git+https://github.com/sonorahq/gpui?rev=d5f5fe3f3a3248dee85f57a60449abe9d645fe40#d5f5fe3f3a3248dee85f57a60449abe9d645fe40"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -2866,7 +2866,7 @@ dependencies = [
 [[package]]
 name = "gpui_macos"
 version = "0.1.0"
-source = "git+https://github.com/sonorahq/gpui?rev=6adab7008c1be45154ccb302cc7a2d5d123aa449#6adab7008c1be45154ccb302cc7a2d5d123aa449"
+source = "git+https://github.com/sonorahq/gpui?rev=d5f5fe3f3a3248dee85f57a60449abe9d645fe40#d5f5fe3f3a3248dee85f57a60449abe9d645fe40"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -2907,7 +2907,7 @@ dependencies = [
 [[package]]
 name = "gpui_macros"
 version = "0.1.0"
-source = "git+https://github.com/sonorahq/gpui?rev=6adab7008c1be45154ccb302cc7a2d5d123aa449#6adab7008c1be45154ccb302cc7a2d5d123aa449"
+source = "git+https://github.com/sonorahq/gpui?rev=d5f5fe3f3a3248dee85f57a60449abe9d645fe40#d5f5fe3f3a3248dee85f57a60449abe9d645fe40"
 dependencies = [
  "heck 0.5.0",
  "proc-macro2",
@@ -2918,7 +2918,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform"
 version = "0.1.0"
-source = "git+https://github.com/sonorahq/gpui?rev=6adab7008c1be45154ccb302cc7a2d5d123aa449#6adab7008c1be45154ccb302cc7a2d5d123aa449"
+source = "git+https://github.com/sonorahq/gpui?rev=d5f5fe3f3a3248dee85f57a60449abe9d645fe40#d5f5fe3f3a3248dee85f57a60449abe9d645fe40"
 dependencies = [
  "anyhow",
  "gpui",
@@ -2930,7 +2930,7 @@ dependencies = [
 [[package]]
 name = "gpui_shared_string"
 version = "0.1.0"
-source = "git+https://github.com/sonorahq/gpui?rev=6adab7008c1be45154ccb302cc7a2d5d123aa449#6adab7008c1be45154ccb302cc7a2d5d123aa449"
+source = "git+https://github.com/sonorahq/gpui?rev=d5f5fe3f3a3248dee85f57a60449abe9d645fe40#d5f5fe3f3a3248dee85f57a60449abe9d645fe40"
 dependencies = [
  "schemars",
  "serde",
@@ -2940,7 +2940,7 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.1.0"
-source = "git+https://github.com/sonorahq/gpui?rev=6adab7008c1be45154ccb302cc7a2d5d123aa449#6adab7008c1be45154ccb302cc7a2d5d123aa449"
+source = "git+https://github.com/sonorahq/gpui?rev=d5f5fe3f3a3248dee85f57a60449abe9d645fe40#d5f5fe3f3a3248dee85f57a60449abe9d645fe40"
 dependencies = [
  "anyhow",
  "log",
@@ -2950,7 +2950,7 @@ dependencies = [
 [[package]]
 name = "gpui_wgpu"
 version = "0.1.0"
-source = "git+https://github.com/sonorahq/gpui?rev=6adab7008c1be45154ccb302cc7a2d5d123aa449#6adab7008c1be45154ccb302cc7a2d5d123aa449"
+source = "git+https://github.com/sonorahq/gpui?rev=d5f5fe3f3a3248dee85f57a60449abe9d645fe40#d5f5fe3f3a3248dee85f57a60449abe9d645fe40"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2978,7 +2978,7 @@ dependencies = [
 [[package]]
 name = "gpui_windows"
 version = "0.1.0"
-source = "git+https://github.com/sonorahq/gpui?rev=6adab7008c1be45154ccb302cc7a2d5d123aa449#6adab7008c1be45154ccb302cc7a2d5d123aa449"
+source = "git+https://github.com/sonorahq/gpui?rev=d5f5fe3f3a3248dee85f57a60449abe9d645fe40#d5f5fe3f3a3248dee85f57a60449abe9d645fe40"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -3208,7 +3208,7 @@ dependencies = [
 [[package]]
 name = "http_client"
 version = "0.1.0"
-source = "git+https://github.com/sonorahq/gpui?rev=6adab7008c1be45154ccb302cc7a2d5d123aa449#6adab7008c1be45154ccb302cc7a2d5d123aa449"
+source = "git+https://github.com/sonorahq/gpui?rev=d5f5fe3f3a3248dee85f57a60449abe9d645fe40#d5f5fe3f3a3248dee85f57a60449abe9d645fe40"
 dependencies = [
  "anyhow",
  "bytes",
@@ -6079,7 +6079,7 @@ dependencies = [
 [[package]]
 name = "refineable"
 version = "0.1.0"
-source = "git+https://github.com/sonorahq/gpui?rev=6adab7008c1be45154ccb302cc7a2d5d123aa449#6adab7008c1be45154ccb302cc7a2d5d123aa449"
+source = "git+https://github.com/sonorahq/gpui?rev=d5f5fe3f3a3248dee85f57a60449abe9d645fe40#d5f5fe3f3a3248dee85f57a60449abe9d645fe40"
 dependencies = [
  "derive_refineable",
 ]
@@ -6351,7 +6351,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6407,7 +6407,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6487,7 +6487,7 @@ dependencies = [
 [[package]]
 name = "scheduler"
 version = "0.1.0"
-source = "git+https://github.com/sonorahq/gpui?rev=6adab7008c1be45154ccb302cc7a2d5d123aa449#6adab7008c1be45154ccb302cc7a2d5d123aa449"
+source = "git+https://github.com/sonorahq/gpui?rev=d5f5fe3f3a3248dee85f57a60449abe9d645fe40#d5f5fe3f3a3248dee85f57a60449abe9d645fe40"
 dependencies = [
  "async-task",
  "backtrace",
@@ -7108,7 +7108,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 [[package]]
 name = "sum_tree"
 version = "0.1.0"
-source = "git+https://github.com/sonorahq/gpui?rev=6adab7008c1be45154ccb302cc7a2d5d123aa449#6adab7008c1be45154ccb302cc7a2d5d123aa449"
+source = "git+https://github.com/sonorahq/gpui?rev=d5f5fe3f3a3248dee85f57a60449abe9d645fe40#d5f5fe3f3a3248dee85f57a60449abe9d645fe40"
 dependencies = [
  "heapless",
  "rayon",
@@ -7421,7 +7421,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8972,7 +8972,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -10040,7 +10040,7 @@ dependencies = [
 [[package]]
 name = "ztracing"
 version = "0.1.0"
-source = "git+https://github.com/sonorahq/gpui?rev=6adab7008c1be45154ccb302cc7a2d5d123aa449#6adab7008c1be45154ccb302cc7a2d5d123aa449"
+source = "git+https://github.com/sonorahq/gpui?rev=d5f5fe3f3a3248dee85f57a60449abe9d645fe40#d5f5fe3f3a3248dee85f57a60449abe9d645fe40"
 dependencies = [
  "tracing",
  "ztracing_macro",
@@ -10049,7 +10049,7 @@ dependencies = [
 [[package]]
 name = "ztracing_macro"
 version = "0.1.0"
-source = "git+https://github.com/sonorahq/gpui?rev=6adab7008c1be45154ccb302cc7a2d5d123aa449#6adab7008c1be45154ccb302cc7a2d5d123aa449"
+source = "git+https://github.com/sonorahq/gpui?rev=d5f5fe3f3a3248dee85f57a60449abe9d645fe40#d5f5fe3f3a3248dee85f57a60449abe9d645fe40"
 
 [[package]]
 name = "zune-core"
