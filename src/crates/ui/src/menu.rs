@@ -40,7 +40,7 @@ const PANEL_SLACK: Pixels = px(6.);
 /// the button picks the item under it. A plain click never moves this far, so it only opens the
 /// menu, while a press held and dragged onto an item behaves the way a context menu is expected
 /// to.
-const HOLD_REACH: f64 = 8.;
+pub(crate) const HOLD_REACH: f64 = 8.;
 const SAFE_X: Pixels = px(6.);
 const SAFE_Y: Pixels = px(12.);
 const NEAR: usize = Near::InnerBar as usize + 1;
@@ -50,6 +50,7 @@ const PRIORITY: usize = 2;
 
 type Close = Rc<dyn Fn(&(), &mut Window, &mut App) + 'static>;
 type Action = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+type StillHeld = Rc<dyn Fn(&App) -> bool>;
 
 #[derive(Default)]
 struct Escape(Rc<RefCell<Option<Close>>>);
@@ -608,6 +609,15 @@ impl MenuItem {
     }
 }
 
+/// The press that opened a menu, which picks the row it is released over.
+#[derive(Clone)]
+struct MenuPress {
+    button: MouseButton,
+    at: Point<Pixels>,
+    /// Whether the press still counts, for a menu whose last frame can outlive the press.
+    still_held: Option<StillHeld>,
+}
+
 #[derive(IntoElement)]
 pub struct Menu {
     base: Stateful<Div>,
@@ -625,7 +635,7 @@ pub struct Menu {
     /// The states of the submenus this submenu sits inside, outermost first.
     outer: Vec<SubmenuState>,
     trigger: Option<Trigger>,
-    pressed: Option<Point<Pixels>>,
+    pressed: Option<MenuPress>,
     above: bool,
     /// How far from its trigger the panel opens when it stands beside it rather than under it.
     beside: Option<Pixels>,
@@ -686,10 +696,29 @@ impl Menu {
         self
     }
 
-    /// Where the button that opened the menu went down. A menu that knows this lets go of the
-    /// button over an item to pick it, as long as the pointer moved `HOLD_REACH` away first.
+    /// Where the right button that opened a context menu went down. Letting go of it over an
+    /// item picks that item, as long as the pointer moved `HOLD_REACH` away first.
     pub(crate) fn pressed_at(mut self, at: Point<Pixels>) -> Self {
-        self.pressed = Some(at);
+        self.pressed = Some(MenuPress {
+            button: MouseButton::Right,
+            at,
+            still_held: None,
+        });
+        self
+    }
+
+    /// Where the left button held on the trigger went down, picking an item on release like
+    /// `pressed_at`. A release is ignored once `still_held` says the press has ended.
+    pub(crate) fn held_at(
+        mut self,
+        at: Point<Pixels>,
+        still_held: impl Fn(&App) -> bool + 'static,
+    ) -> Self {
+        self.pressed = Some(MenuPress {
+            button: MouseButton::Left,
+            at,
+            still_held: Some(Rc::new(still_held)),
+        });
         self
     }
 
@@ -886,6 +915,7 @@ impl RenderOnce for Menu {
             })
             .collect();
         let (row_window, row_cx) = (&mut *window, &mut *cx);
+        let row_press = pressed.clone();
         let rows = items.into_iter().enumerate().map(move |(place, item)| {
             let MenuItem {
                 id,
@@ -936,6 +966,7 @@ impl RenderOnce for Menu {
             let leading = leading.filter(|_| !has_artwork && icon.is_none());
             let detailed = detail.is_some();
             let pressable = press.is_some() && !disabled;
+            let pressed = row_press.clone().filter(|_| !disabled);
             let row_id = id.clone();
             // The row keeps its hover fill for a short fade after the pointer leaves. It feeds the
             // glow itself, since a row with a submenu already listens for hover.
@@ -1061,15 +1092,22 @@ impl RenderOnce for Menu {
                             action(event, window, cx);
                         }
                     })
-                    .when_some(pressed.filter(|_| !disabled), |this, from| {
-                        this.on_mouse_up(MouseButton::Right, move |event, window, cx| {
-                            if (event.position - from).magnitude() <= HOLD_REACH {
+                    .when_some(pressed.clone(), |this, press| {
+                        let MenuPress {
+                            button,
+                            at,
+                            still_held,
+                        } = press;
+                        this.on_mouse_up(button, move |event, window, cx| {
+                            if (event.position - at).magnitude() <= HOLD_REACH
+                                || still_held.as_ref().is_some_and(|held| !held(cx))
+                            {
                                 return;
                             }
                             let click = ClickEvent::Mouse(MouseClickEvent {
                                 down: MouseDownEvent {
-                                    button: MouseButton::Right,
-                                    position: from,
+                                    button,
+                                    position: at,
                                     modifiers: event.modifiers,
                                     click_count: 1,
                                     first_mouse: false,
@@ -1088,7 +1126,7 @@ impl RenderOnce for Menu {
                         submenu.menu.action = action.clone();
                     }
                     if submenu.menu.pressed.is_none() {
-                        submenu.menu.pressed = pressed;
+                        submenu.menu.pressed = pressed.clone();
                     }
                     submenu.menu.priority = submenu.menu.priority.max(priority + 1);
                     submenu.menu.outer = inner_outer.clone();
@@ -1334,7 +1372,7 @@ impl RenderOnce for Menu {
         // sized to the panel and fading in on the same curve.
         // A context menu opened somewhere else is another showing of the same element, so the
         // one before it still fades out where it stood.
-        let turn = pressed.map_or(0, |at| {
+        let turn = pressed.map_or(0, |MenuPress { at, .. }| {
             u64::from(f32::from(at.x).to_bits()) << 32 | u64::from(f32::from(at.y).to_bits())
         });
         let frosted = Linger::new(
