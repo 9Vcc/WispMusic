@@ -1164,7 +1164,6 @@ impl<S: TableSource> TableState<S> {
 
         let key = column.spec.key;
         self.delegate.cycle(key, cx);
-        self.delegate.rebuild(cx);
         cx.emit(TableEvent::SortChanged);
         cx.notify();
     }
