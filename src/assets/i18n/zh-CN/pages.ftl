@@ -238,6 +238,7 @@ artist-favorite-songs = 你喜欢的歌
 powerbar-title = 快速搜索
 powerbar-placeholder = 想听点什么？
 powerbar-open = 打开
+powerbar-queue = 加入队列
 powerbar-song = 前往歌曲
 song-local = 本地文件
 login-verify-title = 安全验证

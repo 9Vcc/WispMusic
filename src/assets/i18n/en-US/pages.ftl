@@ -109,6 +109,7 @@ home-collection-albums = Albums from your collection
 powerbar-title = Quick search
 powerbar-placeholder = What do you want to listen to?
 powerbar-open = Open
+powerbar-queue = Queue
 powerbar-song = Go to song
 
 # search page
