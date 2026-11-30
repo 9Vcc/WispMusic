@@ -18,6 +18,9 @@ const ICON: Pixels = px(16.);
 const BORDER: Pixels = px(1.);
 /// How thick the line under a name that opens something is.
 const LINK_UNDERLINE: Pixels = px(1.);
+/// How many lines the muted detail may take before it ends in an ellipsis, so a long list of
+/// failures cannot push the card off the top of the window.
+const DETAIL_LINES: usize = 6;
 
 type Press = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 /// Opens what a toast names.
@@ -85,7 +88,8 @@ impl Toast {
         self
     }
 
-    /// A muted line below the message, wrapping rather than truncating, such as why it failed.
+    /// A muted line below the message, such as why it failed. It wraps for up to six lines and
+    /// ends in an ellipsis past that, while screen readers still hear all of it.
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
         self
@@ -274,7 +278,16 @@ impl RenderOnce for Toast {
                     .child(with_name_emphasised(&id, message, strong, open)),
             )
             .when_some(detail, |text, detail| {
-                text.child(div().text_color(theme.muted_foreground).child(detail))
+                text.child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .line_clamp(DETAIL_LINES)
+                        .text_ellipsis()
+                        .text_size(theme.text(Text::Small))
+                        .text_color(theme.muted_foreground)
+                        .child(detail),
+                )
             });
 
         let body = div()
