@@ -396,11 +396,6 @@ impl TitleBar {
                     .items(checkin_items)
                     .item(MenuItem::separator("account-pages"))
                     .item(
-                        MenuItem::new("account-history", t!("nav-history"))
-                            .icon("icons/rotate-ccw-clock.svg")
-                            .on_click(|_, _, cx| navigate(Destination::History, cx)),
-                    )
-                    .item(
                         MenuItem::new("account-settings", t!("nav-settings"))
                             .icon("icons/settings.svg")
                             .on_click(|_, _, cx| open_settings(cx)),
