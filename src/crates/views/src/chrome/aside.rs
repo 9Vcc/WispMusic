@@ -1214,7 +1214,9 @@ impl Aside {
                                 .tint(theme.muted_foreground)
                                 .disabled(!self.queue.read(cx).reordered())
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.queue.update(cx, |queue, cx| queue.reset(cx));
+                                    this.playback.update(cx, |playback, cx| {
+                                        playback.reset_queue(cx)
+                                    });
                                 })),
                         )
                         .child(

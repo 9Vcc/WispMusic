@@ -2829,6 +2829,14 @@ impl Playback {
         self.queue.update(cx, |queue, cx| queue.clear_upcoming(cx));
     }
 
+    /// Puts the queue back in its collection order without interrupting the song playing,
+    /// dropping anything lined up behind it because the next song may have changed.
+    pub fn reset_queue(&mut self, cx: &mut Context<Self>) {
+        self.unline();
+        self.queue.update(cx, |queue, cx| queue.reset(cx));
+        cx.notify();
+    }
+
     /// Whether a play press with no track loaded starts the finished queue over instead of
     /// doing nothing.
     pub fn can_restart_queue(&self, cx: &App) -> bool {
