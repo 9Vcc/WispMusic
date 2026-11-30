@@ -13,7 +13,7 @@ use crate::artwork::cover_palette;
 use crate::artwork::{Artwork, Avatar, ROUNDED};
 use crate::button::Button;
 use crate::glass::{GLASS_BLUR, blurring};
-use crate::label::Tails as _;
+use crate::label::{TAILS, Tails as _};
 use crate::metrics::{LEADING, Text, snapped};
 use crate::motion::{PRESS_SCALE, PRESS_SCALE_CARD, glow_fill, glowing, pressing, solid_fill};
 use crate::skeleton::Skeleton;
@@ -159,7 +159,7 @@ impl Card {
         // The cover is added unsnapped, so a cover that grows smoothly grows the tile with it
         // instead of in whole steps that move every row under it.
         art + snapped(
-            rem * 0.5 + line(Text::Body) + TIGHT + line(Text::Small),
+            rem * (0.5 + TAILS.0) + line(Text::Body) + TIGHT + line(Text::Small),
             window,
         )
     }
@@ -722,6 +722,7 @@ impl RenderOnce for Card {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
+                    .tails()
                     .line_height(relative(LEADING))
                     .when(tile.is_some(), |this| this.w_full().flex_none())
                     .when(glance, |this| this.hidden())
