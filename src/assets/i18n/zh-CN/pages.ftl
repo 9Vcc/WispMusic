@@ -170,6 +170,7 @@ tags-disc = 碟片编号
 tags-disc-total = 发行碟片总数
 tags-album = 专辑
 tags-album-artist = 专辑歌手
+tags-album-artists = 专辑歌手
 tags-year = 年份
 tags-genre = 流派
 tags-composer = 作曲家
