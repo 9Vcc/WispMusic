@@ -16,7 +16,7 @@ use i18n::t;
 use input::Refresh;
 use music::SignIn;
 use router::{Destination, Navigation, SettingsPage, navigate, open_settings};
-use state::{AppSettings, Wisp};
+use state::{AppSettings, Session, Wisp};
 
 const SYSTEM_ZOOMS: bool = cfg!(target_os = "windows");
 /// The rule between the current screen's controls and the account and sidebar segment.
@@ -108,6 +108,27 @@ fn login_method(options: &[SignIn]) -> Option<SignIn> {
         .iter()
         .find(|method| !matches!(method, SignIn::Anonymous | SignIn::Path(_)))
         .cloned()
+}
+
+/// The row that switches to a stored account, shared by the account menu and the flat list a
+/// held button shows.
+fn switch_account(
+    session: Entity<Session>,
+    slug: SharedString,
+    name: SharedString,
+    active: bool,
+    logo: &'static str,
+) -> MenuItem {
+    MenuItem::new(SharedString::from(format!("account-{slug}")), name)
+        .icon(logo)
+        .selected(active)
+        .on_click(move |_, _, cx| {
+            if active {
+                return;
+            }
+            session.update(cx, |session, cx| session.switch(slug.as_ref(), cx));
+            navigate(Destination::Home, cx);
+        })
 }
 
 impl TitleBar {
@@ -302,45 +323,44 @@ impl TitleBar {
         let infos: Vec<_> = session.read(cx).providers().collect();
         let guest = infos.iter().any(|info| info.active && info.guest);
         let single = infos.len() == 1;
-        let mut services: Vec<MenuItem> = infos
-            .into_iter()
-            .filter_map(|info| {
-                let slug = info.slug.clone();
-                let session = session.clone();
-                if info.stored && !info.guest {
-                    let name = info.name.clone();
-                    let active = info.active;
-                    return Some(
-                        MenuItem::new(SharedString::from(format!("account-{slug}")), name)
-                            .icon(crate::shared::provider_logo(slug.as_ref(), cx))
-                            .selected(active)
-                            .on_click(move |_, _, cx| {
-                                if active {
-                                    return;
-                                }
-                                session.update(cx, |session, cx| session.switch(slug.as_ref(), cx));
-                                navigate(Destination::Home, cx);
-                            }),
-                    );
-                }
-                let method = login_method(&info.options)?;
-                let label = match single {
-                    true => t!("account-login"),
-                    false => t!("account-login-provider", provider = info.name.as_str()),
-                };
-                Some(
-                    MenuItem::new(SharedString::from(format!("account-login-{slug}")), label)
-                        .icon(crate::shared::provider_logo(slug.as_ref(), cx))
-                        .on_click(move |_, _, cx| {
-                            let method = method.clone();
-                            let slug = slug.clone();
-                            session.update(cx, |session, cx| {
-                                session.sign_in(slug.as_ref(), method, cx)
-                            });
-                        }),
-                )
-            })
-            .collect();
+        let mut quick: Vec<MenuItem> = Vec::new();
+        let mut services: Vec<MenuItem> = Vec::new();
+        for info in infos {
+            let slug = info.slug.clone();
+            let logo = crate::shared::provider_logo(slug.as_ref(), cx);
+            if info.stored && !info.guest {
+                // The flat list a held button shows holds the same rows as the menu's account
+                // section, so one drag reaches any stored account without opening the menu.
+                quick.push(switch_account(
+                    session.clone(),
+                    slug.clone(),
+                    info.name.clone(),
+                    info.active,
+                    logo,
+                ));
+                services.push(switch_account(session.clone(), slug, info.name, info.active, logo));
+                continue;
+            }
+            let Some(method) = login_method(&info.options) else {
+                continue;
+            };
+            let label = match single {
+                true => t!("account-login"),
+                false => t!("account-login-provider", provider = info.name.as_str()),
+            };
+            let login = session.clone();
+            services.push(
+                MenuItem::new(SharedString::from(format!("account-login-{slug}")), label)
+                    .icon(logo)
+                    .on_click(move |_, _, cx| {
+                        let method = method.clone();
+                        let slug = slug.clone();
+                        login.update(cx, |session, cx| {
+                            session.sign_in(slug.as_ref(), method, cx)
+                        });
+                    }),
+            );
+        }
         if guest {
             services.push(
                 MenuItem::new("account-guest", t!("login-guest-title"))
@@ -383,8 +403,10 @@ impl TitleBar {
             .child(
                 Picker::icon("account", &self.popovers, "icons/circle-user-round.svg")
                     .tooltip("tool-account")
+                    .name(t!("tool-account"))
                     .width(Picker::REGULAR)
                     .items(services)
+                    .hold_items(quick)
                     .item(MenuItem::separator("account-services"))
                     .item(
                         MenuItem::new("account-manage", t!("account-manage"))
