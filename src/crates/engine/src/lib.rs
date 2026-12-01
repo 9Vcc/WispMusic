@@ -605,6 +605,7 @@ async fn engine_loop<F: Fetch>(
     let heard_audio = heard.clone();
     let chain = Chain {
         volume: Volume::new(config.gain),
+        pitch: sound::pitch::PitchControl::global(),
         equalizer: config.equalizer.clone(),
         spectrum,
         meter: config.meter.clone(),

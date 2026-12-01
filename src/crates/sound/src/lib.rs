@@ -10,6 +10,7 @@ pub mod dns;
 pub mod equalizer;
 pub mod mp4;
 pub mod output;
+pub mod pitch;
 pub mod ranged;
 pub mod sink;
 pub mod spectrum;

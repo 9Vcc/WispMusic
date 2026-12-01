@@ -7,6 +7,7 @@ use rodio::source::SeekError;
 use rodio::{ChannelCount, SampleRate, Source};
 
 use crate::equalizer::{Equalizer, FilterStage};
+use crate::pitch::{PitchControl, PitchSource};
 use crate::spectrum::{Analyzer, Probe, Spectrum, Tap};
 
 pub const RAMP: Duration = Duration::from_millis(25);
@@ -133,6 +134,8 @@ impl Frames {
 /// end. Every engine builds one and hands it to the output.
 pub struct Chain {
     pub volume: Volume,
+    /// 0 半音直通；非 0 时由输出链的 SoundTouch 阶段变调。
+    pub pitch: PitchControl,
     /// Hears the music ahead of the equalizer for the equalizer screen, shared like `meter`.
     pub analyzer: Analyzer,
     pub equalizer: Equalizer,
@@ -145,13 +148,14 @@ impl Chain {
     /// end, ready for the mixer. Every chunk queued on `source` publishes into `format`, and
     /// `clamped` holds it within full scale, for a device whose integer samples would wrap.
     /// `rate` is what the device runs at, which every chunk is resampled to before it is queued.
-    pub(crate) fn apply<S: Source>(
+    pub(crate) fn apply<S: Source<Item = f32>>(
         &self,
         source: S,
         format: PublishedFormat,
         rate: u32,
         clamped: bool,
-    ) -> Chained<S> {
+    ) -> Chained<PitchSource<S>> {
+        let source = PitchSource::new(source, self.pitch.clone());
         Chained::new(source, self, format, SampleRate::new(rate), clamped)
     }
 }
