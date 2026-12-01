@@ -402,7 +402,10 @@ impl<S: TableSource> TableDelegate<S> {
             .source
             .columns()
             .iter()
-            .map(|spec| text_width(spec.label(), window))
+            .map(|spec| match spec.icon {
+                Some(_) => cx.theme().text(Text::Body),
+                None => text_width(spec.label(), window),
+            })
             .collect();
         if heads == self.heads {
             return;
@@ -1637,6 +1640,7 @@ impl<S: TableSource> TableState<S> {
                     centred_shift(column.width, inner, head),
                     column.spec.align,
                     column.spec.label(),
+                    column.spec.icon,
                     sortable,
                     self.delegate.direction(column.spec.field),
                     !column.spec.anchored,
@@ -1710,6 +1714,7 @@ impl<S: TableSource> TableState<S> {
                     shift,
                     align,
                     header,
+                    icon,
                     sortable,
                     direction,
                     movable,
@@ -1782,11 +1787,26 @@ impl<S: TableSource> TableState<S> {
                                 },
                             )
                         })
-                        .child(
-                            frame(inner, align)
+                        .child(match icon {
+                            Some(icon) => frame(inner, align)
+                                .map(|this| reserve(this, align, sortable, shift))
+                                .flex()
+                                .map(|this| match align {
+                                    TextAlign::Right => this.justify_end(),
+                                    TextAlign::Center => this.justify_center(),
+                                    _ => this,
+                                })
+                                .child(
+                                    svg()
+                                        .path(icons::path(icon))
+                                        .size(theme.text(Text::Body))
+                                        .flex_none()
+                                        .text_color(theme.table_head_foreground),
+                                ),
+                            None => frame(inner, align)
                                 .map(|this| reserve(this, align, sortable, shift))
                                 .child(header),
-                        )
+                        })
                         .when(sortable, |this| {
                             this.child(
                                 div()
