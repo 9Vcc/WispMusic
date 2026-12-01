@@ -86,6 +86,9 @@ pub struct ColumnSpec<F: 'static> {
     /// Whether the column draws under the highest ranked filling column while the listener keeps it
     /// off, or once the table runs short of room for it and the filling columns beside it.
     pub folds: bool,
+    /// Whether the column keeps its width when the table widens or narrows, as the length does.
+    /// A drag on its own edge still resizes it.
+    pub rigid: bool,
 }
 
 impl<F: Copy + 'static> ColumnSpec<F> {
@@ -106,6 +109,7 @@ impl<F: Copy + 'static> ColumnSpec<F> {
             rank: rank::ESSENTIAL,
             optional: false,
             folds: false,
+            rigid: false,
         }
     }
 
@@ -248,6 +252,11 @@ struct Track<F: 'static> {
 impl<F: 'static> Track<F> {
     fn elastic(&self) -> bool {
         !self.spec.anchored && !matches!(self.spec.width, Width::Thumb)
+    }
+
+    /// Whether the column takes a share when the table widens or narrows.
+    fn flexes(&self) -> bool {
+        self.elastic() && !self.spec.rigid
     }
 
     fn slack(&self) -> Pixels {
@@ -399,7 +408,7 @@ fn seed<F: 'static>(
     layout: &Layout,
     head: &impl Fn(usize) -> Pixels,
 ) -> Vec<Track<F>> {
-    let rigid = visible
+    let settled = visible
         .iter()
         .filter(|(_, spec)| !spec.width.fills() || layout.width(spec.key).is_some())
         .map(|(_, spec)| match layout.width(spec.key) {
@@ -413,7 +422,7 @@ fn seed<F: 'static>(
         .filter(|(_, spec)| spec.width.fills() && layout.width(spec.key).is_none())
         .map(|(_, spec)| spec.width.share())
         .sum();
-    let spare = (available - rigid).max(Pixels::ZERO);
+    let spare = (available - settled).max(Pixels::ZERO);
     let loose = visible
         .iter()
         .filter(|(_, spec)| spec.width.fills() && layout.width(spec.key).is_none())
@@ -461,7 +470,7 @@ fn fit<F: 'static>(tracks: &mut [Track<F>], available: Pixels) {
 
 fn shrink<F: 'static>(tracks: &mut [Track<F>], excess: Pixels) {
     let mut excess = excess;
-    for stage in [Stage::Fluid, Stage::Any] {
+    for stage in [Stage::Flexible, Stage::Any] {
         if excess <= Pixels::ZERO {
             return;
         }
@@ -503,14 +512,14 @@ fn grow<F: 'static>(tracks: &mut [Track<F>], leftover: Pixels) {
         return;
     }
 
-    let fluid = tracks
+    let flexible = tracks
         .iter()
-        .filter(|track| track.spec.width.fills())
+        .filter(|track| track.flexes())
         .map(|track| track.width)
         .fold(Pixels::ZERO, |total, width| total + width);
-    if fluid > Pixels::ZERO {
-        for track in tracks.iter_mut().filter(|track| track.spec.width.fills()) {
-            let share = track.width / fluid;
+    if flexible > Pixels::ZERO {
+        for track in tracks.iter_mut().filter(|track| track.flexes()) {
+            let share = track.width / flexible;
             track.width += leftover * share;
         }
         return;
@@ -531,9 +540,11 @@ fn spread_leftover<F: 'static>(tracks: &mut [Track<F>], available: Pixels) {
         return;
     }
 
+    let takes = |track: &Track<F>| track.elastic() && track.width + residual >= track.floor;
     let last = tracks
         .iter()
-        .rposition(|track| track.elastic() && track.width + residual >= track.floor);
+        .rposition(|track| takes(track) && track.flexes())
+        .or_else(|| tracks.iter().rposition(takes));
     if let Some(last) = last {
         tracks[last].width += residual;
     }
@@ -541,14 +552,14 @@ fn spread_leftover<F: 'static>(tracks: &mut [Track<F>], available: Pixels) {
 
 #[derive(Clone, Copy)]
 enum Stage {
-    Fluid,
+    Flexible,
     Any,
 }
 
 impl Stage {
     fn takes<F: 'static>(self, track: &Track<F>) -> bool {
         match self {
-            Self::Fluid => track.elastic() && track.spec.width.fills(),
+            Self::Flexible => track.flexes(),
             Self::Any => track.elastic(),
         }
     }
@@ -564,6 +575,7 @@ pub fn stretch<F: 'static>(
     let right: Vec<usize> = (at + 1..columns.len())
         .filter(|ix| !columns[*ix].spec.anchored)
         .filter(|ix| !matches!(columns[*ix].spec.width, Width::Thumb))
+        .take(1)
         .collect();
     if right.is_empty() || at >= columns.len() || columns[at].spec.anchored {
         return None;
@@ -687,6 +699,7 @@ mod tests {
             rank: rank::ESSENTIAL,
             optional: false,
             folds: false,
+            rigid: false,
         },
         ColumnSpec {
             field: Field::Cover,
@@ -700,6 +713,7 @@ mod tests {
             rank: rank::ESSENTIAL,
             optional: false,
             folds: false,
+            rigid: false,
         },
         ColumnSpec {
             field: Field::Title,
@@ -713,6 +727,7 @@ mod tests {
             rank: rank::ESSENTIAL,
             optional: false,
             folds: false,
+            rigid: false,
         },
         ColumnSpec {
             field: Field::Artist,
@@ -726,6 +741,7 @@ mod tests {
             rank: rank::SPARE,
             optional: false,
             folds: false,
+            rigid: false,
         },
         ColumnSpec {
             field: Field::Genre,
@@ -739,6 +755,7 @@ mod tests {
             rank: rank::SPARE,
             optional: true,
             folds: false,
+            rigid: false,
         },
         ColumnSpec {
             field: Field::Added,
@@ -752,6 +769,7 @@ mod tests {
             rank: rank::NICE,
             optional: false,
             folds: false,
+            rigid: false,
         },
         ColumnSpec {
             field: Field::Length,
@@ -765,6 +783,7 @@ mod tests {
             rank: rank::USEFUL,
             optional: false,
             folds: false,
+            rigid: false,
         },
     ];
 

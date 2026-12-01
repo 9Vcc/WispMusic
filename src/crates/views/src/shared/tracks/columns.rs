@@ -126,6 +126,7 @@ const DURATION: ColumnSpec<TrackField> = ColumnSpec {
     align: TextAlign::Right,
     width: Width::Fixed(LENGTH),
     rank: USEFUL,
+    rigid: true,
     ..COLUMN
 };
 
