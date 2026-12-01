@@ -117,7 +117,6 @@ pub fn scan(roots: &[PathBuf], cache_dir: &Path, index: &Index, thorough: bool) 
     let mut folders = Vec::new();
     let mut reached = Vec::new();
     let mut unavailable = Vec::new();
-    let mut issues = Vec::new();
     for root in roots {
         reached.push(root.clone());
         walk(
@@ -128,13 +127,16 @@ pub fn scan(roots: &[PathBuf], cache_dir: &Path, index: &Index, thorough: bool) 
             &progress,
             thorough,
             &mut unavailable,
-            &mut issues,
         );
     }
     // A folder the walk could not reach keeps what the index remembers of it: its files come
     // back as unplayable entries and its cover as the record's own, so an unreachable share does
     // not lose its art or its songs from the catalogue.
-    let failed = |path: &Path| unavailable.iter().any(|folder| path.starts_with(folder));
+    let failed = |path: &Path| {
+        unavailable
+            .iter()
+            .any(|(folder, _)| path.starts_with(folder))
+    };
     files.retain(|file| !failed(&file.path));
     folders.retain(|folder| !failed(&folder.path));
     let found = files.len();
@@ -171,7 +173,10 @@ pub fn scan(roots: &[PathBuf], cache_dir: &Path, index: &Index, thorough: bool) 
     if !progress.live() {
         return scanned;
     }
-    scanned.issues = issues;
+    scanned.issues = unavailable
+        .iter()
+        .map(|(_, issue)| issue.clone())
+        .collect();
     scanned.issues.extend(
         read_issues
             .into_inner()
@@ -661,12 +666,13 @@ fn walk(
     folders: &mut Vec<Folder>,
     progress: &progress::Scan,
     thorough: bool,
-    unavailable: &mut Vec<PathBuf>,
-    issues: &mut Vec<String>,
+    unavailable: &mut Vec<(PathBuf, String)>,
 ) {
     let Some((mtime, _)) = stat(dir) else {
-        issues.push(format!("cannot read folder {}", dir.display()));
-        unavailable.push(dir.to_path_buf());
+        unavailable.push((
+            dir.to_path_buf(),
+            format!("cannot read folder {}", dir.display()),
+        ));
         return;
     };
     let known = !thorough && remembered.unchanged(dir, mtime);
@@ -720,14 +726,15 @@ fn walk(
                     progress,
                     thorough,
                     unavailable,
-                    issues,
                 );
             }
         }
         false => {
             let Ok(read) = std::fs::read_dir(dir) else {
-                issues.push(format!("cannot read folder {}", dir.display()));
-                unavailable.push(dir.to_path_buf());
+                unavailable.push((
+                    dir.to_path_buf(),
+                    format!("cannot read folder {}", dir.display()),
+                ));
                 return;
             };
             let mut here: Vec<(PathBuf, bool)> = read
@@ -757,7 +764,6 @@ fn walk(
                         progress,
                         thorough,
                         unavailable,
-                        issues,
                     );
                 } else if is_audio_file(&path) {
                     let Some((mtime, size)) = stat(&path) else {
@@ -1045,7 +1051,7 @@ mod tests {
 
         let mut found = Vec::new();
         let mut folders = Vec::new();
-        let mut issues = Vec::new();
+        let mut unavailable: Vec<(PathBuf, String)> = Vec::new();
         walk(
             &dir,
             &Remembered::default(),
@@ -1053,10 +1059,9 @@ mod tests {
             &mut folders,
             &music::progress::start(),
             false,
-            &mut Vec::new(),
-            &mut issues,
+            &mut unavailable,
         );
-        assert!(issues.is_empty());
+        assert!(unavailable.is_empty());
 
         let paths: Vec<PathBuf> = found.into_iter().map(|file| file.path).collect();
         assert_eq!(
