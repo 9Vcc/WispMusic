@@ -31,6 +31,7 @@ toast-playlist-imported-partly = 已导入 { $name }，跳过了 { $count ->
        *[other] { $count } 首
     }不在你的音乐库中的歌曲
 toast-playlist-import-empty = { $name } 中没有任何歌曲在你的音乐库中
+toast-playlist-folder-unscanned = { $name } 不在你的音乐文件夹中
 toast-playlist-exported = 播放列表已导出
 toast-file-dialog-failed = 无法打开文件对话框
 toast-queued-track = { $name } 已添加到播放队列

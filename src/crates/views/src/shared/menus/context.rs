@@ -1446,6 +1446,8 @@ pub(crate) fn new_playlist_menu(
             .read(cx)
             .capabilities_of(shelf)
             .smart_playlists;
+    // An import lands on the local shelf, which only exists once a music folder is configured.
+    let importable = !Wisp::global(cx).session.read(cx).local_paths().is_empty();
     Menu::new("playlist-background-menu")
         .item(
             MenuItem::new("create-playlist", t!("menu-new-playlist"))
@@ -1466,9 +1468,9 @@ pub(crate) fn new_playlist_menu(
                     crate::shared::playlist_import::PlaylistImport::open(window, cx);
                 })
         }))
-        .item(
+        .items(importable.then(|| {
             MenuItem::new("import-playlist", t!("menu-import-playlist"))
                 .icon("icons/file-music.svg")
-                .on_click(|_, _, cx| local::import_playlist(cx)),
-        )
+                .on_click(|_, _, cx| local::import_playlist(cx))
+        }))
 }
