@@ -443,6 +443,9 @@ settings-version-detail = The build of Wisp you are running
 settings-version-commit = { $version } ({ $commit })
 settings-upstream = Built on Sonora
 settings-upstream-detail = Wisp's player is built on Sonora, licensed under GPL-3.0.
+settings-source = Open-source repository
+settings-source-detail = WispMusic's source code and issue tracker
+settings-sonora-thanks = Thanks to all Sonora contributors
 settings-notice = Copyright © 2026 Wisp Contributors. Wisp comes with absolutely no warranty. It is free software, and you are welcome to redistribute it under the terms of the GNU Affero General Public License version 3 or later. Wisp is unofficial and is not affiliated with any streaming service.
 
 # themes

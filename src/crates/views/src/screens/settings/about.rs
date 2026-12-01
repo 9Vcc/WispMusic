@@ -16,6 +16,8 @@ const MARK_TILE: f32 = 0.5;
 /// The GPL-3.0 project Wisp's player is built from, named on the page since Wisp ships its
 /// source in binary form and the licence asks for the attribution to travel with it.
 const UPSTREAM_URL: &str = "https://github.com/sonorahq/sonora";
+/// Wisp's own repository, where its source and issue tracker live.
+const SOURCE_URL: &str = "https://github.com/9Vcc/WispMusic";
 
 impl SettingsView {
     pub(super) fn about_groups(&self) -> Vec<Group> {
@@ -28,7 +30,7 @@ impl SettingsView {
                     .into_iter()
                     .chain(check)
                     .chain(channel)
-                    .chain([Slot::Upstream]),
+                    .chain([Slot::Upstream, Slot::Source]),
             ),
         ]
     }
@@ -135,6 +137,31 @@ impl SettingsView {
         )
         .on_click(|_, _, cx| cx.open_url(UPSTREAM_URL))
         .into_any_element()
+    }
+
+    /// The row that opens Wisp's own repository, where its source and issue tracker live.
+    pub(super) fn source_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        outward(
+            "source",
+            t!("settings-source"),
+            Some(t!("settings-source-detail")),
+            cx,
+        )
+        .on_click(|_, _, cx| cx.open_url(SOURCE_URL))
+        .into_any_element()
+    }
+
+    /// Thanks the contributors of the Sonora project Wisp's player is built on.
+    pub(super) fn thanks(&self, cx: &Context<Self>) -> AnyElement {
+        let theme = *cx.theme();
+        div()
+            .id("settings-about-thanks")
+            .role(gpui::accesskit::Role::Paragraph)
+            .aria_label(t!("settings-sonora-thanks"))
+            .text_color(theme.muted_foreground)
+            .text_size(theme.text(Text::Small))
+            .child(t!("settings-sonora-thanks"))
+            .into_any_element()
     }
 
     /// Opens About with the app icon beside its name, aligned with the settings below. The icon

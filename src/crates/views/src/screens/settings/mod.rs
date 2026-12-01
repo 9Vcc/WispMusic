@@ -193,6 +193,7 @@ enum Slot {
     Channel,
     Log,
     Upstream,
+    Source,
 }
 
 /// What a tab scrolls to once it is laid out.
@@ -877,6 +878,7 @@ impl SettingsView {
                         .flex()
                         .flex_col()
                         .gap(GROUPS)
+                        .child(this.thanks(cx))
                         .child(this.notice(cx))
                         .into_any_element()
                 })
@@ -1286,6 +1288,7 @@ impl SettingsView {
             ),
             Slot::Log => (t!("settings-log"), t!("settings-log-detail")),
             Slot::Upstream => (t!("settings-upstream"), t!("settings-upstream-detail")),
+            Slot::Source => (t!("settings-source"), t!("settings-source-detail")),
         };
         Some(meta)
     }
@@ -1405,6 +1408,7 @@ impl SettingsView {
             Slot::Channel => self.channel_row(cx),
             Slot::Log => self.log_row(cx),
             Slot::Upstream => self.upstream_row(cx),
+            Slot::Source => self.source_row(cx),
         }
     }
 

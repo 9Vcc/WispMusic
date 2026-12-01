@@ -381,6 +381,9 @@ settings-version = 版本
 settings-version-detail = 你正在运行的 Wisp 版本
 settings-upstream = 基于 Sonora
 settings-upstream-detail = Wisp 的播放内核基于 Sonora 构建（GPL-3.0）。
+settings-source = 开源仓库
+settings-source-detail = WispMusic 的源代码与问题反馈
+settings-sonora-thanks = 致谢 Sonora 所有贡献者
 settings-notice = 版权所有 © 2026 Wisp 贡献者。Wisp 不提供任何担保。它是自由软件，你可以根据 GNU Affero 通用公共许可证第 3 版或更高版本的条款重新分发。Wisp 是非官方项目，与任何流媒体服务均无关联。
 
 # themes
