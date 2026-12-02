@@ -43,7 +43,7 @@ struct Worker {
 }
 
 /// 在 [`crate::pitch::PitchSource`] 之前运行：先消人声，再变调。
-pub struct RemixSource<S> {
+pub(crate) struct RemixSource<S> {
     inner: S,
     control: PitchControl,
     format: PublishedFormat,
@@ -58,7 +58,7 @@ impl<S> RemixSource<S>
 where
     S: Source<Item = f32>,
 {
-    pub fn new(inner: S, control: PitchControl, format: PublishedFormat) -> Self {
+    pub(crate) fn new(inner: S, control: PitchControl, format: PublishedFormat) -> Self {
         log::info!("remix: 创建 Source");
         Self {
             inner,
