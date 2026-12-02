@@ -1,5 +1,4 @@
 //! Built-in host sources that stay available without a provider plugin.
-#![allow(dead_code)]
 //!
 //! The modules keep their service-specific endpoints private; the app only depends on the
 //! neutral registry and the unblock configuration.

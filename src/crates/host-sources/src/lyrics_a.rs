@@ -219,10 +219,6 @@ struct Candidate {
     /// 官方推荐歌词 / ugc / 第三方歌词，与原版对话框的徽章一致。
     #[serde(default)]
     product_from: Option<String>,
-    #[serde(default)]
-    language: Option<String>,
-    #[serde(default)]
-    nickname: Option<String>,
 }
 
 #[derive(Deserialize)]
