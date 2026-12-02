@@ -8,6 +8,7 @@ use rodio::{ChannelCount, SampleRate, Source};
 
 use crate::equalizer::{Equalizer, FilterStage};
 use crate::pitch::{PitchControl, PitchSource};
+use crate::remix::RemixSource;
 use crate::spectrum::{Analyzer, Probe, Spectrum, Tap};
 
 pub const RAMP: Duration = Duration::from_millis(25);
@@ -154,7 +155,8 @@ impl Chain {
         format: PublishedFormat,
         rate: u32,
         clamped: bool,
-    ) -> Chained<PitchSource<S>> {
+    ) -> Chained<PitchSource<RemixSource<S>>> {
+        let source = RemixSource::new(source, self.pitch.clone());
         let source = PitchSource::new(source, self.pitch.clone());
         Chained::new(source, self, format, SampleRate::new(rate), clamped)
     }

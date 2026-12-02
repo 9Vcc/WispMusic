@@ -12,6 +12,7 @@ pub mod mp4;
 pub mod output;
 pub mod pitch;
 pub mod ranged;
+pub mod remix;
 pub mod sink;
 pub mod spectrum;
 pub mod speed;

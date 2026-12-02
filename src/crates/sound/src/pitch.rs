@@ -15,10 +15,11 @@ const FEED_FRAMES: usize = 4096;
 const MAX_SEMITONES: i32 = 12;
 const PIPE_NAME: &str = r"\\.\pipe\vtun-kugou-pitch";
 
-/// 跨线程半音控制：命令线程/管道线程写，音频线程在下一个块边界读取。
+/// 跨线程半音/人声消除控制：命令线程/管道线程写，音频线程在下一个块边界读取。
 #[derive(Clone, Debug, Default)]
 pub struct PitchControl {
     semitones: Arc<AtomicI32>,
+    vocals: Arc<AtomicI32>,
 }
 
 impl PitchControl {
@@ -31,6 +32,15 @@ impl PitchControl {
 
     pub fn get(&self) -> i32 {
         self.semitones.load(Ordering::Acquire)
+    }
+
+    /// 人声消除强度 0–100；0 表示完全旁路。
+    pub fn vocals(&self) -> i32 {
+        self.vocals.load(Ordering::Acquire)
+    }
+
+    pub fn request_vocals(&self, level: i32) {
+        self.vocals.store(level.clamp(0, 100), Ordering::Release);
     }
 
     /// 全进程共享的控制面；首次创建时启动 Vtun 管道接入（仅 Windows）。
@@ -318,6 +328,7 @@ fn spawn_pipe_bridge(control: PitchControl) {
                 };
                 if handle == INVALID_HANDLE {
                     control.request(0);
+                    control.request_vocals(0);
                     std::thread::sleep(Duration::from_millis(500));
                     continue;
                 }
@@ -339,10 +350,15 @@ fn spawn_pipe_bridge(control: PitchControl) {
                     while let Some(position) = pending.iter().position(|byte| *byte == b'\n') {
                         let line = String::from_utf8_lossy(&pending[..position]).trim().to_owned();
                         pending.drain(..=position);
-                        if let Some(rest) = line.strip_prefix("SHIFT ") {
-                            if let Ok(value) = rest.trim().parse::<i32>() {
-                                control.request(value);
-                            }
+                        if let Some(rest) = line.strip_prefix("SHIFT ")
+                            && let Ok(value) = rest.trim().parse::<i32>()
+                        {
+                            control.request(value);
+                        }
+                        if let Some(rest) = line.strip_prefix("VOCALS ")
+                            && let Ok(value) = rest.trim().parse::<i32>()
+                        {
+                            control.request_vocals(value);
                         }
                     }
                     if pending.len() > 4096 {
@@ -351,6 +367,7 @@ fn spawn_pipe_bridge(control: PitchControl) {
                 }
                 unsafe { CloseHandle(handle) };
                 control.request(0);
+                control.request_vocals(0);
                 std::thread::sleep(Duration::from_millis(500));
             }
         });
