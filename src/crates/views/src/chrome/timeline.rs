@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use ui::ActiveTheme as _;
 
 use gpui::accesskit::Role;
@@ -25,6 +27,10 @@ const CLOCK_LIFT: f32 = 2.25;
 /// The seek bar's track and thumb in pads, as `ui::Scrubber` draws them.
 const TRACK: f32 = 0.5;
 const THUMB: f32 = 1.5;
+/// How many pixels the seek bar may move in a second of playback for it to step only when the
+/// clocks turn over. A slower bar moves at most this far a second late, which reads the same and
+/// halves the frames a playing track draws. A faster one keeps stepping on every position report.
+const STEP_WITH_CLOCKS: f32 = 3.;
 
 /// The window y of the middle of the seek line as the player bar last painted it.
 #[derive(Default)]
@@ -161,14 +167,23 @@ impl Timeline {
         let playback = self.playback.read(cx);
         let (elapsed, total) = playback.shown_time(cx);
         let travel = f32::from(self.seek.travel(cx.theme().metrics.pad));
-        let at = self.pending.unwrap_or_else(|| fraction(elapsed, total));
+        let slow = travel <= STEP_WITH_CLOCKS * total.as_secs_f32();
+        let paced = match slow {
+            true => Duration::from_secs(elapsed.as_secs()),
+            false => elapsed,
+        };
+        let at = self.pending.unwrap_or_else(|| fraction(paced, total));
+        let time_left = self.settings.read(cx).player_bar_time_left();
         Drawn {
             elapsed: elapsed.as_secs(),
-            left: total.saturating_sub(elapsed).as_secs(),
+            left: match time_left {
+                true => total.saturating_sub(elapsed).as_secs(),
+                false => 0,
+            },
             total: total.as_secs(),
             fill: (at * travel * self.scale).round() as i64,
             seekable: playback.shown_track(cx).is_some(),
-            time_left: self.settings.read(cx).player_bar_time_left(),
+            time_left,
         }
     }
 

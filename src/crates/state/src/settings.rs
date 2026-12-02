@@ -2472,7 +2472,7 @@ impl AppSettings {
             return;
         }
         self.state.resume = resume;
-        self.schedule_state_save(cx);
+        self.save_state_quietly(cx);
     }
 
     /// Saves quietly, since playback calls this on every position tick.
