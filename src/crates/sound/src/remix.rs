@@ -225,17 +225,18 @@ fn worker_main(
             if block.level == 0 {
                 continue;
             }
-            let Some(response) = pipe.exchange(&block) else {
+            let Some((response, processed)) = pipe.exchange(&block) else {
                 log::warn!("remix: 桥交换失败，准备重连");
                 break;
             };
             if first {
                 first = false;
                 log::info!(
-                    "remix: 首块已处理（{} 帧 / {} Hz / 强度 {}）",
+                    "remix: 首块已处理（{} 帧 / {} Hz / 强度 {}，桥{}）",
                     block.frames,
                     block.rate,
-                    block.level
+                    block.level,
+                    if processed { "处理生效" } else { "直通（Remix 未加载）" }
                 );
             }
             for sample in response {
@@ -311,7 +312,7 @@ impl PipeStream {
         }
     }
 
-    fn exchange(&mut self, block: &Block) -> Option<Vec<f32>> {
+    fn exchange(&mut self, block: &Block) -> Option<(Vec<f32>, bool)> {
         let channels = block.samples.len() / block.frames.max(1);
         let mut header = [0u8; 16];
         header[0..4].copy_from_slice(&MAGIC.to_le_bytes());
@@ -332,7 +333,8 @@ impl PipeStream {
             return None;
         }
         let magic = u32::from_le_bytes(header[0..4].try_into().ok()?);
-        let frames = u32::from_le_bytes(header[4..8].try_into().ok()?) as usize;
+        let flags = u32::from_le_bytes(header[4..8].try_into().ok()?);
+        let frames = (flags & 0xFFFF) as usize;
         if magic != MAGIC || frames != block.frames {
             return None;
         }
@@ -340,13 +342,14 @@ impl PipeStream {
         if !read_exact(self.handle, &mut raw) {
             return None;
         }
-        Some(
+        Some((
             raw.as_chunks::<4>()
                 .0
                 .iter()
                 .map(|bytes| f32::from_le_bytes(*bytes))
                 .collect(),
-        )
+            flags & 0x4000_0000 != 0,
+        ))
     }
 }
 
