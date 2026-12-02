@@ -79,6 +79,7 @@ artist-filter-singles = Singles
 artist-filter-eps = EPs
 artist-appears-on = Appears on
 album-also-like = You might also like
+album-more-by = More by { $artist }
 album-tab-albums = Albums
 album-tab-artists = Artists
 album-label = ℗ { $label }
