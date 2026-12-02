@@ -11,6 +11,7 @@ use std::time::Duration;
 use rodio::{Source, source::SeekError};
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use crate::audio::PublishedFormat;
 use crate::pitch::PitchControl;
 
 const PIPE_NAME: &str = r"\\.\pipe\vtun-remix-audio";
@@ -45,7 +46,8 @@ struct Worker {
 pub struct RemixSource<S> {
     inner: S,
     control: PitchControl,
-    channels: usize,
+    format: PublishedFormat,
+    channels: u16,
     block: Vec<f32>,
     worker: Option<Worker>,
     active: bool,
@@ -56,17 +58,14 @@ impl<S> RemixSource<S>
 where
     S: Source<Item = f32>,
 {
-    pub fn new(inner: S, control: PitchControl) -> Self {
-        let channels = inner.channels().get().max(1) as usize;
-        log::info!(
-            "remix: 创建 Source（{channels} ch / {} Hz）",
-            inner.sample_rate().get()
-        );
+    pub fn new(inner: S, control: PitchControl, format: PublishedFormat) -> Self {
+        log::info!("remix: 创建 Source");
         Self {
             inner,
             control,
-            channels,
-            block: Vec::with_capacity(BLOCK_FRAMES * channels),
+            format,
+            channels: 0,
+            block: Vec::with_capacity(BLOCK_FRAMES * 2),
             worker: None,
             active: false,
             logged_level: -1,
@@ -117,11 +116,17 @@ where
 
     fn next(&mut self) -> Option<f32> {
         let level = self.control.vocals();
-        if level != self.logged_level {
+        let channels = self.format.channels();
+        if level != self.logged_level || channels != self.channels {
             self.logged_level = level;
-            log::info!("remix: 强度 {level}，{} ch", self.channels);
+            if channels != self.channels {
+                self.channels = channels;
+                self.block.clear();
+                self.active = false;
+            }
+            log::info!("remix: 强度 {level}，{channels} ch");
         }
-        if self.channels != 2 || level == 0 {
+        if channels != 2 || level == 0 {
             self.stop_worker();
             return self.inner.next();
         }
@@ -142,14 +147,16 @@ where
             return worker.rx.pop().ok();
         };
         self.block.push(sample);
-        if self.block.len() >= BLOCK_FRAMES * self.channels {
-            let samples = std::mem::replace(
-                &mut self.block,
-                Vec::with_capacity(BLOCK_FRAMES * self.channels),
-            );
+        if self.block.len() >= BLOCK_FRAMES * 2 {
+            let samples =
+                std::mem::replace(&mut self.block, Vec::with_capacity(BLOCK_FRAMES * 2));
+            let rate = match self.format.rate() {
+                0 => self.inner.sample_rate().get(),
+                rate => rate,
+            };
             let block = Block {
-                frames: samples.len() / self.channels,
-                rate: self.inner.sample_rate().get(),
+                frames: samples.len() / 2,
+                rate,
                 level: level as u16,
                 samples,
             };
@@ -420,6 +427,15 @@ fn write_all(handle: *mut std::ffi::c_void, mut data: &[u8]) -> bool {
 mod tests {
     use super::*;
 
+    fn stereo_format() -> PublishedFormat {
+        let format = PublishedFormat::default();
+        format.publish(
+            std::num::NonZero::new(44_100).unwrap(),
+            std::num::NonZero::new(2).unwrap(),
+        );
+        format
+    }
+
     struct Sine {
         at: usize,
         total: usize,
@@ -468,7 +484,7 @@ mod tests {
             total: 4096,
             rate: 44_100,
         };
-        let output: Vec<f32> = RemixSource::new(source, control).collect();
+        let output: Vec<f32> = RemixSource::new(source, control, stereo_format()).collect();
         assert_eq!(output, expected);
     }
 
@@ -487,7 +503,7 @@ mod tests {
             total: 8192,
             rate: 44_100,
         };
-        let output: Vec<f32> = RemixSource::new(source, control).collect();
+        let output: Vec<f32> = RemixSource::new(source, control, stereo_format()).collect();
         assert_eq!(output, expected);
     }
 }

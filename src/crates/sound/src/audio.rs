@@ -67,6 +67,14 @@ impl PublishedFormat {
         let word = u64::from(rate.get()) << 16 | u64::from(channels.get());
         self.0.store(word, Ordering::Relaxed);
     }
+
+    pub(crate) fn rate(&self) -> u32 {
+        (self.0.load(Ordering::Relaxed) >> 16) as u32
+    }
+
+    pub(crate) fn channels(&self) -> u16 {
+        self.0.load(Ordering::Relaxed) as u16
+    }
 }
 
 /// Which channel of its frame each sample a chain stage pulls belongs to, counted from the
@@ -156,7 +164,7 @@ impl Chain {
         rate: u32,
         clamped: bool,
     ) -> Chained<PitchSource<RemixSource<S>>> {
-        let source = RemixSource::new(source, self.pitch.clone());
+        let source = RemixSource::new(source, self.pitch.clone(), format.clone());
         let source = PitchSource::new(source, self.pitch.clone());
         Chained::new(source, self, format, SampleRate::new(rate), clamped)
     }
