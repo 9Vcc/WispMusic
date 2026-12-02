@@ -8,7 +8,7 @@ use gpui::{
     LayoutId, Pixels, Style, StyleRefinement, Window, div, point, relative, size,
 };
 
-use crate::artwork::{PREFETCH_REACH, prefetch};
+use crate::artwork::{PREFETCH_REACH, artwork_epoch, prefetch};
 use crate::hold::{Run, mark_run, register_run};
 use crate::table::Viewport;
 
@@ -243,10 +243,38 @@ impl Element for Deck {
             element.prepaint_at(origin, window, cx);
             built.push(element);
         }
-        let unseen: Vec<usize> = near.filter(|index| !shown.contains(index)).collect();
-        if !unseen.is_empty() {
-            let turn = next_turn(id, window);
-            prefetch(draw(unseen[turn % unseen.len()], window, cx), window, cx);
+        let unseen: Vec<usize> = near
+            .clone()
+            .filter(|index| !shown.contains(index))
+            .collect();
+        if !unseen.is_empty()
+            && let Some(id) = id
+        {
+            let seen = Reach {
+                shown,
+                near,
+                rows: self.rows.len(),
+                epoch: artwork_epoch(),
+            };
+            window.with_element_state::<Prefetched, _>(id, |prefetched, window| {
+                let mut prefetched = prefetched.unwrap_or_default();
+                if prefetched.reach.as_ref() != Some(&seen) {
+                    prefetched.reach = Some(seen);
+                    prefetched.ready.clear();
+                }
+                let pending: Vec<usize> = unseen
+                    .into_iter()
+                    .filter(|index| !prefetched.ready.contains(index))
+                    .collect();
+                if !pending.is_empty() {
+                    let index = pending[prefetched.turn % pending.len()];
+                    prefetched.turn = prefetched.turn.wrapping_add(1);
+                    if prefetch(draw(index, window, cx), window, cx) {
+                        prefetched.ready.push(index);
+                    }
+                }
+                ((), prefetched)
+            });
         }
         built
     }
@@ -267,17 +295,25 @@ impl Element for Deck {
     }
 }
 
-/// Counts the frames a deck has prefetched on, so each frame picks the next unseen row. Building
-/// every unseen row on every frame cost as much as the rows on screen, and the covers they ask
-/// for queue behind a handful of load slots anyway.
-fn next_turn(id: Option<&GlobalElementId>, window: &mut Window) -> usize {
-    let Some(id) = id else {
-        return 0;
-    };
-    window.with_element_state::<usize, _>(id, |turn, _| {
-        let turn = turn.unwrap_or_default();
-        (turn, turn.wrapping_add(1))
-    })
+/// What a deck prefetches across frames. Each frame picks the next unseen row in turn, since
+/// building every unseen row on every frame cost as much as the rows on screen, and the covers
+/// they ask for queue behind a handful of load slots anyway. A row whose covers were all ready
+/// is skipped until the reach it was prefetched in changes.
+#[derive(Default)]
+struct Prefetched {
+    turn: usize,
+    reach: Option<Reach>,
+    ready: Vec<usize>,
+}
+
+/// The rows a deck shows and reaches and the state of the cover cache, which together decide
+/// what a prefetched row loads.
+#[derive(PartialEq)]
+struct Reach {
+    shown: Range<usize>,
+    near: Range<usize>,
+    rows: usize,
+    epoch: u64,
 }
 
 fn tops(rows: &[Pixels], gap: Pixels) -> Vec<Pixels> {

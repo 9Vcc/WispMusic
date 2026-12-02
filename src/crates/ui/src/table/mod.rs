@@ -1,9 +1,10 @@
 mod layout;
 
-use std::cell::Cell as StdCell;
+use std::cell::{Cell as StdCell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ops::{Range, RangeInclusive};
+use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
@@ -15,7 +16,7 @@ use gpui::{
 
 use i18n::t;
 
-use crate::artwork::{PREFETCH_REACH, Prefetch};
+use crate::artwork::{PREFETCH_REACH, Prefetch, artwork_epoch};
 use crate::drag::{Edge, drop_gap, drop_marker};
 use crate::filters::FilterChange;
 use crate::glass::{bar_surface, blurring, popover_surface};
@@ -970,6 +971,22 @@ pub struct TableState<S: TableSource> {
     column_menu: Option<Point<Pixels>>,
     /// The gap a dragged row would land in, counted in displayed rows.
     drop_gap: Option<usize>,
+    /// The rows past the edge whose covers were all ready when last prefetched, so a render
+    /// that would prefetch the same rows under the same cache leaves them out.
+    prefetched: Rc<RefCell<Option<Upcoming>>>,
+}
+
+/// What the thumbnails prefetched past the drawn rows depend on. Two renders with the same one
+/// lay out the same covers.
+#[derive(Clone, PartialEq)]
+struct Upcoming {
+    drawn: Range<usize>,
+    reach: usize,
+    count: usize,
+    row_height: Pixels,
+    widths: Vec<Pixels>,
+    revision: u64,
+    epoch: u64,
 }
 
 impl<S: TableSource> EventEmitter<TableEvent> for TableState<S> {}
@@ -995,6 +1012,7 @@ impl<S: TableSource> TableState<S> {
             sizing: None,
             column_menu: None,
             drop_gap: None,
+            prefetched: Rc::default(),
         }
     }
 
@@ -2007,13 +2025,13 @@ impl<S: TableSource> TableState<S> {
                     .into_any_element()
             })
             .collect();
-        rows.push(
+        rows.extend(
             self.upcoming(
                 self.delegate.display_at(first)..self.delegate.display_at(last),
                 row_height,
                 cx,
             )
-            .into_any_element(),
+            .map(IntoElement::into_any_element),
         );
         rows
     }
@@ -2094,14 +2112,29 @@ impl<S: TableSource> TableState<S> {
     }
 
     /// The thumbnail cells of the rows within `PREFETCH_REACH` of the drawn ones, laid out
-    /// unseen so their covers are loading before they scroll in.
-    fn upcoming(&self, drawn: Range<usize>, row_height: Pixels, cx: &mut App) -> Prefetch {
+    /// unseen so their covers are loading before they scroll in. None when the last of them
+    /// found every cover ready and neither the rows nor the cover cache changed since.
+    fn upcoming(&self, drawn: Range<usize>, row_height: Pixels, cx: &mut App) -> Option<Prefetch> {
         let count = self.delegate.order.len();
         let reach = (self.viewport.height * PREFETCH_REACH / row_height)
             .ceil()
             .max(0.) as usize;
         let before = drawn.start.saturating_sub(reach)..drawn.start;
         let after = drawn.end..(drawn.end + reach).min(count);
+        let key = Upcoming {
+            drawn,
+            reach,
+            count,
+            row_height,
+            widths: (0..self.delegate.columns.len())
+                .map(|ix| self.delegate.inner_width(ix))
+                .collect(),
+            revision: self.delegate.revision(),
+            epoch: artwork_epoch(),
+        };
+        if self.prefetched.borrow().as_ref() == Some(&key) {
+            return None;
+        }
 
         let mut cells = Vec::new();
         for display in before.chain(after) {
@@ -2124,7 +2157,10 @@ impl<S: TableSource> TableState<S> {
                 cells.push(self.delegate.source.cell(cell, cx));
             }
         }
-        Prefetch::new(cells)
+        let prefetched = self.prefetched.clone();
+        Some(Prefetch::new(cells).on_settled(move |ready| {
+            *prefetched.borrow_mut() = ready.then_some(key);
+        }))
     }
 }
 
