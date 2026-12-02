@@ -15,13 +15,14 @@ use i18n::t;
 use input::{ToggleLyrics, ToggleQueue};
 use state::{AppSettings, Playback, PlayerBarIsland, PlayerBarLayout, Queue, SideTab, Wisp};
 use ui::{
-    Artwork, Badge, Button, Flight, InlineLink, InlineLinks, Menu, MenuItem, Perch, Pinnable,
+    Artwork, Badge, Button, Flight, InlineLink, Menu, MenuItem, Perch, Pinnable,
     Popover, Popovers, Popup, Room, Scrollbar, Sprung,
 };
 
 use crate::chrome::SpeedButton;
 use crate::chrome::timeline::{Released, Timeline};
 use crate::chrome::{Chrome, SidebarRight};
+use crate::shared::cells;
 use crate::shared::marquee::{MarqueeState, marquee};
 use crate::shared::menus::ItemMenu;
 use crate::shared::pins::Pinned as _;
@@ -722,14 +723,13 @@ impl PlayerBar {
                     "now-playing-artist",
                     key.as_ref(),
                     move |copy| {
-                        InlineLinks::new(
+                        cells::linked(
                             SharedString::from(format!("now-playing-artist-{copy}")),
                             refs.clone(),
                             text.clone(),
                             color,
                         )
                         .text_size(size)
-                        .on_click(|id, cx| navigate(Destination::Artist(id), cx))
                         .into_any_element()
                     },
                     cx,
@@ -737,7 +737,7 @@ impl PlayerBar {
                 Some(content)
             }
             (true, Some(track)) => Some(
-                InlineLinks::new(
+                cells::linked(
                     "now-playing-artist",
                     artist_links(track),
                     track.artists.clone(),
@@ -746,7 +746,6 @@ impl PlayerBar {
                 .text_size(artists)
                 .justify_center()
                 .truncate()
-                .on_click(|id, cx| navigate(Destination::Artist(id), cx))
                 .into_any_element(),
             ),
             _ => None,

@@ -25,6 +25,12 @@ struct Installed(Entity<CardMenu>);
 impl Global for Installed {}
 
 impl CardMenu {
+    /// Whether a menu is showing, without installing the menu when nothing opened one yet.
+    pub fn open(cx: &App) -> bool {
+        cx.try_global::<Installed>()
+            .is_some_and(|installed| installed.0.read(cx).open.is_some())
+    }
+
     pub fn entity(cx: &mut App) -> Entity<Self> {
         if cx.try_global::<Installed>().is_none() {
             let menu = cx.new(|cx: &mut Context<Self>| {

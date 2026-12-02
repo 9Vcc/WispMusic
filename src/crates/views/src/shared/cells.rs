@@ -299,7 +299,7 @@ pub(crate) fn artist_links(
     fallback: impl Into<SharedString>,
     color: Hsla,
 ) -> InlineLinks {
-    InlineLinks::new(
+    linked(
         id,
         artists
             .into_iter()
@@ -307,14 +307,25 @@ pub(crate) fn artist_links(
         fallback,
         color,
     )
-    .on_click(|id, cx| navigate(Destination::Artist(id), cx))
-    .on_secondary(artist_menu_at)
-    .pin_with(|link, cx| {
-        let id = link.value.as_deref()?;
-        let library = Wisp::global(cx).library.read(cx);
-        let cover = library.artist(id).and_then(|artist| artist.cover.clone());
-        Some(Pin::new(PinKind::Artist, id, link.label.as_ref()).cover(cover))
-    })
+}
+
+/// The click, right-click and pin every artist name carries, for links a caller built itself,
+/// such as one that resolves a provider without artist ids by name.
+pub(crate) fn linked(
+    id: impl Into<SharedString>,
+    links: impl IntoIterator<Item = InlineLink>,
+    fallback: impl Into<SharedString>,
+    color: Hsla,
+) -> InlineLinks {
+    InlineLinks::new(id, links, fallback, color)
+        .on_click(|id, cx| navigate(Destination::Artist(id), cx))
+        .on_secondary(artist_menu_at)
+        .pin_with(|link, cx| {
+            let id = link.value.as_deref()?;
+            let library = Wisp::global(cx).library.read(cx);
+            let cover = library.artist(id).and_then(|artist| artist.cover.clone());
+            Some(Pin::new(PinKind::Artist, id, link.label.as_ref()).cover(cover))
+        })
 }
 
 /// Opens an artist's menu where the pointer is, for a right click on the artist's name.

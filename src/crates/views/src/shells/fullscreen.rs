@@ -18,7 +18,7 @@ use state::{
     AppSettings, Cover, FullscreenControlsAutohide, Lyrics, Playback, Queue, SideTab, Wisp,
 };
 use ui::{
-    ActiveTheme as _, Artwork, Badge, Button, Flight, InlineLink, InlineLinks, Modal, Motion,
+    ActiveTheme as _, Artwork, Badge, Button, Flight, Modal, Motion,
     Motioned as _, Popovers, Popup, Room, Scrollbar, Scroller, Scrubber, ScrubberState, Springs,
     Sprung, TabBar, Tails as _, Text, Tipped as _, Visualizer, Zoom, clock, entering, growing,
     snapped,
@@ -26,7 +26,7 @@ use ui::{
 use ui::{Perch, tabular};
 
 use crate::chrome::{Aside, OutputPicker, PlayerBar, SpeedButton, TitleBarOptions};
-use crate::shared::menus::ItemMenu;
+use crate::shared::menus::{CardMenu, ItemMenu};
 use crate::shared::transport::{
     Backdrops, COVER_FLIGHT, CoverFade, ShellSwap, fraction, like, moved, play_mode, transport,
 };
@@ -486,6 +486,7 @@ impl FullscreenView {
             || self.volume.held
             || self.pending.is_some()
             || self.context_menu.is_some()
+            || CardMenu::open(cx)
             || (self.panel.is_some() && self.aside.read(cx).menu_open())
     }
 
@@ -838,21 +839,15 @@ impl FullscreenView {
             .when_some(track, |this, track| {
                 this.child(
                     div().flex().w_full().min_w_0().justify_center().child(
-                        InlineLinks::new(
+                        shared::cells::artist_links(
                             "fullscreen-artists",
-                            track.artist_refs.iter().map(|artist| {
-                                InlineLink::new(
-                                    artist.name.clone(),
-                                    artist.id.clone().map(Into::into),
-                                )
-                            }),
+                            track.artist_refs.clone(),
                             track.artists.clone(),
                             shared::quiet(&theme),
                         )
                         .text_size(theme.text(Text::Body))
                         .truncate()
-                        .when(shadowed, |this| this.text_shadow(shadow))
-                        .on_click(|id, cx| navigate(Destination::Artist(id), cx)),
+                        .when(shadowed, |this| this.text_shadow(shadow)),
                     ),
                 )
             })
@@ -953,20 +948,14 @@ impl FullscreenView {
                     )
                     .when_some(track, |this, track| {
                         this.child(
-                            InlineLinks::new(
+                            shared::cells::artist_links(
                                 "strip-artists",
-                                track.artist_refs.iter().map(|artist| {
-                                    InlineLink::new(
-                                        artist.name.clone(),
-                                        artist.id.clone().map(Into::into),
-                                    )
-                                }),
+                                track.artist_refs.clone(),
                                 track.artists.clone(),
                                 shared::quiet(&theme),
                             )
                             .text_size(theme.text(Text::Small))
-                            .truncate()
-                            .on_click(|id, cx| navigate(Destination::Artist(id), cx)),
+                            .truncate(),
                         )
                     }),
             )
