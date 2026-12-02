@@ -23,7 +23,7 @@ fn pipe_name() -> &'static str {
         PIPE_NAME
     }
 }
-const MAGIC: u32 = u32::from_le_bytes(*b"RMXB");
+const MAGIC: u32 = u32::from_le_bytes(*b"RMX2");
 const BLOCK_FRAMES: usize = 2048;
 /// 约 0.74 秒立体声；桥每处理完一块就推入，正常不会积满。
 const RING_SAMPLES: usize = 1 << 16;
