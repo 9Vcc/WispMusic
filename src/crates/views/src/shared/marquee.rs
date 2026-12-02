@@ -16,6 +16,8 @@ use gpui::{
 
 /// The space between the two copies of a rolling line.
 const GAP: f32 = 32.;
+/// How far below the line the clip reaches, in pixels, so a hovered underline shows.
+const UNDERLINE_ROOM: f32 = 2.;
 const SPEED: f32 = 50.;
 /// Widths closer than this are considered unchanged, so paint-time measuring cannot spin.
 const TOLERANCE: f32 = 0.5;
@@ -48,11 +50,18 @@ pub(crate) fn marquee<T: 'static>(
     let parent = cx.entity_id();
     let measured = state.natural.clone();
     let available_cell = state.available.clone();
+    // Only a rolling line clips: a still one fits its box, and a clip would cut the
+    // underline a hover draws just under the text. A rolling line keeps its clip, given room
+    // under the line for that underline, with the margin keeping the line in its place.
     let container = div()
         .relative()
         .w_full()
         .min_w_0()
-        .overflow_hidden()
+        .when(scrolling, |this| {
+            this.overflow_hidden()
+                .pb(px(UNDERLINE_ROOM))
+                .mb(px(-UNDERLINE_ROOM))
+        })
         .child(
             div()
                 .w_full()
