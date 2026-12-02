@@ -7,7 +7,8 @@ name: Release
 # 本机也能用同一条脚本发布（CNB_TOKEN=xxx node scripts/publish-cnb.mjs）。
 #
 # 同一条流水线还会在本仓库建 GitHub Release（安装包；本仓库是私有的，只有仓库成员能下载）。
-# 保留策略：GitHub 与 CNB 都只保留当前最新一版 Release 和 tag，发布成功后自动删除更旧的版本。
+# 保留策略：GitHub 保留全部历史 Release 与 tag，不再清理旧版本；
+# CNB 更新仓库由 scripts/publish-cnb.mjs 只保留最新一版 Release 和 tag。
 #
 # 需要的仓库配置（Settings → Secrets and variables → Actions）：
 #   secrets.CNB_TOKEN         CNB 访问令牌（需 repo-release:rw + repo-code:rw）
@@ -104,47 +105,3 @@ jobs:
             gh release create $env:TAG_NAME --title "WispMusic $env:TAG_NAME" --notes-file release-notes.md @assets
           }
           if ($LASTEXITCODE -ne 0) { throw "GitHub Release 发布失败" }
-
-      # 只保留最新一版：GitHub 删掉比当前版本旧的所有 Release 和 tag；
-      # CNB 侧由 scripts/publish-cnb.mjs 保留 1 个 Release（KEEP_VERSIONS=1）并删除旧 tag。
-      - name: Prune old GitHub releases and tags
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.ref_name }}
-        run: |
-          $versionMatch = [regex]::Match($env:TAG_NAME, '^v?(\d+)\.(\d+)\.(\d+)')
-          if (-not $versionMatch.Success) {
-            Write-Warning "tag 不是语义化版本，跳过旧版本清理：$env:TAG_NAME"
-            exit 0
-          }
-          $currentVersion = [version]("{0}.{1}.{2}" -f $versionMatch.Groups[1].Value, $versionMatch.Groups[2].Value, $versionMatch.Groups[3].Value)
-
-          function Test-OlderVersionTag([string]$tag) {
-            $m = [regex]::Match($tag, '^v?(\d+)\.(\d+)\.(\d+)')
-            if (-not $m.Success) { return $false }
-            $v = [version]("{0}.{1}.{2}" -f $m.Groups[1].Value, $m.Groups[2].Value, $m.Groups[3].Value)
-            return $v -lt $currentVersion
-          }
-
-          $releaseTags = @(gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')
-          if ($LASTEXITCODE -ne 0) { throw "列出 GitHub Release 失败" }
-          foreach ($tag in $releaseTags) {
-            if ($tag -and (Test-OlderVersionTag $tag)) {
-              Write-Host "→ 删除旧 Release：$tag"
-              gh release delete $tag --yes
-              if ($LASTEXITCODE -ne 0) { throw "删除旧 Release 失败：$tag" }
-            }
-          }
-
-          $refs = @(gh api "repos/$env:GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref')
-          if ($LASTEXITCODE -ne 0) { throw "列出 GitHub 标签失败" }
-          foreach ($ref in $refs) {
-            $tag = $ref -replace '^refs/tags/', ''
-            if (-not $tag -or -not (Test-OlderVersionTag $tag)) { continue }
-            Write-Host "→ 删除旧 tag：$tag"
-            gh api -X DELETE "repos/$env:GITHUB_REPOSITORY/git/refs/tags/$tag"
-            if ($LASTEXITCODE -ne 0) { throw "删除旧 tag 失败：$tag" }
-          }
-
-          Write-Host "✓ 旧版本已清理，保留 $env:TAG_NAME"
