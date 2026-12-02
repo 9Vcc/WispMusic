@@ -24,7 +24,7 @@ pub enum Event {
     Show,
     /// [wisp] 打开自绘托盘菜单（光标处的物理像素坐标）。
     OpenMenu { x: f64, y: f64 },
-    /// Show the window when it is hidden or minimized and hide it when it is visible.
+    /// Bring the window to the front, restoring it when it is hidden or minimized.
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     Window,
     Song,
@@ -101,7 +101,7 @@ impl Global for Installed {}
 /// closes, which it only does when the desktop has a tray to bring it back from.
 pub fn install(
     show: impl Fn(&mut App) + 'static,
-    toggle: impl Fn(&mut App) + 'static,
+    focus: impl Fn(&mut App) + 'static,
     open_menu: impl Fn(f64, f64, &mut App) + 'static,
     cx: &mut App,
 ) -> bool {
@@ -109,7 +109,7 @@ pub fn install(
     let Some(icon) = Icon::new(sender) else {
         return false;
     };
-    let tray = cx.new(|cx| Tray::new(icon, receiver, show, toggle, open_menu, cx));
+    let tray = cx.new(|cx| Tray::new(icon, receiver, show, focus, open_menu, cx));
     cx.set_global(Installed { _tray: tray });
     Icon::hosted()
 }
@@ -133,7 +133,7 @@ impl Tray {
         mut icon: Icon,
         mut receiver: UnboundedReceiver<Event>,
         show: impl Fn(&mut App) + 'static,
-        toggle: impl Fn(&mut App) + 'static,
+        focus: impl Fn(&mut App) + 'static,
         open_menu: impl Fn(f64, f64, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -145,7 +145,7 @@ impl Tray {
                 cx.update(|cx| match event {
                     Event::Show => show(cx),
                     Event::OpenMenu { x, y } => open_menu(x, y, cx),
-                    Event::Window => toggle(cx),
+                    Event::Window => focus(cx),
                     Event::Song => {
                         show(cx);
                         open(cx);

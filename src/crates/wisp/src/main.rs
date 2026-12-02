@@ -185,7 +185,7 @@ fn main() -> ExitCode {
 
         let lingers = tray::install(
             show_window,
-            toggle_window,
+            focus_window,
             |cursor_x, cursor_y, cx| {
                 tray_menu::open_tray_menu(
                     cursor_x,
@@ -333,60 +333,18 @@ fn show_window(cx: &mut App) {
     cx.activate(true);
 }
 
-/// What a tray click does to the main window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WindowAction {
-    Show,
-    Hide,
-}
-
-/// Shows the window when it is hidden, minimized or closed, and hides it when it is visible.
-fn toggle_window(cx: &mut App) {
+/// Brings the current window to the front: the mini player while mini mode is on, the main
+/// window otherwise. A tray click never hides a window that is already up.
+fn focus_window(cx: &mut App) {
     // [wisp] mini 模式激活时（包括 mini 被暂时隐藏），托盘左击唤回 mini，而不是主窗口。
     if views::reveal_mini(cx) {
         cx.activate(true);
         return;
     }
-    // and_then 的闭包会持有 cx 的借用，与里面 update 的可变借用冲突；
-    // 改成 match，把 handle clone 出来后借用即结束。
-    let visible = match cx.try_global::<MainWindow>() {
-        Some(main) => {
-            let handle = main.0.clone();
-            match handle.update(cx, |_, window, _| {
-                Some(window.is_visible() && !window.is_maximized())
-            }) {
-                Ok(visible) => visible,
-                // 主窗已销毁：按不存在处理，呼出即重开。
-                Err(_) => {
-                    cx.remove_global::<MainWindow>();
-                    None
-                }
-            }
-        }
-        None => None,
-    };
-    match window_action(visible) {
-        WindowAction::Show => show_window(cx),
-        WindowAction::Hide => {
-            if let Some(main) = cx.try_global::<MainWindow>() {
-                let handle = main.0.clone();
-                handle
-                    .update(cx, |_, window, _| window.minimize_window())
-                    .ok();
-            }
-        }
-    }
+    show_window(cx);
 }
 
-/// Picks the action from whether the window is visible, `None` when there is no window.
-fn window_action(visible: Option<bool>) -> WindowAction {
-    match visible {
-        Some(true) => WindowAction::Hide,
-        Some(false) | None => WindowAction::Show,
-    }
-}
-
-/// The main window's handle, so the tray's show/toggle always act on the main
+/// The main window's handle, so the tray's show/focus always act on the main
 /// window instead of whatever window happens to be first (the tray menu itself).
 pub(crate) struct MainWindow(pub AnyWindowHandle);
 
@@ -620,20 +578,4 @@ unsafe extern "system" fn work_area(
 #[cfg(not(target_os = "windows"))]
 fn platform_handle(_window: &gpui::Window) -> Option<*mut std::ffi::c_void> {
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_visible_window_is_hidden() {
-        assert_eq!(window_action(Some(true)), WindowAction::Hide);
-    }
-
-    #[test]
-    fn a_minimized_or_closed_window_is_shown() {
-        assert_eq!(window_action(Some(false)), WindowAction::Show);
-        assert_eq!(window_action(None), WindowAction::Show);
-    }
 }

@@ -223,8 +223,9 @@ fn cover(art: Option<&Art>) -> Option<MenuIcon> {
     }
 }
 
-/// What a click on the icon asks for. A left button release toggles the window, except where the
-/// icon opens its menu on a left click, and every other click is left to the system.
+/// What a click on the icon asks for. A left button release brings the window to the front,
+/// except where the icon opens its menu on a left click, and every other click is left to the
+/// system.
 fn click(button: MouseButton, state: MouseButtonState) -> Option<Event> {
     match (button, state, MENU_ON_CLICK) {
         (MouseButton::Left, MouseButtonState::Up, false) => Some(Event::Window),
@@ -253,7 +254,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn left_release_toggles_the_window() {
+    fn left_release_brings_the_window_forward() {
         let asked = click(MouseButton::Left, MouseButtonState::Up);
         assert_eq!(
             asked,
