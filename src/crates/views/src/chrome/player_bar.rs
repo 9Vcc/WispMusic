@@ -70,8 +70,9 @@ const EDGE: Pixels = px(1.);
 /// How far the island keeps from the sheet's sides and the window's foot, in pads.
 const ISLAND_CLEAR: f32 = 1.5;
 /// How far below the cover the middle of the island's seek line stands, and as far again the
-/// island's content runs on below it, in pads.
-const LINE_DROP: f32 = 0.5;
+/// island's content runs on below it, in pads. The line's hit area reaches no higher, so it
+/// never covers the cover or the links over it.
+pub(crate) const LINE_DROP: f32 = 0.5;
 /// The space inside the island above its content and below it, in pads.
 const ISLAND_INSET: f32 = 1.;
 /// How tall the seek bar's hit area stands, in pads, as `ui::Scrubber` lays it out. Its line
@@ -1103,8 +1104,9 @@ impl Render for PlayerBar {
             ))
         });
 
-        // The seek bar's hit area stands taller than its line, which sits in the middle of it.
-        // In an island the surrounding rows overlap that extra height rather than grow the pill.
+        // The seek bar's hit area reaches only `LINE_DROP` above the line's middle but further
+        // below it, where it overlaps the pill's inset, so in the flow it takes `LINE_DROP` on
+        // either side of the line's middle.
         let overlap = theme.metrics.pad * (SEEK_HIT / 2. - LINE_DROP);
         let opening = opened.unwrap_or_default().clamp(0., 1.);
         let content = match (stacked, layout) {
@@ -1175,7 +1177,7 @@ impl Render for PlayerBar {
                             },
                         ))
                         .child(match floating {
-                            true => div().flex_none().w_full().my(-overlap).child(seek),
+                            true => div().flex_none().w_full().mb(-overlap).child(seek),
                             false => div().flex_none().w_full().child(seek),
                         }),
                 )
@@ -1238,11 +1240,10 @@ impl Render for PlayerBar {
                                         self.track_details(false, cx).gap_0().flex_1().min_w_0(),
                                     ),
                             )
-                            // The seek bar's hit area stands taller than its line, which sits
-                            // in the middle of it. The row overlaps the cover's row and the
-                            // pill's inset by as much on either side, so in the flow it takes
-                            // only `LINE_DROP` above the line's middle and as much below.
-                            .child(div().flex_none().w_full().my(-overlap).child(seek)),
+                            // The seek bar's hit area reaches only `LINE_DROP` above the line's
+                            // middle but further below it, so in the flow it takes `LINE_DROP`
+                            // on either side of the line's middle.
+                            .child(div().flex_none().w_full().mb(-overlap).child(seek)),
                     )
                     .child(
                         div()
@@ -1318,7 +1319,7 @@ impl Render for PlayerBar {
                         .h_full()
                         .pb(theme.metrics.pad * ISLAND_INSET)
                         .child(transport)
-                        .child(div().flex_none().w_full().my(-overlap).child(seek)),
+                        .child(div().flex_none().w_full().mb(-overlap).child(seek)),
                     false => column
                         .flex_none()
                         .w(middle)

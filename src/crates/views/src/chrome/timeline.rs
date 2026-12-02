@@ -12,6 +12,7 @@ use i18n::t;
 use state::{AppSettings, Climax, Playback, Wisp};
 use ui::{Scrubber, ScrubberState, clock, tabular};
 
+use crate::chrome::player_bar::LINE_DROP;
 use crate::shared::transport::{fraction, moved};
 
 const CLOCK_SHORT: f32 = 3.4;
@@ -290,6 +291,9 @@ impl Render for Timeline {
         let lift = self
             .low
             .then(|| theme.metrics.pad * (TRACK * thickness + THUMB * dot) / 2.);
+        // The slim line stands just under the title and artist, so its hit area reaches no
+        // higher than the gap between them.
+        let above = self.spread.map(|_| theme.metrics.pad * LINE_DROP);
 
         div()
             .id("player-seek")
@@ -333,6 +337,7 @@ impl Render for Timeline {
                         .ticks(ticks)
                         .when_some(bubble, |this, (at, text)| this.bubble(at, text))
                         .when_some(lift, |this, lift| this.lift(lift))
+                        .when_some(above, |this, above| this.reach_above(above))
                         .on_move(cx.listener(|this, fraction: &f32, _, cx| {
                             this.pending = Some(*fraction);
                             cx.notify();
@@ -345,7 +350,13 @@ impl Render for Timeline {
             .when(self.spread.is_none(), |this| this.child(closing(false)))
             .child(
                 canvas(
-                    |bounds, _, cx| cx.default_global::<SeekLine>().0 = Some(bounds.center().y),
+                    move |bounds, _, cx| {
+                        let line = match above {
+                            Some(above) => bounds.origin.y + above,
+                            None => bounds.center().y,
+                        };
+                        cx.default_global::<SeekLine>().0 = Some(line);
+                    },
                     |_, _, _, _| {},
                 )
                 .absolute()
