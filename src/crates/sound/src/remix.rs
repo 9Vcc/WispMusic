@@ -58,6 +58,10 @@ where
 {
     pub fn new(inner: S, control: PitchControl) -> Self {
         let channels = inner.channels().get().max(1) as usize;
+        log::info!(
+            "remix: 创建 Source（{channels} ch / {} Hz）",
+            inner.sample_rate().get()
+        );
         Self {
             inner,
             control,

@@ -310,6 +310,7 @@ fn spawn_pipe_bridge(control: PitchControl) {
     let spawned = std::thread::Builder::new()
         .name("vtun-pitch-pipe".to_owned())
         .spawn(move || {
+            log::info!("pitch: 控制管道线程已启动");
             let name: Vec<u16> = PIPE_NAME.encode_utf16().chain(std::iter::once(0)).collect();
             let mut buffer = [0u8; 256];
             let mut pending: Vec<u8> = Vec::new();
