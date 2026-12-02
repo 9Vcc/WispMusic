@@ -699,12 +699,24 @@ impl PlayerBar {
                 .gap_1()
                 // Let the title take only what it needs, so the heart sits beside it instead
                 // of at the far edge of a stretched row. It still shrinks for long titles.
-                .child(div().min_w_0().max_w_full().child(title))
+                // The row carries the hover underline, since a link drawn through the marquee
+                // never sees the pointer.
+                .child(
+                    div()
+                        .id("now-playing-title-row")
+                        .min_w_0()
+                        .max_w_full()
+                        .when(track.is_some_and(|track| track.album_id.is_some()), |this| {
+                            this.hover(|style| style.underline())
+                        })
+                        .child(title),
+                )
                 .child(actions),
         };
         let subtitle = match (centered, track) {
             (false, Some(track)) => {
                 let refs = artist_links(track);
+                let linked = !refs.is_empty();
                 let text = SharedString::from(track.artists.clone());
                 let key = text.clone();
                 let color = muted;
@@ -725,7 +737,14 @@ impl PlayerBar {
                     },
                     cx,
                 );
-                Some(content)
+                Some(
+                    div()
+                        .id("now-playing-artist-row")
+                        .min_w_0()
+                        .when(linked, |this| this.hover(|style| style.underline()))
+                        .child(content)
+                        .into_any_element(),
+                )
             }
             (true, Some(track)) => Some(
                 cells::linked(
