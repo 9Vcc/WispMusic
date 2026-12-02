@@ -143,11 +143,17 @@ impl RenderOnce for InlineLinks {
         let overrides = std::mem::take(base.style());
 
         // A clipped list ellipsizes its text rather than hiding overflow, so a text shadow
-        // set on it is not cut off at the line box.
+        // set on it is not cut off at the line box. An unclipped one hides its overflow, given
+        // room under the line so the underline a hover draws there is not cut away; the
+        // margin keeps the line in its place.
         let mut links = base
             .flex()
             .min_w_0()
-            .when(!clip, |this| this.overflow_hidden())
+            .when(!clip, |this| {
+                this.overflow_hidden()
+                    .pb(px(UNDERLINE_ROOM))
+                    .mb(px(-UNDERLINE_ROOM))
+            })
             .text_color(color)
             .when_some(text_size, |this, text_size| this.text_size(text_size))
             .when(clip, |this| this.whitespace_nowrap());
@@ -396,6 +402,9 @@ impl Element for Fitted {
         }
     }
 }
+
+/// How far below the line the clip reaches, in pixels, so a hovered underline shows.
+const UNDERLINE_ROOM: f32 = 2.;
 
 /// One link of the line, a link when it has a value and a click handler, a label otherwise.
 fn link(
