@@ -49,6 +49,7 @@ pub struct RemixSource<S> {
     block: Vec<f32>,
     worker: Option<Worker>,
     active: bool,
+    logged_level: i32,
 }
 
 impl<S> RemixSource<S>
@@ -64,6 +65,7 @@ where
             block: Vec::with_capacity(BLOCK_FRAMES * channels),
             worker: None,
             active: false,
+            logged_level: -1,
         }
     }
 
@@ -71,6 +73,7 @@ where
         if self.worker.is_some() {
             return;
         }
+        log::info!("remix: 启动桥工作线程（{} ch）", self.channels);
         let (tx, rx_blocks) = mpsc::channel::<Block>();
         let (producer, consumer) = RingBuffer::<f32>::new(RING_SAMPLES);
         let connected = Arc::new(AtomicBool::new(false));
@@ -94,6 +97,7 @@ where
     fn stop_worker(&mut self) {
         if let Some(worker) = self.worker.take() {
             worker.stop.store(true, Ordering::Release);
+            log::info!("remix: 停止桥工作线程");
             // 丢掉发送端让工作线程退出阻塞 recv；连接随线程结束关闭，桥销毁实例。
         }
         self.active = false;
@@ -109,6 +113,10 @@ where
 
     fn next(&mut self) -> Option<f32> {
         let level = self.control.vocals();
+        if level != self.logged_level {
+            self.logged_level = level;
+            log::info!("remix: 强度 {level}，{} ch", self.channels);
+        }
         if self.channels != 2 || level == 0 {
             self.stop_worker();
             return self.inner.next();
@@ -180,12 +188,20 @@ fn worker_main(
     connected: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 ) {
+    let mut failures = 0u32;
     while !stop.load(Ordering::Acquire) {
         let Some(mut pipe) = PipeStream::connect(pipe_name(), 500) else {
+            failures += 1;
+            if failures % 20 == 1 {
+                log::debug!("remix: 桥不可用（第 {failures} 次尝试）");
+            }
             std::thread::sleep(Duration::from_millis(500));
             continue;
         };
+        failures = 0;
         connected.store(true, Ordering::Release);
+        log::info!("remix: 已连接 Vtun 桥");
+        let mut first = true;
         loop {
             let Ok(block) = rx.recv() else {
                 connected.store(false, Ordering::Release);
@@ -199,8 +215,18 @@ fn worker_main(
                 continue;
             }
             let Some(response) = pipe.exchange(&block) else {
+                log::warn!("remix: 桥交换失败，准备重连");
                 break;
             };
+            if first {
+                first = false;
+                log::info!(
+                    "remix: 首块已处理（{} 帧 / {} Hz / 强度 {}）",
+                    block.frames,
+                    block.rate,
+                    block.level
+                );
+            }
             for sample in response {
                 let _ = producer.push(sample);
             }

@@ -332,6 +332,7 @@ fn spawn_pipe_bridge(control: PitchControl) {
                     std::thread::sleep(Duration::from_millis(500));
                     continue;
                 }
+                log::info!("pitch: 已连接 Vtun 控制管道");
                 loop {
                     let mut read = 0u32;
                     let ok = unsafe {
@@ -358,7 +359,11 @@ fn spawn_pipe_bridge(control: PitchControl) {
                         if let Some(rest) = line.strip_prefix("VOCALS ")
                             && let Ok(value) = rest.trim().parse::<i32>()
                         {
-                            control.request_vocals(value);
+                            let level = value.clamp(0, 100);
+                            if control.vocals() != level {
+                                control.request_vocals(level);
+                                log::info!("pitch: VOCALS {level}");
+                            }
                         }
                     }
                     if pending.len() > 4096 {
@@ -366,6 +371,7 @@ fn spawn_pipe_bridge(control: PitchControl) {
                     }
                 }
                 unsafe { CloseHandle(handle) };
+                log::info!("pitch: 控制管道断开");
                 control.request(0);
                 control.request_vocals(0);
                 std::thread::sleep(Duration::from_millis(500));
