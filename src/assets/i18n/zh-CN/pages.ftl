@@ -65,8 +65,7 @@ artist-filter-eps = EP
 artist-appears-on = 收录于
 album-also-like = 你可能也喜欢
 album-more-by = 更多来自 { $artist }
-album-tab-albums = 专辑
-album-tab-artists = 歌手
+album-similar-artists = 相似艺人
 album-label = ℗ { $label }
 album-disc = 第 { $number } 碟
 
