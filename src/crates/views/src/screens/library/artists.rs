@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::hash::{BuildHasher as _, RandomState};
 use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis};
 
 use gpui::{AnyElement, App, Entity, SharedString};
@@ -22,6 +23,7 @@ pub(super) enum ArtistField {
     Name,
     AddedAt,
     LikedAt,
+    Random,
 }
 
 const COLUMN: ColumnSpec<ArtistField> = ColumnSpec::filling(ArtistField::Index);
@@ -58,7 +60,18 @@ const LIKED_AT: ColumnSpec<ArtistField> = ColumnSpec {
     ..ADDED_AT
 };
 
-pub(super) const COLUMNS: &[ColumnSpec<ArtistField>] = &[INDEX, COVER, NAME, ADDED_AT, LIKED_AT];
+/// A shuffled order. It has no cells to draw, so it stays out of the column menu and is offered
+/// in the Sort menu alone, see `ArtistSource::sorts_by`.
+const RANDOM: ColumnSpec<ArtistField> = ColumnSpec {
+    field: ArtistField::Random,
+    key: "random",
+    header: "column-random",
+    optional: true,
+    ..COLUMN
+};
+
+pub(super) const COLUMNS: &[ColumnSpec<ArtistField>] =
+    &[INDEX, COVER, NAME, ADDED_AT, LIKED_AT, RANDOM];
 
 pub(super) struct ArtistSource {
     library: Entity<Library>,
@@ -66,6 +79,9 @@ pub(super) struct ArtistSource {
     starred: bool,
     /// The shelf the Local only or Streaming only filter keeps the artists to.
     reach: Reach,
+    /// Keys the Random sort, so the shuffle holds still until the page is opened again or
+    /// refreshed.
+    seed: RandomState,
 }
 
 impl ArtistSource {
@@ -75,7 +91,13 @@ impl ArtistSource {
             playback,
             starred: false,
             reach: Reach::default(),
+            seed: RandomState::new(),
         }
+    }
+
+    /// Deals the Random sort a new order, which the next rebuild of the table puts on screen.
+    pub(super) fn reshuffle(&mut self) {
+        self.seed = RandomState::new();
     }
 
     /// Whether the page badges its local artists, see `Reach::marks_local`.
@@ -208,8 +230,35 @@ impl TableSource for ArtistSource {
     fn populated(&self, field: ArtistField, cx: &App) -> bool {
         match field {
             ArtistField::LikedAt => self.library.read(cx).dates_likes(LibraryPart::Artists),
+            ArtistField::Random => false,
             _ => true,
         }
+    }
+
+    fn sorts_by(&self, field: ArtistField, cx: &App) -> bool {
+        field == ArtistField::Random || self.populated(field, cx)
+    }
+
+    fn directed(&self, field: ArtistField) -> bool {
+        field != ArtistField::Random
+    }
+
+    /// Shuffles by a hash of each artist's id and the page's seed, so an artist keeps its place
+    /// while the list is searched, filtered or gains artists.
+    fn sort(&self, field: ArtistField, direction: Sort, rows: &mut [usize], cx: &App) {
+        if field != ArtistField::Random {
+            match direction {
+                Sort::Ascending => rows.sort_by(|&a, &b| self.compare(field, a, b, cx)),
+                Sort::Descending => rows.sort_by(|&a, &b| self.compare(field, b, a, cx)),
+            }
+            return;
+        }
+
+        let artists = self.artists(cx);
+        rows.sort_by_cached_key(|&row| {
+            self.seed
+                .hash_one(artists.get(row).map(|artist| &artist.id))
+        });
     }
 
     fn cell(&self, cell: Cell<ArtistField>, cx: &mut App) -> AnyElement {
@@ -236,7 +285,7 @@ impl TableSource for ArtistSource {
             ArtistField::LikedAt => {
                 cells::dim(&cell, cells::stamp(self.liked_at(artist, cx)), muted)
             }
-            ArtistField::Index => cells::blank(&cell),
+            ArtistField::Index | ArtistField::Random => cells::blank(&cell),
         }
     }
 
@@ -256,7 +305,7 @@ impl TableSource for ArtistSource {
                 let liked = |index| at(index).and_then(|artist| self.liked_at(artist, cx));
                 liked(a).cmp(&liked(b))
             }
-            ArtistField::Index | ArtistField::Cover => a.cmp(&b),
+            ArtistField::Index | ArtistField::Cover | ArtistField::Random => a.cmp(&b),
         }
     }
 

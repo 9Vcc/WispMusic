@@ -90,6 +90,7 @@ column-artist = 歌手
 column-album = 专辑
 column-genre = 流派
 column-date-added = 添加日期
+column-random = 随机
 column-added-by = 添加者
 column-modified = 修改时间
 column-length = 时长

@@ -813,10 +813,15 @@ impl Root {
                 let history = Wisp::global(cx).history.clone();
                 history.update(cx, |history, cx| history.reload(cx));
             }
-            Destination::Library(_) => library.update(cx, |library, cx| {
-                library.reload(Shelf::Streaming, cx);
-                library.reload(Shelf::Local, cx);
-            }),
+            Destination::Library(_) => {
+                library.update(cx, |library, cx| {
+                    library.reload(Shelf::Streaming, cx);
+                    library.reload(Shelf::Local, cx);
+                });
+                self.screens
+                    .library
+                    .update(cx, |view, cx| view.reshuffle(cx));
+            }
             Destination::Album(id) => {
                 if let Some(detail) = self.screens.album_detail.clone() {
                     detail.update(cx, |detail, cx| detail.refresh(cx));
