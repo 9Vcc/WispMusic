@@ -101,10 +101,6 @@ where
         }
     }
 
-    fn current_span_len(&self) -> Option<usize> {
-        Some(self.pending_out.len())
-    }
-
     /// 就地改变 tempo，丢弃引擎旧速缓存；不打断当前播放。
     fn apply_speed(&mut self, speed: f32) {
         let speed = speed.clamp(MIN_SPEED, MAX_SPEED);
@@ -121,18 +117,6 @@ where
         if guard.is_err() {
             log::warn!("speed: soundtouch rejected {speed}x, keeping the old tempo");
         }
-    }
-
-    fn channels(&self) -> rodio::ChannelCount {
-        self.inner.channels()
-    }
-
-    fn sample_rate(&self) -> rodio::SampleRate {
-        self.inner.sample_rate()
-    }
-
-    fn total_duration(&self) -> Option<Duration> {
-        self.inner.total_duration()
     }
 
     fn receive_into_pending(&mut self) -> bool {

@@ -1,6 +1,5 @@
 //! Real-time audio decoding, processing and output. This crate owns every per-sample loop and is
 //! built at full optimisation even in debug builds.
-#![allow(dead_code)]
 
 pub mod aac;
 pub mod audio;
