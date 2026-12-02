@@ -202,7 +202,7 @@ impl Updates {
             }
         });
         let mut updates = Self {
-            http: reqwest::Client::builder()
+            http: music::tls::preconfigure(reqwest::Client::builder())
                 .dns_resolver(music::dns::dns())
                 .build()
                 .expect("reqwest client"),

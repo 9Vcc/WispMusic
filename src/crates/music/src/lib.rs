@@ -15,6 +15,7 @@ pub mod progress;
 mod redact;
 pub mod romanize;
 pub mod smart;
+pub mod tls;
 pub mod trouble;
 pub mod vault;
 

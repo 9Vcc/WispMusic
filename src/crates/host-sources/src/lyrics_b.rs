@@ -29,7 +29,7 @@ pub struct SourceB {
 impl SourceB {
     pub fn new() -> Self {
         Self {
-            http: reqwest::Client::builder()
+            http: music::tls::preconfigure(reqwest::Client::builder())
                 .dns_resolver(sound::dns::dns())
                 .dns_resolver(sound::dns::dns())
                 .build()

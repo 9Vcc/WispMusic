@@ -195,7 +195,7 @@ impl WasmClient {
         Self {
             plugin,
             worker,
-            http: reqwest::Client::builder()
+            http: music::tls::preconfigure(reqwest::Client::builder())
                 .dns_resolver(sound::dns::dns())
                 .user_agent("wisp-provider/0.51")
                 .build()
@@ -1086,7 +1086,7 @@ impl WasmProvider {
         )?;
         let hosts = loaded.manifest.network.hosts.clone();
         let host = sound::dns::try_handle().map(|handle| {
-            let http = reqwest::Client::builder()
+            let http = music::tls::preconfigure(reqwest::Client::builder())
                 .dns_resolver(sound::dns::dns())
                 .build()
                 .unwrap_or_default();

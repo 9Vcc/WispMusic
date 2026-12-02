@@ -229,7 +229,7 @@ pub(super) fn client(ua: &'static str) -> Option<reqwest::Client> {
     if let Some(client) = clients.get(ua) {
         return Some(client.clone());
     }
-    let built = reqwest::Client::builder()
+    let built = music::tls::preconfigure(reqwest::Client::builder())
         .dns_resolver(sound::dns::dns())
         .user_agent(ua)
         .timeout(TIMEOUT)

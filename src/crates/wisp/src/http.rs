@@ -55,7 +55,7 @@ impl Client {
             handle.spawn_blocking(move || with_cache(&cache, |cache| cache.sweep()));
         }
         Self {
-            inner: reqwest::Client::builder()
+            inner: music::tls::preconfigure(reqwest::Client::builder())
                 .dns_resolver(music::dns::dns())
                 .user_agent(USER_AGENT)
                 .build()

@@ -379,7 +379,7 @@ async fn set_random_cover(
         url.set_scheme("https")
             .map_err(|_| anyhow::anyhow!("cannot secure cover URL"))?;
     }
-    let http = reqwest::Client::builder()
+    let http = music::tls::preconfigure(reqwest::Client::builder())
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36")
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::limited(5))
