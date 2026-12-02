@@ -355,11 +355,6 @@ pub struct SettingsView {
     /// session tears the old provider down and brings the new one up, which reports nothing
     /// active in between.
     chosen: Option<SharedString>,
-    /// Whether the library picker is up.
-    /// The row the picker's keyboard cursor is on. `None` puts it on the choice in effect, which
-    /// is where it starts once the libraries arrive.
-    /// The option list's scroll position, moved to follow the cursor.
-    library_scroll: ScrollHandle,
     /// The library the stored account reads, held so a render never reads the stored account.
     languages: SearchPopup,
     typefaces: SearchPopup,
@@ -539,7 +534,6 @@ impl SettingsView {
             grabbed: false,
             sign_in_running: false,
             chosen: None,
-            library_scroll: ScrollHandle::new(),
             unblock_qq_cookie,
             unblock_joox_cookie,
             plugin_install_open: false,

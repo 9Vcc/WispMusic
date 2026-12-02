@@ -3,11 +3,10 @@ use std::rc::Rc;
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{App, ClickEvent, Entity, MouseDownEvent, Pixels, SharedString, Window, div};
-use music::{GenreItem, Track};
+use music::Track;
 use state::Playback;
 use ui::{ActiveTheme as _, Button, Card, eyebrow, heading, snapped, vacant};
 
-use crate::shared::cards;
 use crate::shared::track_card::{ContextHandler, StartHandler, TrackCard};
 
 const ROWS: usize = 5;
@@ -45,14 +44,12 @@ impl Shape {
 /// each stand alone.
 enum Rows {
     Tracks(Rc<Vec<Track>>),
-    Mixed(Rc<Vec<GenreItem>>),
 }
 
 impl Rows {
     fn len(&self) -> usize {
         match self {
             Self::Tracks(tracks) => tracks.len(),
-            Self::Mixed(items) => items.len(),
         }
     }
 }
@@ -90,33 +87,6 @@ impl Picks {
             eyebrow: None,
             vacancy: "",
             rows: Rows::Tracks(tracks),
-            playback,
-            width,
-            page,
-            detailed: false,
-            loading: false,
-            on_previous: None,
-            on_next: None,
-            on_context_menu: None,
-            on_start: None,
-        }
-    }
-
-    /// A deck of shelf items rather than tracks: each row plays or opens on its own, so
-    /// `on_start` goes unused, and `on_context_menu` still names the row by its place.
-    pub(crate) fn mixed(
-        id: &'static str,
-        items: Rc<Vec<GenreItem>>,
-        playback: Entity<Playback>,
-        width: Pixels,
-        page: usize,
-    ) -> Self {
-        Self {
-            id,
-            title: "",
-            eyebrow: None,
-            vacancy: "",
-            rows: Rows::Mixed(items),
             playback,
             width,
             page,
@@ -309,25 +279,6 @@ impl RenderOnce for Picks {
                                     .start(on_start.clone())
                                     .render(cx)
                                     .into_any_element(),
-
-                                    Rows::Mixed(items) if place < items.len() => {
-                                        let context = on_context_menu.clone();
-
-                                        cards::listed(
-                                            (id, place),
-                                            &items[place],
-                                            &self.playback,
-                                            cx,
-                                        )
-                                        .aria_position_in_set(place + 1)
-                                        .aria_size_of_set(items.len())
-                                        .when_some(context, |card, handler| {
-                                            card.menu(move |event, window, cx| {
-                                                handler(place, event, window, cx)
-                                            })
-                                        })
-                                        .into_any_element()
-                                    }
 
                                     _ => div().flex_none().h(row).into_any_element(),
                                 }

@@ -52,12 +52,6 @@ const HEAD: f32 = 24.;
 const REVEAL: Duration = Duration::from_millis(300);
 /// How long the folded card takes to go from solid back to its normal translucent fill.
 const SETTLE: Duration = Duration::from_millis(240);
-/// The gap a rolling title leaves between its two copies.
-const MARQUEE_GAP: f32 = 32.;
-/// How fast a long title cruises, in logical pixels per second.
-const MARQUEE_SPEED: f32 = 50.;
-/// How long a rolling title rests at its start before each run.
-const MARQUEE_HOLD: Duration = Duration::from_millis(3000);
 
 #[derive(Clone, Copy)]
 struct MiniSession {

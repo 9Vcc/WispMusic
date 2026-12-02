@@ -23,9 +23,8 @@ pub struct TrayMenuView {
     playback: Entity<Playback>,
     settings: Entity<AppSettings>,
     focus: FocusHandle,
-    /// 由 wisp 侧注入：显示主窗口 / 关闭本菜单窗口。
+    /// 由 wisp 侧注入：显示主窗口。
     show_main: Rc<dyn Fn(&mut App)>,
-    close: Rc<dyn Fn(&mut App)>,
 }
 
 pub struct TrayMenuClosed;
@@ -146,7 +145,6 @@ impl TrayMenuView {
         playback: Entity<Playback>,
         settings: Entity<AppSettings>,
         show_main: Rc<dyn Fn(&mut App)>,
-        close: Rc<dyn Fn(&mut App)>,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&playback, |_, _, cx| cx.notify()).detach();
@@ -156,7 +154,6 @@ impl TrayMenuView {
             settings,
             focus: cx.focus_handle(),
             show_main,
-            close,
         }
     }
 

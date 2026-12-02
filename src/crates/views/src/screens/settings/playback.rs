@@ -13,7 +13,6 @@ use super::{Group, SettingsView, Slot};
 
 /// How many quality cards a row is laid out for, however few levels a service has.
 const QUALITY_COLUMNS: usize = 4;
-const STREAM_BITRATES: &str = "stream-bitrates";
 /// The transition choices, in the order the menu lists them.
 const TRANSITIONS: [(TransitionMode, &str); 5] = [
     (TransitionMode::AutomixPro, "settings-transition-automix-pro"),

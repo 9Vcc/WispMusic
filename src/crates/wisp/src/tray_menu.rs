@@ -131,9 +131,7 @@ fn create_menu_window(
     let wisp = Wisp::global(cx);
     let playback = wisp.playback.clone();
     let settings = wisp.settings.clone();
-    let close: Rc<dyn Fn(&mut App)> = Rc::new(|cx| close_tray_menu(cx));
-
-    let root = cx.new(|cx| TrayMenuView::new(playback, settings, show_main, close, cx));
+    let root = cx.new(|cx| TrayMenuView::new(playback, settings, show_main, cx));
     // 句柄在 open_window 的回调里取——那正是唯一能拿到 &mut Window 而不
     // 与渲染冲突的时刻。
     let hwnd_cell: Rc<std::cell::Cell<windows_sys::Win32::Foundation::HWND>> =

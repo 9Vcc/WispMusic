@@ -51,7 +51,6 @@ const TOOL_GAP: f32 = 0.25;
 /// it, the least it shrinks to before the volume folds into a button, and the least it takes
 /// once the volume has folded, about the transport's own width over a short seek bar.
 const SEEK_KEEP: f32 = 300.;
-const SEEK_LEAST: f32 = 260.;
 const SEEK_FLOOR: f32 = 220.;
 /// The room a side of the classic bar keeps for the track's title once the volume has folded,
 /// as a share of the cover metric.
@@ -86,15 +85,6 @@ const SEEK_SPRING: Duration = Duration::from_millis(420);
 const SEEK_BOUNCE: f32 = 0.2;
 /// How close to open or shut the seek line's spring has to come to count as landed.
 const SEEK_REST: f32 = 1e-3;
-
-/// How the bar draws its volume control.
-#[derive(Clone, Copy)]
-enum Volume {
-    /// The mute button with a slider this wide beside it.
-    Slider(Pixels),
-    /// The mute button alone, with a slider that rises over it on hover.
-    Rising,
-}
 
 pub(crate) struct PlayerBar {
     playback: Entity<Playback>,

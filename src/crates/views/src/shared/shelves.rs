@@ -34,7 +34,6 @@ const HEADING_LINE: f32 = 30.;
 /// 族名取 typographic family（nameID 16）；带字重后缀的 nameID 1
 /// （"Alibaba PuHuiTi 3.0 65 Medium"）实测注册后查不到，会静默回落成兜底字体。
 const HEADING_FONT: &str = "Alibaba PuHuiTi 3.0";
-const LEADING: f32 = 1.4;
 const HEADING: Pixels = px(140.);
 /// How many cards a home rail previews before its 查看更多 link.
 const HOME_PREVIEW: usize = 10;

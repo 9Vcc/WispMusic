@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{App, ClickEvent, ClipboardItem, Entity, Pixels, SharedString, Window, div, px};
 use i18n::t;
-use music::{Album, GenreItem, MediaKind, Playlist, RadioSeed, SavedArtist, Track};
+use music::{Album, MediaKind, Playlist, RadioSeed, SavedArtist, Track};
 use router::{Destination, navigate};
 use state::{
     Addition, Detail, History, Io, Library, Origin, Outcome, Playback, QueuePlacement, Shelf,
@@ -37,17 +37,6 @@ pub(crate) enum Item {
 }
 
 impl Item {
-    /// The item behind a shelf card; a genre has no menu.
-    pub(crate) fn of(item: &GenreItem) -> Option<Self> {
-        match item {
-            GenreItem::Album(album) => Some(Self::Album(album.clone())),
-            GenreItem::Playlist(playlist) => Some(Self::Playlist(playlist.clone())),
-            GenreItem::Artist(artist) => Some(Self::Artist(artist.clone())),
-            GenreItem::Track(track) => Some(Self::Track(track.clone())),
-            GenreItem::Genre(_) => None,
-        }
-    }
-
     /// The pin the item hauls when it is dragged, as its card or row does.
     pub(crate) fn pin(&self) -> Option<Pin> {
         match self {

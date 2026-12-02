@@ -36,10 +36,6 @@ use crate::shared::trouble;
 const RAIL: Pixels = gpui::px(12.);
 /// How tall the band is where results fade out as they scroll up under what sits above them.
 const FADE: Pixels = gpui::px(12.);
-/// How many entries of the search history the panel lists.
-const PAST: usize = 8;
-/// How many songs the panel suggests.
-const SUGGESTED: usize = 6;
 /// How many placeholder rows stand in while the first suggestions load.
 const SUGGESTED_WAITING: usize = 3;
 const ROW_GAP: f32 = 0.25;
@@ -370,21 +366,6 @@ impl SearchView {
     fn choose(&mut self, at: Option<usize>, cx: &App) {
         self.pick = at;
         self.picked = at.and_then(|at| self.offers(cx).get(at).map(Offer::key));
-    }
-
-    /// Keeps the pick on the row it was on after the suggestions changed, or on the same place
-    /// when that row is gone.
-    fn keep_pick(&mut self, cx: &App) {
-        let Some(at) = self.pick else {
-            return;
-        };
-        let offers = self.offers(cx);
-        let found = self
-            .picked
-            .as_ref()
-            .and_then(|key| offers.iter().position(|offer| offer.key() == *key));
-        let kept = found.or_else(|| offers.len().checked_sub(1).map(|last| at.min(last)));
-        self.choose(kept, cx);
     }
 
     fn close_panel(&mut self, cx: &mut Context<Self>) {

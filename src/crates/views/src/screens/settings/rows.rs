@@ -70,13 +70,6 @@ impl Row {
         self
     }
 
-    /// Writes a live status in muted text under the label, for what the listener reads at a
-    /// glance rather than looks up.
-    pub(crate) fn status(mut self, status: SharedString) -> Self {
-        self.status = Some(status);
-        self
-    }
-
     /// Mutes an unavailable setting's label. The caller also disables its control.
     pub(crate) fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
@@ -302,11 +295,6 @@ pub(super) fn chip(
                 .border_color(theme.primary.opacity(CHIP_EDGE)),
             false => chip.tint(theme.muted_foreground),
         })
-}
-
-/// Chips set side by side at the end of a row.
-pub(super) fn chips(chips: impl IntoIterator<Item = Button>) -> Div {
-    div().flex().items_center().gap_2().children(chips)
 }
 
 /// A row that opens a page of its own: the label, the value chosen there in muted text, and a

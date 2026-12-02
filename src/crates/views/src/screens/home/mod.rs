@@ -1,16 +1,14 @@
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use crate::chrome::Chrome;
 use crate::shared::menus::{Item, ItemMenu};
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Context, ElementId, Entity, MouseDownEvent,
-    Pixels, Point, Render, ScrollHandle, SharedString, WeakEntity, Window, div, px,
+    Animation, AnimationExt as _, AnyElement, App, Context, ElementId, Entity,
+    Pixels, Point, Render, ScrollHandle, SharedString, Window, div, px,
 };
 use i18n::t;
-use music::GenreItem;
 use router::{Destination, navigate};
 use state::{Home, Network, Origin, Playback, Wisp};
 use ui::{
@@ -19,7 +17,7 @@ use ui::{
 };
 
 use crate::shared::cells;
-use crate::shared::picks::{Picks, Shape};
+
 use crate::shared::shelves::Shelves;
 use crate::shared::tracks::{PlaybackStatus, playback_status};
 use crate::shared::trouble;
@@ -39,30 +37,12 @@ pub(crate) struct HomeView {
     playback_status: PlaybackStatus,
     shelves: Entity<Shelves>,
     width: Pixels,
-    quick_picks: Pager,
     scrollbar: Entity<Scrollbar>,
     /// The submenu state of a track's context menu.
     menus: ItemMenu,
     context_menu: Option<(Item, Point<Pixels>)>,
     /// [wisp] 指针停在哪张入口卡上（"daily" / "fm"），驱动底色渐变。
     hovered_card: Option<&'static str>,
-}
-
-#[derive(Default)]
-struct Pager {
-    columns: usize,
-    page: usize,
-}
-
-impl Pager {
-    fn fit(&mut self, columns: usize, pages: usize) -> usize {
-        if self.columns != columns {
-            self.columns = columns;
-            self.page = 0;
-        }
-        self.page = self.page.min(pages.saturating_sub(1));
-        self.page
-    }
 }
 
 /// How much of the theme's accent the card's play button keeps over the glass, as the cover
@@ -188,7 +168,6 @@ impl HomeView {
             playback_status: current_playback,
             shelves,
             width: Pixels::ZERO,
-            quick_picks: Pager::default(),
             scrollbar: cx.new(|_| Scrollbar::new(ScrollHandle::new()).watching(me)),
             menus,
             context_menu: None,
@@ -216,36 +195,6 @@ impl HomeView {
     pub(crate) fn is_loading(&self, cx: &App) -> bool {
         let home = self.home.read(cx);
         home.is_loading(cx) || home.is_feeding()
-    }
-
-    /// The Quick picks deck, the one deck on the page: what the provider lists as played lately
-    /// and its picks after them, a skeleton while they are on their way.
-    fn quick_picks(&mut self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
-        let items = self.home.read(cx).quick_picks();
-        let shape = Shape::new(width, items.len());
-        let pages = shape.pages;
-        let page = self.quick_picks.fit(shape.columns, shape.pages);
-        let opened = items.clone();
-        let home = cx.entity().downgrade();
-
-        Picks::mixed("quick-picks", items, self.playback.clone(), width, page)
-            .title("home-quick-picks")
-            .vacancy("home-quick-picks-empty")
-            .loading(self.home.read(cx).is_loading(cx))
-            .on_previous(cx.listener(|this, _, _, cx| {
-                this.quick_picks.page = this.quick_picks.page.saturating_sub(1);
-                this.context_menu = None;
-                cx.notify();
-            }))
-            .on_next(cx.listener(move |this, _, _, cx| {
-                this.quick_picks.page = (this.quick_picks.page + 1).min(pages.saturating_sub(1));
-                this.context_menu = None;
-                cx.notify();
-            }))
-            .on_context_menu(move |place, event, _, cx| {
-                open_item_menu(&home, &opened, place, event, cx);
-            })
-            .into_any_element()
     }
 
     /// 今天几月几日（不引 chrono，按 civil-from-days 换算）
@@ -710,22 +659,3 @@ impl Render for HomeView {
     }
 }
 
-fn open_item_menu(
-    home: &WeakEntity<HomeView>,
-    items: &Rc<Vec<GenreItem>>,
-    place: usize,
-    event: &MouseDownEvent,
-    cx: &mut gpui::App,
-) {
-    let Some(item) = items.get(place).and_then(Item::of) else {
-        return;
-    };
-    let Some(home) = home.upgrade() else {
-        return;
-    };
-    home.update(cx, |this, cx| {
-        this.menus.reset(cx);
-        this.context_menu = Some((item, event.position));
-        cx.notify();
-    });
-}

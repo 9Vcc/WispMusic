@@ -804,52 +804,6 @@ impl RadioView {
         .detach();
     }
 
-    fn placeholder(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = *cx.theme();
-        div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(16.))
-            .min_h(px(420.))
-            .child(
-                div()
-                    .size(px(72.))
-                    .rounded(px(24.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(theme.primary.opacity(0.1))
-                    .child(
-                        svg()
-                            .path(icons::path("icons/radio.svg"))
-                            .size(px(30.))
-                            .text_color(theme.primary),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(22.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.foreground)
-                    .child(match self.loading {
-                        true => t!("radio-loading"),
-                        false => t!("radio-empty"),
-                    }),
-            )
-            .when(!self.loading, |this| {
-                this.child(
-                    Button::new("radio-retry")
-                        .outline()
-                        .label(t!("radio-refresh"))
-                        .icon("icons/refresh-cw.svg")
-                        .on_click(cx.listener(|this, _, _, cx| this.fetch(false, cx))),
-                )
-            })
-            .into_any_element()
-    }
-
     fn header(&self, progress: f32, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
         let current = self.current(cx);

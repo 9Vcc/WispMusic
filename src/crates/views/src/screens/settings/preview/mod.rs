@@ -4,12 +4,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::hash::{BuildHasher as _, RandomState};
-use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, EdgesRefinement, Entity, EntityId, Hsla, Pixels, Render, SharedString, Task,
+    App, Context, Div, EdgesRefinement, Entity, EntityId, Hsla, Pixels, Render, SharedString,
     WeakEntity, Window, div,
 };
 use i18n::t;
@@ -100,14 +99,6 @@ pub(super) struct Sample {
     pub(super) album_id: Option<String>,
     pub(super) cover: Option<String>,
     pub(super) duration: Duration,
-}
-
-/// A redraw asked for after a wait, at most one at a time, for a preview that moves slower than
-/// the display refreshes.
-#[derive(Default)]
-pub(super) struct Tick {
-    pending: Rc<Cell<bool>>,
-    task: RefCell<Option<Task<()>>>,
 }
 
 impl Previews {
@@ -236,28 +227,6 @@ impl Sample {
             .and_then(|album| Wisp::global(cx).cover.read(cx).large_for(album))
             .map(str::to_owned)
             .or_else(|| self.cover.clone())
-    }
-}
-
-impl Tick {
-    /// Redraws the settings view `wait` from now, or later while the window is in the
-    /// background and battery saving caps its frames. A redraw already on its way stands.
-    pub(super) fn after(&self, wait: Duration, window: &Window, cx: &mut Context<SettingsView>) {
-        if self.pending.get() {
-            return;
-        }
-        let saved = match window.is_window_active() {
-            true => None,
-            false => Wisp::global(cx).settings.read(cx).saver().interval(),
-        };
-        let wait = wait.max(saved.unwrap_or_default());
-        self.pending.set(true);
-        let pending = self.pending.clone();
-        self.task.replace(Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(wait).await;
-            pending.set(false);
-            this.update(cx, |_, cx| cx.notify()).ok();
-        })));
     }
 }
 

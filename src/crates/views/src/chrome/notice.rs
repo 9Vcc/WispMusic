@@ -78,8 +78,6 @@ enum Mark {
 /// What a card reports, which picks its icon's colour.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tone {
-    Info,
-    Success,
     Warning,
     Error,
 }
@@ -121,8 +119,6 @@ impl Tone {
     fn color(self, cx: &App) -> Hsla {
         let theme = cx.theme();
         match self {
-            Self::Info => theme.status_info,
-            Self::Success => theme.status_success,
             Self::Warning => theme.status_warning,
             Self::Error => theme.status_error,
         }

@@ -284,67 +284,6 @@ pub(crate) fn release_filters(
         .collect()
 }
 
-/// A shelf item as one row of a list, at the plain weight of a listed row. Tracks, releases
-/// and playlists say what they are under their name, as in "Song · Artist", "EP · 2023 ·
-/// Artist" or "Playlist · Made for you · 50 songs".
-pub(crate) fn listed(
-    id: impl Into<ElementId>,
-    item: &GenreItem,
-    playback: &Entity<Playback>,
-    cx: &App,
-) -> Card {
-    let theme = *cx.theme();
-    let card = item_card(id, item, playback, cx).weight(FontWeight::NORMAL);
-
-    match item {
-        GenreItem::Track(track) => card
-            .aria_description(track_caption(Some(t!("kind-song")), track))
-            .bare_meta(tagged(
-                t!("kind-song"),
-                track_artists(SharedString::new_static("listed-artist"), track, &theme),
-                &theme,
-            )),
-        GenreItem::Album(album) => card
-            .aria_description(spoken_caption([
-                i18n::lookup(release_key(album.release_type), None),
-                year_label(album.year, None).unwrap_or_default(),
-                SharedString::from(album.artists.clone()),
-            ]))
-            .bare_meta(tagged(
-                i18n::lookup(release_key(album.release_type), None),
-                released(
-                    SharedString::new_static("listed-artist"),
-                    album.year,
-                    None,
-                    &album.artist_refs,
-                    album.artists.clone(),
-                    &theme,
-                ),
-                &theme,
-            )),
-        GenreItem::Playlist(playlist) => card
-            .aria_description(spoken_caption([
-                t!("kind-playlist"),
-                playlist_meta(playlist),
-            ]))
-            .meta(tagged(t!("kind-playlist"), playlist_meta(playlist), &theme)),
-        _ => card,
-    }
-}
-
-/// A caption led by what kind of thing it captions: "Song · " and then the rest.
-fn tagged(kind: SharedString, rest: impl IntoElement, theme: &Theme) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .gap_1()
-        .min_w_0()
-        .text_size(theme.text(Text::Small))
-        .text_color(theme.muted_foreground)
-        .child(div().flex_none().child(format!("{kind} {BULLET}")))
-        .child(div().min_w_0().truncate().child(rest))
-}
-
 /// The line under a playlist on a shelf: who it is by, and how many songs when that is known,
 /// so a recap reads "Made for you · 50 songs" the way its provider lists it. A library card
 /// keeps the owner alone.

@@ -916,7 +916,6 @@ struct StrokeFly {
 }
 
 struct StrokeScatter {
-    start: Instant,
     poses: Vec<Pose>,
 }
 
@@ -1322,7 +1321,6 @@ impl DesktopLyric {
                         for (index, item) in line.chars.iter_mut().enumerate() {
                             if let Some(data) = item.data.as_ref() {
                                 item.scatter = Some(StrokeScatter {
-                                    start: now,
                                     poses: scatter_poses(
                                         item.timing.trigger_ms,
                                         index,
