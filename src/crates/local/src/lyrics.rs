@@ -96,7 +96,7 @@ fn lrc_lyrics(text: &str) -> Option<Lyrics> {
             lines: lines.into(),
         });
     }
-    let plain = text.trim();
+    let plain = lrc::untagged(text);
     (!plain.is_empty()).then(|| Lyrics::plain(plain))
 }
 

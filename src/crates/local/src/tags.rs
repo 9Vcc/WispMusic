@@ -123,7 +123,13 @@ pub fn lyrics(path: &Path) -> Result<Option<Lyrics>> {
     }
     let lines = lrc::parse(text);
     Ok(Some(match lines.is_empty() {
-        true => Lyrics::plain(text),
+        true => {
+            let plain = lrc::untagged(text);
+            if plain.is_empty() {
+                return Ok(None);
+            }
+            Lyrics::plain(plain)
+        }
         false => Lyrics::Synced {
             lines: lines.into(),
         },
