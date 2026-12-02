@@ -566,17 +566,17 @@ impl ArtistView {
 
     fn favorite_button(&self, cx: &App) -> Option<Button> {
         let theme = *cx.theme();
+        let target = self.saved_artist(cx)?;
         // A provider with no followed artists has nothing for this to toggle.
         if !Wisp::global(cx)
             .session
             .read(cx)
-            .capabilities()
+            .capabilities_of(Shelf::of(&target.id))
             .follow_artists
         {
             return None;
         }
         let library = Wisp::global(cx).library.clone();
-        let target = self.saved_artist(cx)?;
         let saved = library.read(cx).saved_artist(&target.id);
 
         let heart = Button::new("artist-toggle-library")

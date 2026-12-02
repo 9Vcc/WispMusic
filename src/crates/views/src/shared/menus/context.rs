@@ -400,8 +400,12 @@ impl ItemMenu {
             ordered_queue,
         );
         // A provider that lists no station tracks gets no station item at all, rather than one
-        // that plays the seed and stops.
-        let stations = Wisp::global(cx).session.read(cx).capabilities().radio;
+        // that plays the seed and stops. The provider asked is the one holding the track.
+        let stations = Wisp::global(cx)
+            .session
+            .read(cx)
+            .capabilities_of(Shelf::of(track.id.as_deref().unwrap_or_default()))
+            .radio;
         let radio = match (many || !stations, track.id.is_some() && track.playable) {
             (true, _) => None,
             (false, true) => {
@@ -908,14 +912,14 @@ pub(crate) fn album_menu(
     )
 }
 
-/// The tiles of an artist menu: the follow heart where the provider can follow artists, and the
-/// pin.
+/// The tiles of an artist menu: the follow heart where the provider holding the artist can follow
+/// artists, and the pin.
 fn artist_tiles(artist: &SavedArtist, cx: &App) -> Vec<Tile> {
     let wisp = Wisp::global(cx);
     let follow = wisp
         .session
         .read(cx)
-        .capabilities()
+        .capabilities_of(Shelf::of(&artist.id))
         .follow_artists
         .then(|| {
             let state = wisp.library.read(cx);
