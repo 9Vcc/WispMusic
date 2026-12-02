@@ -1,7 +1,6 @@
 // [wisp] vendored Sonora 引擎代码，provider 裁剪后留有不少未调用的工具函数，暂不逐个删除。
 #![allow(dead_code)]
 pub mod artwork;
-mod calendar;
 pub mod convert;
 pub mod cover;
 pub mod credentials;

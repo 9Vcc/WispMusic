@@ -1,6 +1,5 @@
 //! Lyrics parsing, ranking and romanisation, independent of GPUI and providers.
 #![allow(dead_code)]
-pub mod catalog;
 pub mod fallback;
 pub mod lrc;
 pub use music::romanize;

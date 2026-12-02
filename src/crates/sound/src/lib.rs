@@ -8,7 +8,6 @@ pub mod decode;
 pub mod deck;
 pub mod dns;
 pub mod equalizer;
-pub mod mp4;
 pub mod output;
 pub mod pitch;
 pub mod ranged;
@@ -18,7 +17,6 @@ pub mod spectrum;
 pub mod speed;
 pub mod stream;
 pub mod transition;
-pub mod trim;
 
 pub use audio::Meter;
 pub use output::{Server as SoundServer, missing_bridge};
