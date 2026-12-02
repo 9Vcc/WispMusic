@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 base64.workspace = true
+fast_image_resize.workspace = true
 futures.workspace = true
 gpui.workspace = true
 i18n.workspace = true

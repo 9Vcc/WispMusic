@@ -58,7 +58,7 @@ first-party and appear under neither heading.
 
 ## Summary
 
-- MIT License — 641 crate(s)
+- MIT License — 642 crate(s)
 - Apache License 2.0 — 35 crate(s)
 - Unicode License v3 — 21 crate(s)
 - Mozilla Public License 2.0 — 18 crate(s)
@@ -73,7 +73,7 @@ first-party and appear under neither heading.
 
 ## MIT License
 
-Used by 641 crate(s):
+Used by 642 crate(s):
 
 - [accesskit 0.24.1](https://github.com/AccessKit/accesskit) — Copyright (c) <year> <copyright holders>
 - [accesskit_atspi_common 0.19.1](https://github.com/AccessKit/accesskit) — Copyright (c) <year> <copyright holders>
@@ -231,6 +231,7 @@ Used by 641 crate(s):
 - [extended 0.1.0](https://github.com/depp/extended-rs) — Copyright 2022 Dietrich Epp
 - [fallible-iterator 0.3.0](https://github.com/sfackler/rust-fallible-iterator) — Copyright (c) 2015 The rust-openssl-verify Developers
 - [fallible-streaming-iterator 0.1.9](https://github.com/sfackler/fallible-streaming-iterator) — Copyright (c) 2016 The fallible-streaming-iterator Developers
+- [fast_image_resize 6.2.0](https://github.com/cykooz/fast_image_resize) — Copyright (c) 2021 Kirill Kuzminykh
 - [fastrand 2.5.0](https://github.com/smol-rs/fastrand)
 - [fax 0.2.7](https://github.com/pdf-rs/fax) — Copyright © 2021 The pdf-rs contributers
 - [fdeflate 0.3.7](https://github.com/image-rs/fdeflate)

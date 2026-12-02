@@ -111,6 +111,7 @@ image = { version = "0.25", default-features = false, features = [
     "png",
     "webp",
 ] }
+fast_image_resize = { version = "6.2", default-features = false, features = ["image"] }
 jiff = { version = "0.2", default-features = false, features = [
     "std",
     "tz-system",
