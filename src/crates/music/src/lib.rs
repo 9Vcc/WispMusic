@@ -1,5 +1,4 @@
 // [wisp] vendored Sonora 引擎代码，provider 裁剪后留有不少未调用的工具函数，暂不逐个删除。
-#![allow(dead_code)]
 pub mod artwork;
 pub mod convert;
 pub mod cover;
@@ -24,7 +23,7 @@ pub use sound::{Meter, SoundServer, missing_bridge};
 pub use sound::{audio, dns, equalizer, output, ranged, spectrum, speed, stream};
 pub use sound::transition::{MAX_FADE_SECS, TransitionMode, TransitionSettings};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -58,9 +57,6 @@ pub const ARTIST_NAME_PREFIX: &str = "artist-name:";
 /// The most recommendations a provider hands one list of an album or artist page, so a
 /// rail never asks for or draws more than this many releases or artists.
 pub const SUGGESTIONS: usize = 10;
-
-/// The duration tolerance for recognizing the same recording across releases.
-const SAME_SONG: Duration = Duration::from_secs(5);
 
 /// The placeholder id for an artist known only by name.
 pub fn artist_name_id(name: &str) -> String {
@@ -1352,83 +1348,6 @@ pub fn iso_8601_to_epoch(value: Option<&str>) -> Option<i64> {
         })
         .ok()?;
     Some(timestamp.as_second())
-}
-
-/// Keeps playable songs credited to the artist in their supplied order, collapsing repeat
-/// ids and matching titles of similar duration across releases. Remaster labels do not
-/// distinguish songs.
-fn artist_songs(tracks: Vec<Track>, artist_id: &str) -> Vec<Track> {
-    let mut kept: HashMap<String, Vec<Duration>> = HashMap::new();
-    let mut ids = HashSet::new();
-    tracks
-        .into_iter()
-        .filter(|track| {
-            if !track.playable {
-                return false;
-            }
-            let named = track
-                .artist_refs
-                .iter()
-                .filter_map(|artist| artist.id.as_deref());
-            named.clone().next().is_none() || named.into_iter().any(|id| id == artist_id)
-        })
-        .filter(|track| {
-            if let Some(id) = &track.id
-                && !ids.insert(id.clone())
-            {
-                return false;
-            }
-            let lengths = kept.entry(song_title(&track.name)).or_default();
-            let repeat = lengths.iter().any(|length| {
-                !length.is_zero()
-                    && !track.duration.is_zero()
-                    && length.abs_diff(track.duration) <= SAME_SONG
-            });
-            if !repeat {
-                lengths.push(track.duration);
-            }
-            !repeat
-        })
-        .collect()
-}
-
-/// A track title reduced to what tells songs apart: lowercase, without a remaster note in
-/// brackets or after a dash, and with its spacing collapsed.
-fn song_title(name: &str) -> String {
-    let lower = name.to_lowercase();
-    let mut rest = match lower.rsplit_once(" - ") {
-        Some((head, tail)) if remaster_note(tail) => head,
-        _ => lower.as_str(),
-    };
-    let mut title = String::with_capacity(rest.len());
-    while let Some(open) = rest.find(['(', '[']) {
-        let close = match rest.as_bytes()[open] {
-            b'(' => ')',
-            _ => ']',
-        };
-        let Some(length) = rest[open..].find(close) else {
-            break;
-        };
-        let end = open + length + 1;
-        title.push_str(&rest[..open]);
-        if !remaster_note(&rest[open + 1..end - 1]) {
-            title.push_str(&rest[open..end]);
-        }
-        rest = &rest[end..];
-    }
-    title.push_str(rest);
-    title.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Recognizes remaster labels without discarding version names such as live or acoustic.
-fn remaster_note(note: &str) -> bool {
-    note.contains("remaster")
-        && note.split_whitespace().all(|word| {
-            matches!(
-                word,
-                "remaster" | "remastered" | "digitally" | "digital" | "version"
-            ) || word.chars().all(|character| character.is_ascii_digit())
-        })
 }
 
 #[cfg(test)]

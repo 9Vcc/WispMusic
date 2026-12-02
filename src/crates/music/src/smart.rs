@@ -51,7 +51,8 @@ impl SmartPlaylistUpdate {
             && self.rules.is_none()
     }
 
-    /// The request body carrying exactly the fields set on the update.
+    /// The request body carrying exactly the fields set on the update. Only the tests read it.
+    #[cfg(test)]
     pub(crate) fn to_wire(&self) -> Value {
         let mut body = Map::new();
         if let Some(name) = &self.name {

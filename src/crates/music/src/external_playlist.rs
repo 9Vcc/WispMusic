@@ -329,8 +329,6 @@ async fn qq_music(client: &Client, url: &Url) -> Result<ExternalPlaylist> {
     }
     #[derive(Deserialize)]
     struct Song {
-        songmid: Option<String>,
-        songid: Option<i64>,
         songname: Option<String>,
         title: Option<String>,
         #[serde(default)]

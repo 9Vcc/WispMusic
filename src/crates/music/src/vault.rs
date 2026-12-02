@@ -268,12 +268,6 @@ impl fmt::Debug for Shelf {
 }
 
 impl Shelf {
-    /// The same shelf for ids that are only unique within `scope`.
-    pub(crate) fn within(mut self, scope: impl Into<String>) -> Self {
-        self.scope = scope.into();
-        self
-    }
-
     /// The kept copy of track `id` as `variant` describes it, when there is a whole one. An
     /// entry that fails to open is removed, so a damaged file costs one download and no more.
     ///
