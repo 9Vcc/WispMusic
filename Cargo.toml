@@ -11,7 +11,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.2.9"
+version = "0.2.10"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/9Vcc/WispMusic"
@@ -131,6 +131,7 @@ libc = "0.2"
 lofty = "0.25"
 log = "0.4"
 md-5 = "0.11"
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 minisign-verify = "0.3"
 moka = { version = "0.12", features = ["future", "sync"] }
 mpris-server = "0.11"

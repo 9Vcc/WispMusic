@@ -25,6 +25,7 @@ moka.workspace = true
 music.workspace = true
 notify.workspace = true
 reqwest.workspace = true
+ed25519-dalek.workspace = true
 minisign-verify.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

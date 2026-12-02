@@ -116,9 +116,12 @@ struct Release {
     version: String,
     /// The installer this release updates from.
     package: Asset,
-    /// The package hash the signature covers, lowercase hex.
+    /// The package hash the signatures cover, lowercase hex.
     sha256: String,
+    /// The legacy minisign signature, which older clients check.
     signature: String,
+    /// The publisher's own Ed25519 signature, which this build prefers when present.
+    ed25519: String,
 }
 
 /// What the last manual check found, for the settings row that asked for it.
@@ -359,6 +362,7 @@ impl Updates {
             package,
             sha256,
             signature,
+            ed25519,
             ..
         } = release;
         log::info!("updates: {version} is available, installing silently");
@@ -378,7 +382,7 @@ impl Updates {
             let cancelled = cancel.clone();
             let install = io.spawn(async move {
                 let path = download(
-                    &http, &package, &sha256, &signature, &version, &progress, &cancel,
+                    &http, &package, &sha256, &signature, &ed25519, &version, &progress, &cancel,
                 )
                 .await?;
                 tokio::task::spawn_blocking(move || Install::current().apply(path)).await?
@@ -429,8 +433,12 @@ struct ManifestJson {
 struct PlatformJson {
     url: String,
     sha256: String,
+    /// The legacy minisign signature, which clients before the key rotation check.
     #[serde(default)]
     signature: String,
+    /// The publisher's own Ed25519 signature, base64. Older clients ignore the field.
+    #[serde(default)]
+    ed25519: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -525,6 +533,41 @@ fn signed(data: &[u8], signature: &str) -> bool {
     public.verify(data, &signature, true).is_ok()
 }
 
+/// The publisher's own Ed25519 public key, raw 32 bytes in base64. Manifests built after the
+/// key rotation carry an `ed25519` signature beside the legacy minisign one, and this key
+/// verifies it.
+const ED25519_PUBLIC_KEY: &str = "TefPZDOLvGlG6b5i+tovnQThgOkS3CDiEEF3XtupfLM=";
+
+fn ed25519_key() -> Option<ed25519_dalek::VerifyingKey> {
+    use base64::Engine as _;
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(ED25519_PUBLIC_KEY)
+        .ok()?;
+    let bytes: [u8; 32] = raw.try_into().ok()?;
+    ed25519_dalek::VerifyingKey::from_bytes(&bytes).ok()
+}
+
+/// Whether `signature` is the publisher's own Ed25519 signature over the installer bytes.
+fn ed25519_signed(data: &[u8], signature: &str) -> bool {
+    let value = signature.trim();
+    if value.is_empty() {
+        return false;
+    }
+    let Some(key) = ed25519_key() else {
+        log::warn!("updates: the Ed25519 public key is not readable");
+        return false;
+    };
+    use base64::Engine as _;
+    let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(value) else {
+        return false;
+    };
+    let Ok(bytes): Result<[u8; 64], _> = raw.try_into() else {
+        return false;
+    };
+    key.verify_strict(data, &ed25519_dalek::Signature::from_bytes(&bytes))
+        .is_ok()
+}
+
 /// The newest build on `channel`, or `None` when the running build should stay.
 async fn latest(http: &reqwest::Client, channel: Channel) -> Result<Option<Release>> {
     let Some(platform) = platform_key() else {
@@ -554,8 +597,8 @@ async fn latest(http: &reqwest::Client, channel: Channel) -> Result<Option<Relea
         return Ok(None);
     };
     let sha256 = platform.sha256.trim().to_ascii_lowercase();
-    if decode_signature(&platform.signature).is_none() {
-        log::warn!("updates: the manifest signature is not a minisign signature");
+    if decode_signature(&platform.signature).is_none() && platform.ed25519.trim().is_empty() {
+        log::warn!("updates: the manifest carries neither signature");
         return Ok(None);
     }
     let name = platform
@@ -572,6 +615,7 @@ async fn latest(http: &reqwest::Client, channel: Channel) -> Result<Option<Relea
         },
         sha256,
         signature: platform.signature.clone(),
+        ed25519: platform.ed25519.clone(),
     }))
 }
 
@@ -582,6 +626,7 @@ async fn download(
     package: &Asset,
     expected: &str,
     signature: &str,
+    ed25519: &str,
     version: &str,
     progress: &AtomicU32,
     cancel: &AtomicBool,
@@ -631,7 +676,7 @@ async fn download(
         anyhow::bail!("the update does not match its checksum");
     }
     let bytes = std::fs::read(file.path()).context("cannot read the update for verification")?;
-    if !signed(&bytes, signature) {
+    if !(ed25519_signed(&bytes, ed25519) || signed(&bytes, signature)) {
         anyhow::bail!("the update is not signed by the updater key");
     }
     Ok(file.into_temp_path())
@@ -707,6 +752,16 @@ mod tests {
         let signature = minisign_verify::Signature::decode(&raw).expect("decoded");
         assert!(public.verify(b"hello", &signature, true).is_ok());
         assert!(public.verify(b"hell0", &signature, true).is_err());
+    }
+
+    #[test]
+    fn a_rotation_ed25519_signature_verifies() {
+        // Signed with the publisher's rotation key over the bytes `hello`.
+        let signature = "QPoY+j6U45XglPo75nnqi4omaKvvw5xwvX5mAXdljjQKanfKomKNTHXT1bHi9fNEXdfZOOm5Gv2dyft0j/caAg==";
+        assert!(ed25519_signed(b"hello", signature));
+        assert!(!ed25519_signed(b"hell0", signature));
+        assert!(!ed25519_signed(b"hello", "not-base64"));
+        assert!(!ed25519_signed(b"hello", ""));
     }
 
     #[test]

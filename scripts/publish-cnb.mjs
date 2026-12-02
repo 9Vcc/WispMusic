@@ -1,13 +1,14 @@
 // scripts/publish-cnb.mjs
 // 将 GPUI 版安装包发布到 CNB（cnb.cool）公开更新仓库，完成更新链路的发布侧：
-//   1. 从 target/installer 收集当前版本的 *-setup.exe，用 Tauri 更新私钥做 minisign 签名
-//      （沿用 Tauri 客户端的同一把公私钥，所以老 Tauri 版本也能验签并升级到这个安装包）
+//   1. 从 target/installer 收集当前版本的 *-setup.exe，做两份签名：
+//      minisign（沿用 Tauri 公私钥，0.2.9 及更老的客户端只认它）
+//      与自有 Ed25519（WISP_ED25519_PRIVATE_KEY，0.2.10 起客户端优先校验它）
 //   2. 安装包作为「CNB Release 附件」上传（不进 git 仓库）：幂等删建 Release
 //      → asset-upload-url 拿预签名地址 → PUT 文件本体 → 确认上传（ttl=0 永久）
 //   3. 滚动保留最近 KEEP_VERSIONS 个 Release（当前为 1，含附件），更旧的整 Release 删除
 //   4. 清理比当前版本旧的 git tag：CNB 删 Release 不会连带删 tag
 //   5. 覆写更新仓库根目录 update-gpui.json（git push，仅 1KB 清单）：
-//      platforms.windows-x86_64.url 指向 Release 附件直链，另带 sha256 与 signature；
+//      platforms.windows-x86_64.url 指向 Release 附件直链，另带 sha256、signature 与 ed25519；
 //      同时写 Tauri 格式的 update.json，老 Tauri 客户端继续按原 endpoint 升级。
 //      客户端 endpoint 编译期固化为 .../-/git/raw/main/update-gpui.json；Tauri 版仍读
 //      update-gpui.json，两者互不影响。
@@ -17,7 +18,7 @@
 // 依赖：Node 22+ 与 git（runner 自带）；零第三方依赖。
 
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createPrivateKey, sign } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -163,6 +164,29 @@ if (existsSync(sigPath)) {
 		signatureBase64 = readFileSync(sigPath, "utf8").trim();
 		console.log("→ 已用 Tauri 更新私钥签名：" + sigPath);
 	}
+}
+
+// ---- 自有 Ed25519 签名：0.2.10 起客户端优先校验它，minisign 只留给老版本过渡 ----
+// 私钥来自 GitHub secret WISP_ED25519_PRIVATE_KEY：PKCS8 DER 的 base64；
+// 客户端内置裸 32 字节公钥（state/src/updates/mod.rs 的 ED25519_PUBLIC_KEY）。
+let ed25519Signature;
+const ed25519Private = process.env.WISP_ED25519_PRIVATE_KEY;
+if (!ed25519Private) {
+	if (!DRY_RUN) {
+		die(
+			"没有自有更新私钥：设置 WISP_ED25519_PRIVATE_KEY（docs/update-signing/ed25519-private.txt 里的单行 base64）",
+		);
+	}
+	ed25519Signature = "dry-run-ed25519";
+	console.warn("⚠ 演练模式且无自有私钥：Ed25519 签名用占位值，不会落库");
+} else {
+	const key = createPrivateKey({
+		key: Buffer.from(ed25519Private.trim(), "base64"),
+		format: "der",
+		type: "pkcs8",
+	});
+	ed25519Signature = sign(null, exeBytes, key).toString("base64");
+	console.log("→ 已用自有 Ed25519 私钥签名");
 }
 
 // ---- CNB OpenAPI 封装（Bearer 鉴权；错误统一带权限排查提示） ----
@@ -429,8 +453,9 @@ const platform = {
 	url: artifactUrl,
 	sha256,
 	signature: signatureBase64,
+	ed25519: ed25519Signature,
 };
-// GPUI 客户端清单：多一个 sha256 与 page，签名沿用 Tauri 私钥的 minisign。
+// GPUI 客户端清单：多一个 sha256 与 page；双签名兼容新旧客户端。
 const gpuiManifest = {
 	version: VERSION,
 	notes: notesText,
