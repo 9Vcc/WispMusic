@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 mod client;
 mod id3;
 mod index;

@@ -91,8 +91,9 @@ impl Index {
         }
     }
 
-    /// Forgets every folder, so the next scan lists them all again and stats every file. This is
-    /// what the Rescan button means: do not trust what you remember.
+    /// Forgets every folder, so the next scan lists them all again and stats every file. Only
+    /// the tests distrust the whole index now that a rescan keeps its folder records.
+    #[cfg(test)]
     pub fn distrust(&self) {
         let forgotten = self
             .cache
