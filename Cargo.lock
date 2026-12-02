@@ -6997,7 +6997,6 @@ dependencies = [
  "bytes",
  "cpal",
  "env_logger",
- "jiff",
  "libc",
  "log",
  "objc2-core-audio",

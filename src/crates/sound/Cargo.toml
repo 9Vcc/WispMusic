@@ -10,7 +10,6 @@ ardftsrc.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
 cpal.workspace = true
-jiff.workspace = true
 log.workspace = true
 paths.workspace = true
 reqwest.workspace = true
