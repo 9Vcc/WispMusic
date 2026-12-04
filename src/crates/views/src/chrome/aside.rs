@@ -31,6 +31,7 @@ use unicode_bidi::{BidiClass, Direction};
 
 use super::lyrics_effects::parallax_offset;
 use super::stroke_lyrics::StrokeLyrics;
+use crate::chrome::player_bar::PlayerBar;
 use crate::chrome::{Chrome, section_label};
 use crate::shared::menus::ItemMenu;
 use crate::shared::pins::Pinned as _;
@@ -1446,6 +1447,19 @@ impl Aside {
         }
     }
 
+    /// The part of the sheet's `view` above the player bar, which is where the sung line is
+    /// pinned, so a translucent bar the sheet runs under does not lower the verses. It goes by
+    /// where the bar stands rather than by `Chrome::bottom`, since `view` is last frame's layout
+    /// and the two would disagree for a frame after the bar turns translucent.
+    fn shown(&self, mut view: Bounds<Pixels>, window: &Window, cx: &App) -> Bounds<Pixels> {
+        if !self.titled {
+            return view;
+        }
+        let foot = window.viewport_size().height - PlayerBar::height(window, cx);
+        view.size.height = (view.bottom().min(foot) - view.top()).max(Pixels::ZERO);
+        view
+    }
+
     fn verses(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.tab == SideTab::Lyrics
             && self.settings.read(cx).stroke_lyrics()
@@ -1758,7 +1772,10 @@ impl Aside {
                     true => self.sink_progress(window),
                     false => 1.,
                 };
-                let view = scroll.bounds();
+                // rows are kept and hazed down to the sheet's own foot, under a translucent bar too,
+                // while the sung line is pinned within the part above it
+                let full = scroll.bounds().size.height;
+                let view = self.shown(scroll.bounds(), window, cx);
                 let pin_lift = self.lyric_line_height(window, cx) * PIN_LIFT_LINES;
                 if hazing && scroll.bounds_for_item(0).is_none() {
                     window.request_animation_frame();
@@ -1895,8 +1912,8 @@ impl Aside {
                         .then(|| viewport_place(&scroll, row, view, translation, px(0.)))
                         .flatten()
                         .filter(|place| {
-                            place.top + place.height < -view.size.height * SPARE_MARGIN
-                                || place.top > view.size.height * (1. + SPARE_MARGIN)
+                            place.top + place.height < -full * SPARE_MARGIN
+                                || place.top > full * (1. + SPARE_MARGIN)
                         });
                     self.settled.push(settled);
                     if let Some(place) = spared {
@@ -2388,7 +2405,7 @@ impl Aside {
 
     fn verse_slack(&self, count: usize, window: &Window, cx: &App) -> (Pixels, Pixels) {
         let scroll = self.verse_bar.read(cx).scroll().clone();
-        let view = scroll.bounds().size.height;
+        let view = self.shown(scroll.bounds(), window, cx).size.height;
         if view <= px(0.) {
             window.request_animation_frame();
             return (px(REST), px(REST));
@@ -2563,7 +2580,7 @@ impl Aside {
         else {
             return;
         };
-        let view = scroll.bounds();
+        let view = self.shown(scroll.bounds(), window, cx);
         // Preserve the fractional target. Spring scrolls are presented by the compositor, so the
         // text never has to walk the raster grid while the layer is settling.
         let goal = anchored_lyrics_offset(
@@ -4664,7 +4681,10 @@ fn viewport_haze(
     let Some(place) = viewport_place(scroll, row, view, drift, lift) else {
         return 0.;
     };
-    if place.top + place.height + margin < px(0.) || place.top - margin > view.size.height {
+    // `view` may stop above a translucent bar, and the rows under it still show through
+    if place.top + place.height + margin < px(0.)
+        || place.top - margin > scroll.bounds().size.height
+    {
         return 0.;
     }
     place.travel.abs().powf(HAZE)

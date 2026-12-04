@@ -65,7 +65,7 @@ const ISLAND_GAP: f32 = 1.25;
 const ISLAND_MIDDLE: f32 = 1.3;
 /// The widest the island's pill draws, in pixels.
 const ISLAND_MAX: f32 = 800.;
-/// The width of the line along the top of a see-through bar, the same as its `border_t_1`.
+/// The width of the line drawn along the top of a see-through bar, which takes no room.
 const EDGE: Pixels = px(1.);
 /// How far the island keeps from the sheet's sides and the window's foot, in pads.
 const ISLAND_CLEAR: f32 = 1.5;
@@ -1056,12 +1056,14 @@ impl Render for PlayerBar {
                     .when(stacked, |this| this.py_2())
                     .when_some(radius, |this, radius| this.rounded_b(radius))
                     .when(transparent, |this| {
-                        // gpui paints a border over children, so the line is a child drawn
-                        // before the content and cannot cut through the rising volume bubble.
-                        this.border_t_1().child(
+                        // The line is a child drawn before the content rather than a border,
+                        // since gpui paints a border over children and it would cut through the
+                        // rising volume bubble. It takes no room, so the content sits where it
+                        // does on an opaque bar.
+                        this.child(
                             div()
                                 .absolute()
-                                .top(-EDGE)
+                                .top_0()
                                 .left_0()
                                 .right_0()
                                 .h(EDGE)
