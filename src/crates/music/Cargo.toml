@@ -18,6 +18,7 @@ kakasi.workspace = true
 log.workspace = true
 paths.workspace = true
 percent-encoding.workspace = true
+pinyin.workspace = true
 reqwest.workspace = true
 ring.workspace = true
 rustls.workspace = true
