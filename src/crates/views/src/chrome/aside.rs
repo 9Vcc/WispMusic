@@ -1201,8 +1201,10 @@ impl Aside {
                                         .small()
                                         .icon("icons/radio.svg")
                                         .tooltip("queue-radio")
-                                        .aria_toggled(Toggled::from(self.playback.read(cx).radio()))
-                                        .tint(match self.playback.read(cx).radio() {
+                                        .aria_toggled(Toggled::from(
+                                            self.playback.read(cx).suggesting(),
+                                        ))
+                                        .tint(match self.playback.read(cx).suggesting() {
                                             true => theme.primary,
                                             false => theme.muted_foreground,
                                         })
