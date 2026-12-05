@@ -300,7 +300,9 @@ async fn import(
         };
         updates.send(progress.clone()).ok();
         let mut matched = None;
-        for term in external_playlist::search_terms(external) {
+        let terms = external_playlist::search_terms(external);
+        let term_count = terms.len();
+        for (term_index, term) in terms.into_iter().enumerate() {
             if let Ok(candidates) = client.search(&term).await
                 && let Some(found) = external_playlist::best_match(external, &candidates)
                 && matched
@@ -312,12 +314,21 @@ async fn import(
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            if matched
+                .as_ref()
+                .is_some_and(|best| best.score >= 0.9)
+            {
+                break;
+            }
+            if term_index + 1 < term_count {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
         }
         if cancel.load(Ordering::Relaxed) {
             progress.phase = ImportPhase::Cancelled;
             break;
         }
+        let mut stopped = false;
         match matched {
             Some(found) => {
                 let track = found.track;
@@ -337,12 +348,19 @@ async fn import(
                                 progress.success += 1;
                             }
                             Err(error) => {
+                                let message = format!("{error:#}");
                                 progress.failed += 1;
-                                progress.error = Some(format!("{error:#}"));
-                                progress.phase = ImportPhase::Failed;
-                                progress.done = position + 1;
-                                updates.send(progress.clone()).ok();
-                                break;
+                                log::warn!(
+                                    "playlist import: cannot add {} - {}: {message}",
+                                    external.title,
+                                    external.artist
+                                );
+                                if stops_import(&message) {
+                                    progress.error = Some(message);
+                                    stopped = true;
+                                } else {
+                                    progress.phase = ImportPhase::Matching;
+                                }
                             }
                         }
                         progress.phase = ImportPhase::Matching;
@@ -351,8 +369,23 @@ async fn import(
             }
             None => progress.unmatched += 1,
         }
+        if stopped {
+            progress.phase = ImportPhase::Failed;
+        }
         progress.done = position + 1;
         updates.send(progress.clone()).ok();
+        if stopped {
+            break;
+        }
+    }
+
+    if progress.success == 0
+        && progress.failed > 0
+        && progress.error.is_none()
+        && progress.phase != ImportPhase::Cancelled
+    {
+        progress.error = Some(format!("{} tracks could not be added", progress.failed));
+        progress.phase = ImportPhase::Failed;
     }
 
     if cover_capable
@@ -372,6 +405,22 @@ async fn import(
         }
     }
     Ok(Outcome { playlist, added })
+}
+
+fn stops_import(message: &str) -> bool {
+    let message = message.to_lowercase();
+    [
+        "sign in",
+        "signed-in",
+        "登录",
+        "301",
+        "302",
+        "unauthorized",
+        "风控",
+        "网络环境存在风险",
+    ]
+    .iter()
+    .any(|needle| message.contains(needle))
 }
 
 async fn set_random_cover(
