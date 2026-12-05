@@ -11,7 +11,7 @@ menu-smart-playlist-rules = Smart rules
 
 # external playlist import
 playlist-import-title = Import external playlist
-playlist-import-detail = Read a NetEase, QQ Music, Kugou, or text playlist, match its songs in the current source, and create a new playlist.
+playlist-import-detail = Read a NetEase, QQ Music, Kugou, or EchoMusic-shared playlist, or a text list, match its songs in the current source, and create a new playlist.
 playlist-import-source = Source
 playlist-import-link = Playlist link
 playlist-import-text = Text playlist

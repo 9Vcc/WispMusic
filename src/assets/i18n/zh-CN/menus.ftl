@@ -83,7 +83,7 @@ menu-smart-playlist-rules = 智能规则
 
 # external playlist import
 playlist-import-title = 导入外部歌单
-playlist-import-detail = 读取网易云、QQ 音乐、酷狗歌单或文本，在当前音源中匹配歌曲并创建新歌单。
+playlist-import-detail = 读取网易云、QQ 音乐、酷狗、EchoMusic 分享歌单或文本，在当前音源中匹配歌曲并创建新歌单。
 playlist-import-source = 来源
 playlist-import-link = 歌单链接
 playlist-import-text = 文本歌单

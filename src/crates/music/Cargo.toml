@@ -16,6 +16,7 @@ image.workspace = true
 jiff.workspace = true
 kakasi.workspace = true
 log.workspace = true
+md-5.workspace = true
 paths.workspace = true
 percent-encoding.workspace = true
 pinyin.workspace = true

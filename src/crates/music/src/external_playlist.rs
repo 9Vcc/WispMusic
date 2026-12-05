@@ -1,16 +1,27 @@
-use std::collections::HashSet;
-use std::time::Duration;
+use std::collections::{BTreeMap, HashSet};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
+use md5::{Digest as _, Md5};
 use reqwest::{Client, Url};
 use serde::Deserialize;
-use serde_json::Deserializer;
+use serde_json::{Deserializer, Value};
 
 use crate::Track;
 
 const USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36";
 const MAX_TRACKS: usize = 5000;
+const ECHOMUSIC_SHARE_HOST: &str = "hoowhoami.github.io";
+const ECHOMUSIC_SHARE_PATH: &str = "/EchoMusic/share";
+const KUGOU_GATEWAY: &str = "https://gateway.kugou.com";
+const KUGOU_AGENT: &str = "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi";
+const KUGOU_APPID: &str = "3116";
+const KUGOU_CLIENTVER: &str = "11440";
+const KUGOU_MID: &str = "1234567890";
+const KUGOU_RF: &str = "B9EDA08A64250DEFFBCADDEE00F8F25F";
+const KUGOU_SIGNATURE_SALT: &str = "LnT6xpN3khm36zse0QzvmgTZ3waWdRSA";
+const KUGOU_PAGE_SIZE: usize = 100;
 
 #[derive(Deserialize)]
 struct NeteaseTrack {
@@ -79,6 +90,8 @@ pub async fn resolve(input: &str) -> Result<ExternalPlaylist> {
             qq_music(&client, &url).await?
         } else if host == "kugou.com" || host.ends_with(".kugou.com") {
             kugou(&client, &url).await?
+        } else if host == ECHOMUSIC_SHARE_HOST && url.path().starts_with(ECHOMUSIC_SHARE_PATH) {
+            echo_music(&client, &url).await?
         } else {
             bail!("unsupported playlist link");
         };
@@ -416,6 +429,206 @@ async fn kugou(client: &Client, url: &Url) -> Result<ExternalPlaylist> {
     })
 }
 
+async fn echo_music(client: &Client, url: &Url) -> Result<ExternalPlaylist> {
+    let (kind, id) =
+        echo_share_target(url).context("cannot read the EchoMusic share target")?;
+    if kind != "playlist" {
+        bail!("only EchoMusic playlist shares can be imported");
+    }
+    let collection = echo_collection_id(&id)
+        .with_context(|| format!("unsupported EchoMusic playlist ID: {id}"))?;
+    kugou_collection(client, collection).await
+}
+
+fn echo_share_target(url: &Url) -> Option<(String, String)> {
+    if let (Some(kind), Some(id)) = (query(url, "type"), query(url, "id")) {
+        return Some((kind, id));
+    }
+    let mut segments = url.path_segments()?.skip_while(|segment| *segment != "share");
+    segments.next()?;
+    let kind = segments.next()?;
+    let id = segments.next()?;
+    (!kind.is_empty() && !id.is_empty()).then(|| (kind.to_owned(), id.to_owned()))
+}
+
+fn echo_collection_id(value: &str) -> Option<&str> {
+    let mut parts = value.strip_prefix("collection_3_")?.split('_');
+    let uid = parts.next()?;
+    let listid = parts.next()?;
+    let tail = parts.next()?;
+    let valid = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    (parts.next().is_none() && valid(uid) && valid(listid) && valid(tail)).then_some(value)
+}
+
+async fn kugou_collection(client: &Client, collection_id: &str) -> Result<ExternalPlaylist> {
+    let mut name = String::new();
+    let mut tracks = Vec::new();
+    for page in 0..(MAX_TRACKS / KUGOU_PAGE_SIZE) {
+        let offset = page * KUGOU_PAGE_SIZE;
+        let value = kugou_collection_page(client, collection_id, offset).await?;
+        if page == 0 {
+            name = kugou_collection_name(&value).unwrap_or_else(|| "酷狗歌单".to_owned());
+        }
+        let Some(songs) = value.pointer("/data/songs").and_then(Value::as_array) else {
+            break;
+        };
+        if songs.is_empty() {
+            break;
+        }
+        let count = songs.len();
+        tracks.extend(songs.iter().filter_map(kugou_collection_track));
+        let total = value
+            .pointer("/data/count")
+            .and_then(Value::as_u64)
+            .map(|count| count as usize)
+            .unwrap_or(MAX_TRACKS);
+        if count < KUGOU_PAGE_SIZE || tracks.len() >= total || tracks.len() >= MAX_TRACKS {
+            break;
+        }
+    }
+    tracks.truncate(MAX_TRACKS);
+    if tracks.is_empty() {
+        bail!("playlist has no readable tracks");
+    }
+    Ok(ExternalPlaylist { name, tracks })
+}
+
+fn kugou_collection_name(value: &Value) -> Option<String> {
+    value
+        .pointer("/data/list_info/name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
+fn kugou_collection_track(song: &Value) -> Option<ExternalTrack> {
+    let raw = song.get("name").and_then(Value::as_str)?.trim();
+    let (raw_artist, title) = raw.split_once(" - ").unwrap_or(("", raw));
+    let artist = song
+        .pointer("/singerinfo/0/name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|artist| !artist.is_empty())
+        .unwrap_or(raw_artist);
+    let title = title.trim();
+    if title.is_empty() {
+        return None;
+    }
+    Some(ExternalTrack {
+        title: title.to_owned(),
+        artist: artist.trim().to_owned(),
+        album: song
+            .pointer("/albuminfo/name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned(),
+        duration: song
+            .get("timelen")
+            .and_then(Value::as_u64)
+            .filter(|ms| *ms > 0)
+            .map(|ms| (ms / 1000) as u32),
+    })
+}
+
+async fn kugou_collection_page(
+    client: &Client,
+    collection_id: &str,
+    offset: usize,
+) -> Result<Value> {
+    let clienttime = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context("system clock is before the UNIX epoch")?
+        .as_secs()
+        .to_string();
+    let url = kugou_collection_url(collection_id, offset, &clienttime)?;
+    let response = client
+        .get(url)
+        .header("User-Agent", KUGOU_AGENT)
+        .header("dfid", "-")
+        .header("clienttime", &clienttime)
+        .header("mid", KUGOU_MID)
+        .header("kg-rc", "1")
+        .header("kg-thash", "5d816a0")
+        .header("kg-rec", "1")
+        .header("kg-rf", KUGOU_RF)
+        .send()
+        .await
+        .context("cannot read the Kugou playlist")?;
+    if !response.status().is_success() {
+        bail!("Kugou playlist server returned {}", response.status());
+    }
+    let value: Value = response
+        .json()
+        .await
+        .context("cannot decode the Kugou playlist")?;
+    let status = value.get("status").and_then(Value::as_i64).unwrap_or(1);
+    let error_code = value
+        .get("error_code")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    if status == 0 || error_code != 0 {
+        let message = ["errmsg", "error", "message"]
+            .iter()
+            .find_map(|key| value.get(*key).and_then(Value::as_str))
+            .unwrap_or("unknown error");
+        bail!("Kugou playlist refused with {error_code}: {message}");
+    }
+    Ok(value)
+}
+
+fn kugou_collection_url(
+    collection_id: &str,
+    offset: usize,
+    clienttime: &str,
+) -> Result<Url> {
+    let mut params = BTreeMap::<String, String>::new();
+    params.insert("dfid".to_owned(), "-".to_owned());
+    params.insert("mid".to_owned(), KUGOU_MID.to_owned());
+    params.insert("uuid".to_owned(), "-".to_owned());
+    params.insert("appid".to_owned(), KUGOU_APPID.to_owned());
+    params.insert("clientver".to_owned(), KUGOU_CLIENTVER.to_owned());
+    params.insert("clienttime".to_owned(), clienttime.to_owned());
+    params.insert("area_code".to_owned(), "1".to_owned());
+    params.insert("begin_idx".to_owned(), offset.to_string());
+    params.insert("plat".to_owned(), "1".to_owned());
+    params.insert("type".to_owned(), "1".to_owned());
+    params.insert("mode".to_owned(), "1".to_owned());
+    params.insert("personal_switch".to_owned(), "1".to_owned());
+    params.insert(
+        "extend_fields".to_owned(),
+        "abtags,hot_cmt,popularization".to_owned(),
+    );
+    params.insert("pagesize".to_owned(), KUGOU_PAGE_SIZE.to_string());
+    params.insert(
+        "global_collection_id".to_owned(),
+        collection_id.to_owned(),
+    );
+    params.insert("signature".to_owned(), kugou_signature(&params));
+    let mut url = Url::parse(&format!(
+        "{KUGOU_GATEWAY}/pubsongs/v2/get_other_list_file_nofilt"
+    ))?;
+    url.query_pairs_mut().extend_pairs(params.iter());
+    Ok(url)
+}
+
+fn kugou_signature(params: &BTreeMap<String, String>) -> String {
+    let mut hasher = Md5::new();
+    hasher.update(KUGOU_SIGNATURE_SALT.as_bytes());
+    for (key, value) in params {
+        hasher.update(key.as_bytes());
+        hasher.update(b"=");
+        hasher.update(value.as_bytes());
+    }
+    hasher.update(KUGOU_SIGNATURE_SALT.as_bytes());
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 fn parse_kugou_mobile(html: &str) -> Result<Option<(String, Vec<ExternalTrack>)>> {
     let Some(start) = html.find("window.$output") else {
         return Ok(None);
@@ -734,6 +947,38 @@ mod tests {
     }
 
     #[test]
+    fn recognizes_echo_music_share_links() {
+        let url = playlist_url(
+            "久 给你分享了歌单「Test」，快去看看\nhttps://hoowhoami.github.io/EchoMusic/share/?type=playlist&id=collection_3_262869873_3_0",
+        )
+        .unwrap();
+        assert_eq!(
+            echo_share_target(&url),
+            Some((
+                "playlist".to_owned(),
+                "collection_3_262869873_3_0".to_owned()
+            ))
+        );
+        assert_eq!(
+            echo_collection_id("collection_3_262869873_3_0"),
+            Some("collection_3_262869873_3_0")
+        );
+        assert_eq!(echo_collection_id("collection_3_262869873_3"), None);
+        assert_eq!(echo_collection_id("262869873"), None);
+        let path = playlist_url(
+            "https://hoowhoami.github.io/EchoMusic/share/playlist/collection_3_262869873_3_0",
+        )
+        .unwrap();
+        assert_eq!(
+            echo_share_target(&path),
+            Some((
+                "playlist".to_owned(),
+                "collection_3_262869873_3_0".to_owned()
+            ))
+        );
+    }
+
+    #[test]
     fn scores_titles_artists_and_duration() {
         let external = ExternalTrack {
             title: "晴天".into(),
@@ -784,6 +1029,28 @@ mod tests {
     }
 
     #[test]
+    fn parses_echo_music_collection_tracks() {
+        let value: Value = serde_json::from_str(
+            r#"{"data":{"list_info":{"name":"Test"},"count":2,"songs":[{"name":"周杰伦 - 晴天","singerinfo":[{"name":"周杰伦"}],"albuminfo":{"name":"叶惠美"},"timelen":269000},{"name":"夜曲","singerinfo":[{"name":"周杰伦"}],"timelen":200500}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(kugou_collection_name(&value).as_deref(), Some("Test"));
+        let tracks: Vec<_> = value
+            .pointer("/data/songs")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(kugou_collection_track)
+            .collect();
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].title, "晴天");
+        assert_eq!(tracks[0].artist, "周杰伦");
+        assert_eq!(tracks[0].album, "叶惠美");
+        assert_eq!(tracks[0].duration, Some(269));
+        assert_eq!(tracks[1].title, "夜曲");
+    }
+
+    #[test]
     fn maps_netease_metadata_and_units() {
         let track = netease_track(NeteaseTrack {
             id: 42,
@@ -822,6 +1089,19 @@ mod tests {
         let playlist = resolve("https://www.kugou.com/yy/special/single/123456.html")
             .await
             .unwrap();
+        assert!(!playlist.name.is_empty());
+        assert!(!playlist.tracks.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires network access"]
+    async fn resolves_live_echomusic_playlist() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let playlist = resolve(
+            "https://hoowhoami.github.io/EchoMusic/share/?type=playlist&id=collection_3_2628698738_3_0",
+        )
+        .await
+        .unwrap();
         assert!(!playlist.name.is_empty());
         assert!(!playlist.tracks.is_empty());
     }

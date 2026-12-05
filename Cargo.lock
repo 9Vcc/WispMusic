@@ -4508,6 +4508,7 @@ dependencies = [
  "jiff",
  "kakasi",
  "log",
+ "md-5 0.11.0",
  "paths",
  "percent-encoding",
  "pinyin",
