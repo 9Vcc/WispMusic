@@ -2424,10 +2424,10 @@ impl Render for FullscreenView {
             true => theme.tint.map(|tint| theme.primary_of(tint)),
             false => None,
         };
-        // Over a panel the visualizer covers the panel's text, so it is drawn between the panel
-        // and the cover column, which keeps the controls in that column above it. There it is
-        // anchored to the root's own place in the window, which no panel moves, so it stands
-        // where it stood behind. The canvas behind `root_bounds` has no insets of its own and
+        // A panel must stay above the visualizer, so the spectrum is drawn before it in the row
+        // while the cover column keeps its controls above both. There it is anchored to the
+        // root's own place in the window, which no panel moves, so it stands where it stood
+        // behind. The canvas behind `root_bounds` has no insets of its own and
         // starts inside the root's padding, so only its size is the root's and the corner
         // comes from `root_origin`.
         let root = Bounds::new(self.root_origin.get(), self.root_bounds.get().size);
@@ -2685,14 +2685,14 @@ impl Render for FullscreenView {
                     .justify_between()
                     .gap_8()
                     .when(narrow, |this| this.px_5());
-                // Children paint in order, so the reversed row lists the panel first and still
-                // stands the column on the left.
+                // Children paint in order: the spectrum goes first so it stays behind the panel, while
+                // the reversed row still stands the column on the left.
                 match over {
                     false => row.children(column).children(panel),
                     true => row
                         .flex_row_reverse()
-                        .children(panel)
                         .children(between)
+                        .children(panel)
                         .children(column),
                 }
             })
