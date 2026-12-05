@@ -363,7 +363,15 @@ async fn import(
                             .is_none_or(|id| !avoid.contains(id))
                     })
                     .collect();
-                if let Some(found) = external_playlist::best_match(external, &candidates)
+                let playable: Vec<_> = candidates
+                    .iter()
+                    .filter(|track| track.playable)
+                    .cloned()
+                    .collect();
+                let found = external_playlist::best_match(external, &playable)
+                    .filter(|found| found.score >= 0.6)
+                    .or_else(|| external_playlist::best_match(external, &candidates));
+                if let Some(found) = found
                     && matched
                         .as_ref()
                         .is_none_or(|best: &external_playlist::Match| found.score > best.score)
