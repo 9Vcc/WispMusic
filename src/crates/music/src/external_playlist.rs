@@ -261,6 +261,8 @@ async fn netease(client: &Client, url: &Url) -> Result<ExternalPlaylist> {
     for batch in missing.chunks(500) {
         #[derive(Deserialize)]
         struct Details {
+            #[serde(default)]
+            code: i64,
             songs: Vec<NeteaseTrack>,
         }
         let form = [(
@@ -272,22 +274,51 @@ async fn netease(client: &Client, url: &Url) -> Result<ExternalPlaylist> {
                     .collect::<Vec<_>>(),
             )?,
         )];
-        let response = client
-            .post("https://music.163.com/api/v3/song/detail")
-            .header("Referer", "https://music.163.com/")
-            .form(&form)
-            .send()
-            .await?;
-        if !response.status().is_success() {
-            continue;
-        }
-        if let Ok(details) = response.json::<Details>().await {
+        for attempt in 0..2 {
+            let response = client
+                .post("https://music.163.com/api/v3/song/detail")
+                .header("Referer", "https://music.163.com/")
+                .form(&form)
+                .send()
+                .await;
+            let Ok(response) = response else {
+                if attempt == 0 {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                continue;
+            };
+            if !response.status().is_success() {
+                if attempt == 0 {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                continue;
+            }
+            let Ok(details) = response.json::<Details>().await else {
+                if attempt == 0 {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                continue;
+            };
+            if details.code != 0 && details.code != 200 {
+                if attempt == 0 {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                continue;
+            }
             for track in details.songs {
                 if seen.insert(track.id) {
                     tracks.push(netease_track(track));
                 }
             }
+            break;
         }
+    }
+    if tracks.len() < ids.len() {
+        log::warn!(
+            "NetEase playlist {id}: read {} of {} tracks",
+            tracks.len(),
+            ids.len()
+        );
     }
     let tracks = if ids.is_empty() {
         tracks
