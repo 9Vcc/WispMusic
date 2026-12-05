@@ -299,17 +299,77 @@ async fn import(
             format!("{} - {}", external.title, external.artist)
         };
         updates.send(progress.clone()).ok();
+        let mut stopped = false;
+        let mut direct_failed = false;
+        let mut avoid = HashSet::new();
+        if provider == "netease"
+            && let Some(track_id) = external.external_id.clone()
+        {
+            if known.contains(&track_id) {
+                progress.unmatched += 1;
+                progress.done = position + 1;
+                updates.send(progress.clone()).ok();
+                continue;
+            }
+            progress.phase = ImportPhase::Adding;
+            match client.add_track_to_playlist(&playlist_id, &track_id).await {
+                Ok(()) => {
+                    known.insert(track_id.clone());
+                    added.push(track_id);
+                    if let Some(cover) = external.cover.clone() {
+                        covers.push(cover);
+                    }
+                    progress.success += 1;
+                    progress.phase = ImportPhase::Matching;
+                    progress.done = position + 1;
+                    updates.send(progress.clone()).ok();
+                    continue;
+                }
+                Err(error) => {
+                    let message = format!("{error:#}");
+                    if stops_import(&message) {
+                        progress.error = Some(message);
+                        stopped = true;
+                    } else {
+                        log::warn!(
+                            "playlist import: cannot add {} - {} directly: {message}",
+                            external.title,
+                            external.artist
+                        );
+                        direct_failed = true;
+                        avoid.insert(track_id);
+                    }
+                    progress.phase = ImportPhase::Matching;
+                }
+            }
+            if stopped {
+                progress.phase = ImportPhase::Failed;
+                progress.done = position + 1;
+                updates.send(progress.clone()).ok();
+                break;
+            }
+        }
         let mut matched = None;
         let terms = external_playlist::search_terms(external);
         let term_count = terms.len();
         for (term_index, term) in terms.into_iter().enumerate() {
-            if let Ok(candidates) = client.search(&term).await
-                && let Some(found) = external_playlist::best_match(external, &candidates)
-                && matched
-                    .as_ref()
-                    .is_none_or(|best: &external_playlist::Match| found.score > best.score)
-            {
-                matched = Some(found);
+            if let Ok(candidates) = client.search(&term).await {
+                let candidates: Vec<_> = candidates
+                    .into_iter()
+                    .filter(|track| {
+                        track
+                            .id
+                            .as_ref()
+                            .is_none_or(|id| !avoid.contains(id))
+                    })
+                    .collect();
+                if let Some(found) = external_playlist::best_match(external, &candidates)
+                    && matched
+                        .as_ref()
+                        .is_none_or(|best: &external_playlist::Match| found.score > best.score)
+                {
+                    matched = Some(found);
+                }
             }
             if cancel.load(Ordering::Relaxed) {
                 break;
@@ -321,14 +381,13 @@ async fn import(
                 break;
             }
             if term_index + 1 < term_count {
-                tokio::time::sleep(Duration::from_millis(250)).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }
         if cancel.load(Ordering::Relaxed) {
             progress.phase = ImportPhase::Cancelled;
             break;
         }
-        let mut stopped = false;
         match matched {
             Some(found) => {
                 let track = found.track;
@@ -367,7 +426,18 @@ async fn import(
                     }
                 }
             }
-            None => progress.unmatched += 1,
+            None => {
+                if direct_failed {
+                    progress.failed += 1;
+                    log::warn!(
+                        "playlist import: no alternative for {} - {}",
+                        external.title,
+                        external.artist
+                    );
+                } else {
+                    progress.unmatched += 1;
+                }
+            }
         }
         if stopped {
             progress.phase = ImportPhase::Failed;

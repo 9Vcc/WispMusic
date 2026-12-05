@@ -37,6 +37,8 @@ struct NeteaseTrack {
 #[derive(Deserialize)]
 struct NeteaseAlbum {
     name: Option<String>,
+    #[serde(rename = "picUrl")]
+    pic_url: Option<String>,
 }
 #[derive(Deserialize)]
 struct NeteaseArtist {
@@ -60,9 +62,11 @@ struct NeteaseId {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExternalTrack {
+    pub external_id: Option<String>,
     pub title: String,
     pub artist: String,
     pub album: String,
+    pub cover: Option<String>,
     pub duration: Option<u32>,
 }
 
@@ -166,9 +170,11 @@ fn text_playlist(input: &str) -> ExternalPlaylist {
                 (first, second)
             };
             (!title.is_empty()).then(|| ExternalTrack {
+                external_id: None,
                 title: title.to_owned(),
                 artist: artist.to_owned(),
                 album: album.to_owned(),
+                cover: None,
                 duration: None,
             })
         })
@@ -284,11 +290,13 @@ async fn netease(client: &Client, url: &Url) -> Result<ExternalPlaylist> {
         }
     }
     let tracks = if ids.is_empty() {
-        tracks.into_iter().map(|track| track.track).collect()
+        tracks
     } else {
         let mut by_id = std::collections::HashMap::new();
         for track in tracks {
-            by_id.insert(track.external_id.clone().unwrap_or_default(), track.track);
+            if let Some(id) = track.external_id.clone() {
+                by_id.insert(id, track);
+            }
         }
         let mut ordered: Vec<ExternalTrack> =
             ids.iter().filter_map(|id| by_id.remove(id)).collect();
@@ -301,32 +309,33 @@ async fn netease(client: &Client, url: &Url) -> Result<ExternalPlaylist> {
     })
 }
 
-struct MappedTrack {
-    external_id: Option<String>,
-    track: ExternalTrack,
-}
-
-fn netease_track(track: NeteaseTrack) -> MappedTrack {
-    let title = track.name.unwrap_or_default();
-    MappedTrack {
-        external_id: Some(track.id.to_string()),
-        track: ExternalTrack {
-            title,
-            artist: track
-                .ar
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|artist| artist.name)
-                .filter(|name| !name.is_empty())
-                .collect::<Vec<_>>()
-                .join(" / "),
-            album: track.al.and_then(|album| album.name).unwrap_or_default(),
-            duration: track
-                .dt
-                .or(track.duration)
-                .filter(|ms| *ms > 0)
-                .map(|ms| (ms / 1000) as u32),
-        },
+fn netease_track(track: NeteaseTrack) -> ExternalTrack {
+    let id = track.id;
+    let cover = track
+        .al
+        .as_ref()
+        .and_then(|album| album.pic_url.clone());
+    ExternalTrack {
+        external_id: Some(id.to_string()),
+        title: track.name.unwrap_or_default(),
+        artist: track
+            .ar
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|artist| artist.name)
+            .filter(|name| !name.is_empty())
+            .collect::<Vec<_>>()
+            .join(" / "),
+        album: track
+            .al
+            .and_then(|album| album.name)
+            .unwrap_or_default(),
+        cover,
+        duration: track
+            .dt
+            .or(track.duration)
+            .filter(|ms| *ms > 0)
+            .map(|ms| (ms / 1000) as u32),
     }
 }
 
@@ -385,6 +394,7 @@ async fn qq_music(client: &Client, url: &Url) -> Result<ExternalPlaylist> {
         .filter_map(|song| {
             let title = song.songname.or(song.title).unwrap_or_default();
             (!title.trim().is_empty()).then(|| ExternalTrack {
+                external_id: None,
                 title,
                 artist: song
                     .singer
@@ -395,6 +405,7 @@ async fn qq_music(client: &Client, url: &Url) -> Result<ExternalPlaylist> {
                     .collect::<Vec<_>>()
                     .join(" / "),
                 album: song.albumname.unwrap_or_default(),
+                cover: None,
                 duration: song.interval.filter(|seconds| *seconds > 0),
             })
         })
@@ -535,6 +546,7 @@ fn kugou_collection_track(song: &Value) -> Option<ExternalTrack> {
         return None;
     }
     Some(ExternalTrack {
+        external_id: None,
         title: title.to_owned(),
         artist,
         album: song
@@ -543,6 +555,7 @@ fn kugou_collection_track(song: &Value) -> Option<ExternalTrack> {
             .unwrap_or("")
             .trim()
             .to_owned(),
+        cover: None,
         duration: song
             .get("timelen")
             .and_then(Value::as_u64)
@@ -679,9 +692,11 @@ fn parse_kugou_mobile(html: &str) -> Result<Option<(String, Vec<ExternalTrack>)>
                 .trim();
             let (artist, title) = raw.split_once(" - ").unwrap_or(("", raw));
             Some(ExternalTrack {
+                external_id: None,
                 title: title.to_owned(),
                 artist: artist.to_owned(),
                 album: String::new(),
+                cover: None,
                 duration: song
                     .get("timelen")
                     .and_then(serde_json::Value::as_u64)
@@ -714,6 +729,7 @@ fn parse_kugou_embedded(html: &str) -> Option<(String, Vec<ExternalTrack>)> {
                 .as_str()?
                 .replace("&amp;", "&");
             Some(ExternalTrack {
+                external_id: None,
                 title,
                 artist: item
                     .get("singername")
@@ -722,6 +738,7 @@ fn parse_kugou_embedded(html: &str) -> Option<(String, Vec<ExternalTrack>)> {
                     .unwrap_or("")
                     .replace("&amp;", "&"),
                 album: String::new(),
+                cover: None,
                 duration: item
                     .get("duration")
                     .and_then(serde_json::Value::as_u64)
@@ -766,6 +783,7 @@ fn parse_kugou_share(html: &str) -> Result<Vec<ExternalTrack>> {
                 .as_str()?
                 .replace("&amp;", "&");
             Some(ExternalTrack {
+                external_id: None,
                 title,
                 artist: item
                     .get("author_name")
@@ -773,6 +791,7 @@ fn parse_kugou_share(html: &str) -> Result<Vec<ExternalTrack>> {
                     .unwrap_or("")
                     .replace("&amp;", "&"),
                 album: String::new(),
+                cover: None,
                 duration: item
                     .get("timelength")
                     .and_then(serde_json::Value::as_u64)
@@ -1003,9 +1022,11 @@ mod tests {
     #[test]
     fn scores_titles_artists_and_duration() {
         let external = ExternalTrack {
+            external_id: None,
             title: "晴天".into(),
             artist: "周杰伦".into(),
             album: String::new(),
+            cover: None,
             duration: Some(269),
         };
         assert!(title_score("晴天 (Live)", "晴天") >= 0.85);
@@ -1018,9 +1039,11 @@ mod tests {
     #[test]
     fn rejects_an_unrelated_title() {
         let external = ExternalTrack {
+            external_id: None,
             title: "晴天".into(),
             artist: "周杰伦".into(),
             album: String::new(),
+            cover: None,
             duration: None,
         };
         let candidate = Track {
@@ -1080,6 +1103,7 @@ mod tests {
             name: Some("晴天".into()),
             al: Some(NeteaseAlbum {
                 name: Some("叶惠美".into()),
+                pic_url: Some("https://p1.music.126.net/cover.jpg".into()),
             }),
             ar: Some(vec![NeteaseArtist {
                 name: Some("周杰伦".into()),
@@ -1088,9 +1112,13 @@ mod tests {
             duration: None,
         });
         assert_eq!(track.external_id.as_deref(), Some("42"));
-        assert_eq!(track.track.artist, "周杰伦");
-        assert_eq!(track.track.album, "叶惠美");
-        assert_eq!(track.track.duration, Some(269));
+        assert_eq!(track.artist, "周杰伦");
+        assert_eq!(track.album, "叶惠美");
+        assert_eq!(
+            track.cover.as_deref(),
+            Some("https://p1.music.126.net/cover.jpg")
+        );
+        assert_eq!(track.duration, Some(269));
     }
 
     #[test]
