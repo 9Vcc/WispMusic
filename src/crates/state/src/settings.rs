@@ -642,6 +642,8 @@ struct Appearance {
     visualizer_style: String,
     /// Whether the visualizer draws the track at its own level rather than at the volume.
     visualizer_absolute: bool,
+    /// Whether the bars and wave use a spectrum of hues instead of the theme tint.
+    visualizer_colored: bool,
     visualizer_screens: VisualizerScreens,
     player_bar_layout: String,
     /// When the player bar floats as an island, by its id. See `PlayerBarIsland`.
@@ -1048,6 +1050,7 @@ impl Default for Appearance {
             visualizer: true,
             visualizer_style: ui::VisualizerStyle::default().id().to_owned(),
             visualizer_absolute: false,
+            visualizer_colored: false,
             visualizer_screens: VisualizerScreens::default(),
             player_bar_layout: PlayerBarLayout::default().id().to_owned(),
             player_bar_island: PlayerBarIsland::default().id().to_owned(),
@@ -1817,6 +1820,11 @@ impl AppSettings {
     /// Whether the visualizer ignores Wisp's volume and draws the track at its own level.
     pub fn visualizer_absolute(&self) -> bool {
         self.values.appearance.visualizer_absolute
+    }
+
+    /// Whether the visualizer's bars and wave take a spectrum of hues.
+    pub fn visualizer_colored(&self) -> bool {
+        self.values.appearance.visualizer_colored
     }
 
     /// The views of the fullscreen player the visualizer is drawn in.
@@ -2864,6 +2872,11 @@ impl AppSettings {
 
     pub fn set_visualizer_absolute(&mut self, absolute: bool, cx: &mut Context<Self>) {
         self.values.appearance.visualizer_absolute = absolute;
+        self.schedule_save(cx);
+    }
+
+    pub fn set_visualizer_colored(&mut self, colored: bool, cx: &mut Context<Self>) {
+        self.values.appearance.visualizer_colored = colored;
         self.schedule_save(cx);
     }
 

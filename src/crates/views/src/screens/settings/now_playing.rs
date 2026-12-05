@@ -47,7 +47,11 @@ impl SettingsView {
                     settings
                         .visualizer_style()
                         .shown()
-                        .then_some([Slot::VisualizerScreens, Slot::VisualizerAbsolute])
+                        .then_some([
+                            Slot::VisualizerScreens,
+                            Slot::VisualizerAbsolute,
+                            Slot::VisualizerColored,
+                        ])
                         .into_iter()
                         .flatten(),
                 ),
@@ -106,6 +110,7 @@ impl SettingsView {
     pub(super) fn visualizer_cards(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
         let chosen = self.settings.read(cx).visualizer_style();
+        let colored = self.settings.read(cx).visualizer_colored();
         let height = theme.metrics.list_row * 1.5;
         // the card clips only to a rectangle, so the spectrum cuts itself to the inside of the
         // card's rounded border
@@ -133,6 +138,7 @@ impl SettingsView {
                                 .style_kind(style)
                                 .tint(theme.foreground)
                                 .behind(theme.secondary)
+                                .colored(colored)
                                 .corner_radius(corner)
                                 .w_full(),
                         ),
@@ -203,6 +209,25 @@ impl SettingsView {
         .on_click(cx.listener(move |this, _, _, cx| {
             this.settings
                 .update(cx, |settings, cx| settings.set_visualizer_absolute(!on, cx));
+        }));
+
+        self.row(title, control.into_any_element())
+    }
+
+    pub(super) fn visualizer_colored_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.settings.read(cx).visualizer_colored();
+        let title = t!("settings-visualizer-colored");
+        let control = chip(
+            "visualizer-colored-chip",
+            "icons/palette.svg",
+            title.clone(),
+            title.clone(),
+            on,
+            cx,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.settings
+                .update(cx, |settings, cx| settings.set_visualizer_colored(!on, cx));
         }));
 
         self.row(title, control.into_any_element())

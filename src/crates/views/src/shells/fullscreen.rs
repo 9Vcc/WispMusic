@@ -2433,26 +2433,12 @@ impl Render for FullscreenView {
         let root = Bounds::new(self.root_origin.get(), self.root_bounds.get().size);
         let over =
             self.panel.is_some() && visualizer_presence > 0. && root.size.height > Pixels::ZERO;
+        let colored = self.settings.read(cx).visualizer_colored();
         let mut spectrum: Vec<AnyElement> = Vec::new();
-        if visualizer_presence > 0. {
-            spectrum.push(
-                Visualizer::new(self.visualizer.levels(), visualizer_max)
-                    .opacity(visualizer_presence)
-                    .style_kind(style)
-                    .when_some(visualizer_tint, |this, tint| this.tint(tint))
-                    .when_some(corner, |this, radius| this.corner_radius(radius))
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .into_any_element(),
-            );
-        }
-        // Straight over the visualizer and under the controls: a backdrop blurs only what is
-        // painted before it, so the bars stop reading through the transport while the title
-        // and the artist line keep their own edges. The band fades with the controls, so a
-        // hidden set takes it along, and with the spectrum, so it lasts for as long as bars
-        // still show under the controls.
+        // Painted before the spectrum and under the controls: the band still blurs the backdrop
+        // behind the transport, while the bars painted after it stay crisp. The band fades with
+        // the controls, so a hidden set takes it along, and with the spectrum, so it lasts for
+        // as long as bars still show under the controls.
         let backdrops = cx
             .try_global::<Backdrops>()
             .map_or(1., |backdrops| backdrops.0);
@@ -2474,6 +2460,21 @@ impl Render for FullscreenView {
                         corner.map_or_else(Corners::default, Corners::all),
                         window,
                     ))
+                    .into_any_element(),
+            );
+        }
+        if visualizer_presence > 0. {
+            spectrum.push(
+                Visualizer::new(self.visualizer.levels(), visualizer_max)
+                    .opacity(visualizer_presence)
+                    .style_kind(style)
+                    .colored(colored)
+                    .when_some(visualizer_tint, |this, tint| this.tint(tint))
+                    .when_some(corner, |this, radius| this.corner_radius(radius))
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
                     .into_any_element(),
             );
         }

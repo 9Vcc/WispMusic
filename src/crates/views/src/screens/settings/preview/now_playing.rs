@@ -19,7 +19,7 @@ const COVER: f32 = 0.46;
 /// How much of the miniature's width the title and artist may take.
 const META: f32 = 0.6;
 /// How many bands the random levels carry, as many as the analyzer reports.
-const BANDS: usize = 32;
+const BANDS: usize = 64;
 /// How often the levels pick new heights to move towards.
 const PICK: Duration = Duration::from_millis(140);
 /// How long the drawn levels take to close 63% of the gap to the picked ones.
@@ -149,6 +149,7 @@ pub(in crate::screens::settings) fn preview(
     let settings = view.settings.read(cx);
     let ambient = settings.ambient();
     let style = settings.visualizer_style();
+    let colored = settings.visualizer_colored();
 
     let field = ambient.then(|| view.previews.ambient(cover.clone(), cx));
     // over the field the miniature wears what fullscreen would, not the theme around it
@@ -196,6 +197,7 @@ pub(in crate::screens::settings) fn preview(
                             .style_kind(style)
                             .tint(tint)
                             .behind(theme.background)
+                            .colored(colored)
                             .absolute()
                             .left_0()
                             .right_0()

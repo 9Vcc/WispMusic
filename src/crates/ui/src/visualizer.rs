@@ -37,6 +37,23 @@ const ARC_STEPS: usize = 12;
 /// How many straight edges stand in for each span of the wave when it is flattened for cutting.
 const WAVE_STEPS: usize = 8;
 
+fn spectrum_color(position: f32, alpha: f32) -> Hsla {
+    Hsla {
+        h: 0.52 + 0.42 * position.clamp(0., 1.),
+        s: 0.76,
+        l: 0.62,
+        a: alpha,
+    }
+}
+
+fn spectrum_gradient(alpha: f32) -> Background {
+    linear_gradient(
+        90.,
+        linear_color_stop(spectrum_color(0., alpha), 0.),
+        linear_color_stop(spectrum_color(1., alpha), 1.),
+    )
+}
+
 /// How the spectrum is drawn behind the fullscreen artwork.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VisualizerStyle {
@@ -118,6 +135,7 @@ pub struct Visualizer {
     style: VisualizerStyle,
     tint: Option<Hsla>,
     behind: Option<Hsla>,
+    colored: bool,
     corner: Option<Pixels>,
 }
 
@@ -131,6 +149,7 @@ impl Visualizer {
             style: VisualizerStyle::default(),
             tint: None,
             behind: None,
+            colored: false,
             corner: None,
         }
     }
@@ -159,6 +178,12 @@ impl Visualizer {
         self.behind = Some(behind);
         self
     }
+
+    /// Paints the bars and wave in a spectrum of hues instead of the theme tint.
+    pub fn colored(mut self, colored: bool) -> Self {
+        self.colored = colored;
+        self
+    }
 }
 
 impl Styled for Visualizer {
@@ -176,6 +201,7 @@ impl RenderOnce for Visualizer {
             style,
             tint,
             behind,
+            colored,
             corner,
         } = self;
         let corner = corner.filter(|radius| *radius > Pixels::ZERO);
@@ -195,15 +221,19 @@ impl RenderOnce for Visualizer {
             _ => color.opacity(OPACITY),
         };
 
+        let glow_color = match colored {
+            true => spectrum_color(0.5, color.a),
+            false => color,
+        };
         let mut visualizer = base
             .h(max)
             .relative()
             .when(style.bars(), |this| {
-                this.child(bars(levels.clone(), max, bar_color, ride, corner))
+                this.child(bars(levels.clone(), max, bar_color, ride, corner, colored))
             })
             .when(style.wave(), |this| {
-                this.child(glow(levels.clone(), color, corner))
-                    .child(line(levels, color, corner))
+                this.child(glow(levels.clone(), glow_color, corner))
+                    .child(line(levels, color, corner, colored))
             });
 
         visualizer.style().refine(&overrides);
@@ -219,6 +249,7 @@ fn bars(
     color: Hsla,
     ride: f32,
     corner: Option<Pixels>,
+    colored: bool,
 ) -> impl IntoElement {
     canvas(
         |_, _, _| {},
@@ -241,6 +272,16 @@ fn bars(
                 if top >= floor {
                     continue;
                 }
+                let bar_color = match colored {
+                    true => spectrum_color(
+                        match count > 1. {
+                            true => index as f32 / (count - 1.),
+                            false => 0.5,
+                        },
+                        color.a,
+                    ),
+                    false => color,
+                };
                 let bar = Bounds::from_corners(point(left, top), point(right, floor));
                 let cornered = corner.is_some_and(|radius| {
                     left < bounds.origin.x + radius
@@ -254,9 +295,9 @@ fn bars(
                             point(right, floor),
                             point(left, floor),
                         ];
-                        polygon(&cut(shape, outline), color, window);
+                        polygon(&cut(shape, outline), bar_color, window);
                     }
-                    _ => window.paint_quad(gpui::fill(bar, color)),
+                    _ => window.paint_quad(gpui::fill(bar, bar_color)),
                 }
             }
         },
@@ -282,7 +323,7 @@ fn glow(levels: Levels, color: Hsla, corner: Option<Pixels>) -> Div {
                 canvas(
                     |_, _, _| {},
                     move |bounds, _, window, _| {
-                        wave(bounds, &levels, color, GLOW_SHRINK, true, corner, window)
+                        wave(bounds, &levels, color, GLOW_SHRINK, true, false, corner, window)
                     },
                 )
                 .size_full(),
@@ -290,10 +331,12 @@ fn glow(levels: Levels, color: Hsla, corner: Option<Pixels>) -> Div {
     )
 }
 
-fn line(levels: Levels, color: Hsla, corner: Option<Pixels>) -> impl IntoElement {
+fn line(levels: Levels, color: Hsla, corner: Option<Pixels>, colored: bool) -> impl IntoElement {
     canvas(
         |_, _, _| {},
-        move |bounds, _, window, _| wave(bounds, &levels, color, 1., false, corner, window),
+        move |bounds, _, window, _| {
+            wave(bounds, &levels, color, 1., false, colored, corner, window)
+        },
     )
     .absolute()
     .inset_0()
@@ -309,6 +352,7 @@ fn wave(
     color: Hsla,
     shrink: f32,
     blurred: bool,
+    colored: bool,
     corner: Option<Pixels>,
     window: &mut Window,
 ) {
@@ -348,12 +392,14 @@ fn wave(
             false => weight,
         };
         if !blurred {
-            fill(&points, floor, color, weight, outline.as_deref(), window);
+            fill(&points, floor, color, weight, colored, outline.as_deref(), window);
         }
         stroke(
             &points,
             px(width),
-            color.opacity(OPACITY * 2. * weight),
+            color,
+            weight,
+            colored,
             outline.as_deref(),
             window,
         );
@@ -413,6 +459,8 @@ fn stroke(
     points: &[Point<Pixels>],
     width: Pixels,
     color: Hsla,
+    weight: f32,
+    colored: bool,
     outline: Option<&[Point<Pixels>]>,
     window: &mut Window,
 ) {
@@ -430,7 +478,13 @@ fn stroke(
         }
     }
     match builder.build() {
-        Ok(path) => window.paint_path(path, color),
+        Ok(path) => {
+            let paint: Background = match colored {
+                true => spectrum_gradient(OPACITY * 2. * weight),
+                false => color.opacity(OPACITY * 2. * weight).into(),
+            };
+            window.paint_path(path, paint);
+        }
         Err(error) => log::warn!("visualizer: cannot build the wave: {error}"),
     }
 }
@@ -440,6 +494,7 @@ fn fill(
     bottom: Pixels,
     color: Hsla,
     weight: f32,
+    colored: bool,
     outline: Option<&[Point<Pixels>]>,
     window: &mut Window,
 ) {
@@ -465,14 +520,17 @@ fn fill(
         }
     }
     match builder.build() {
-        Ok(path) => window.paint_path(
-            path,
-            linear_gradient(
-                180.,
-                linear_color_stop(color.opacity(FILL * weight), 0.),
-                linear_color_stop(color.opacity(FILL * FILL_BASE * weight), 1.),
-            ),
-        ),
+        Ok(path) => {
+            let paint: Background = match colored {
+                true => spectrum_gradient(FILL * weight),
+                false => linear_gradient(
+                    180.,
+                    linear_color_stop(color.opacity(FILL * weight), 0.),
+                    linear_color_stop(color.opacity(FILL * FILL_BASE * weight), 1.),
+                ),
+            };
+            window.paint_path(path, paint);
+        }
         Err(error) => log::warn!("visualizer: cannot build the wave body: {error}"),
     }
 }
