@@ -100,9 +100,6 @@ impl PlaylistImport {
     pub fn cancel(&mut self) {
         if self.running() {
             self.cancel.store(true, Ordering::Relaxed);
-            if let Some(progress) = &mut self.progress {
-                progress.phase = ImportPhase::Cancelled;
-            }
         }
     }
 
@@ -125,6 +122,15 @@ impl PlaylistImport {
             cx.notify();
             return;
         };
+        if !self.session.read(cx).authenticated() {
+            self.progress = Some(ImportProgress {
+                phase: ImportPhase::Failed,
+                error: Some("sign in to import a playlist".to_owned()),
+                ..Default::default()
+            });
+            cx.notify();
+            return;
+        }
         let provider = self
             .session
             .read(cx)
