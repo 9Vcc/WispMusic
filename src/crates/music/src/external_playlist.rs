@@ -42,6 +42,21 @@ struct NeteaseAlbum {
 struct NeteaseArtist {
     name: Option<String>,
 }
+#[derive(Deserialize)]
+struct NeteasePlaylistResponse {
+    playlist: NeteasePlaylist,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NeteasePlaylist {
+    name: Option<String>,
+    track_ids: Option<Vec<NeteaseId>>,
+    tracks: Option<Vec<NeteaseTrack>>,
+}
+#[derive(Deserialize)]
+struct NeteaseId {
+    id: i64,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExternalTrack {
@@ -202,21 +217,6 @@ async fn netease(client: &Client, url: &Url) -> Result<ExternalPlaylist> {
         }
         return Box::pin(netease(client, &resolved)).await;
     }
-    #[derive(Deserialize)]
-    struct Response {
-        playlist: Playlist,
-    }
-    #[derive(Deserialize)]
-    struct Playlist {
-        name: Option<String>,
-        track_ids: Option<Vec<Id>>,
-        tracks: Option<Vec<NeteaseTrack>>,
-    }
-    #[derive(Deserialize)]
-    struct Id {
-        id: i64,
-    }
-
     let id = query(url, "id")
         .or_else(|| {
             url.path_segments()?
@@ -230,7 +230,7 @@ async fn netease(client: &Client, url: &Url) -> Result<ExternalPlaylist> {
     api.query_pairs_mut()
         .append_pair("id", &id)
         .append_pair("n", "100000");
-    let body: Response = get_json(client, api, "https://music.163.com/")
+    let body: NeteasePlaylistResponse = get_json(client, api, "https://music.163.com/")
         .await
         .context("cannot read NetEase playlist")?;
     let playlist = body.playlist;
@@ -435,9 +435,16 @@ async fn echo_music(client: &Client, url: &Url) -> Result<ExternalPlaylist> {
     if kind != "playlist" {
         bail!("only EchoMusic playlist shares can be imported");
     }
-    let collection = echo_collection_id(&id)
-        .with_context(|| format!("unsupported EchoMusic playlist ID: {id}"))?;
-    kugou_collection(client, collection).await
+    if let Some(collection) = echo_collection_id(&id) {
+        return kugou_collection(client, collection).await;
+    }
+    if let Some(id) = echo_numeric_id(&id) {
+        let url = Url::parse(&format!(
+            "https://www.kugou.com/yy/special/single/{id}.html"
+        ))?;
+        return kugou(client, &url).await;
+    }
+    bail!("unsupported EchoMusic playlist ID: {id}");
 }
 
 fn echo_share_target(url: &Url) -> Option<(String, String)> {
@@ -458,6 +465,10 @@ fn echo_collection_id(value: &str) -> Option<&str> {
     let tail = parts.next()?;
     let valid = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
     (parts.next().is_none() && valid(uid) && valid(listid) && valid(tail)).then_some(value)
+}
+
+fn echo_numeric_id(value: &str) -> Option<&str> {
+    (value.len() >= 6 && value.bytes().all(|byte| byte.is_ascii_digit())).then_some(value)
 }
 
 async fn kugou_collection(client: &Client, collection_id: &str) -> Result<ExternalPlaylist> {
@@ -973,6 +984,9 @@ mod tests {
         );
         assert_eq!(echo_collection_id("collection_3_262869873_3"), None);
         assert_eq!(echo_collection_id("262869873"), None);
+        assert_eq!(echo_numeric_id("262869873"), Some("262869873"));
+        assert_eq!(echo_numeric_id("12345"), None);
+        assert_eq!(echo_numeric_id("collection_3_262869873_3_0"), None);
         let path = playlist_url(
             "https://hoowhoami.github.io/EchoMusic/share/playlist/collection_3_262869873_3_0",
         )
@@ -1079,6 +1093,20 @@ mod tests {
         assert_eq!(track.track.duration, Some(269));
     }
 
+    #[test]
+    fn reads_netease_track_ids() {
+        let body: NeteasePlaylistResponse = serde_json::from_str(
+            r#"{"playlist":{"name":"Test","trackIds":[{"id":1},{"id":2}],"tracks":[{"id":1,"name":"晴天"}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(body.playlist.name.as_deref(), Some("Test"));
+        assert_eq!(
+            body.playlist.track_ids.map(|ids| ids.into_iter().map(|id| id.id).collect::<Vec<_>>()),
+            Some(vec![1, 2])
+        );
+        assert_eq!(body.playlist.tracks.map(|tracks| tracks.len()), Some(1));
+    }
+
     #[tokio::test]
     #[ignore = "requires network access"]
     async fn resolves_live_netease_playlist() {
@@ -1087,7 +1115,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(playlist.name, "热歌榜");
-        assert!(!playlist.tracks.is_empty());
+        assert!(playlist.tracks.len() > 10);
         assert!(!playlist.tracks[0].title.is_empty());
     }
 
