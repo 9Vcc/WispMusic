@@ -472,12 +472,29 @@ impl<S: TableSource> TableDelegate<S> {
         self.selected
     }
 
+    /// Returns marked rows in display order, followed by any hidden marks. Returns the caret's
+    /// row if there are no marks.
     pub fn picked(&self) -> Vec<usize> {
-        let mut rows: Vec<usize> = self.marked.iter().copied().collect();
-        if rows.is_empty() {
+        if self.marked.is_empty() {
             return self.selected.into_iter().collect();
         }
-        rows.sort_by_key(|row| self.display_of(*row).unwrap_or(usize::MAX));
+        let mut rows: Vec<usize> = self
+            .order
+            .iter()
+            .copied()
+            .filter(|row| self.marked.contains(row))
+            .collect();
+        if rows.len() < self.marked.len() {
+            let shown: HashSet<usize> = rows.iter().copied().collect();
+            let mut unshown: Vec<usize> = self
+                .marked
+                .iter()
+                .copied()
+                .filter(|row| !shown.contains(row))
+                .collect();
+            unshown.sort_unstable();
+            rows.extend(unshown);
+        }
         rows
     }
 
