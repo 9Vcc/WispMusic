@@ -26,6 +26,9 @@ pub(crate) struct TrayMenuWindow {
     pub view: Entity<TrayMenuView>,
     #[cfg(target_os = "windows")]
     pub hwnd: windows_sys::Win32::Foundation::HWND,
+    /// 本次弹出的时刻：头 300ms 内不因“外部左键”收起，避开陈旧按键位与首帧命中框。
+    #[cfg(target_os = "windows")]
+    pub shown_at: Option<std::time::Instant>,
     /// 菜单是否曾经成为系统前台窗口。Windows 的前台锁定可能让弹出的菜单
     /// 从未获得前台——这种情况下不能自动关（否则一呼出就闪退）。
     pub was_foreground: bool,
@@ -48,6 +51,7 @@ pub(crate) fn close_tray_menu(cx: &mut App) {
     let Some(window) = cx.try_global::<TrayMenuWindow>() else {
         return;
     };
+    log::debug!("tray: hiding the menu");
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
@@ -87,9 +91,28 @@ pub(crate) fn open_tray_menu(
         // 实体更新不借用窗口（借用会撞上渲染，报 RefCell already borrowed）。
         // 先把实体 clone 出来：try_global 的不可变借用还在，不能直接用 cx。
         let view = state.view.clone();
-        view.update(cx, |view: &mut TrayMenuView, cx| view.shown(cx));
-        show_at(handle, cursor_x, cursor_y, cx);
-        return;
+        let dead = {
+            #[cfg(target_os = "windows")]
+            {
+                let hwnd = state.hwnd;
+                !hwnd.is_null()
+                    && unsafe {
+                        windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd)
+                    } == 0
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                false
+            }
+        };
+        if dead {
+            cx.remove_global::<TrayMenuWindow>();
+            log::warn!("tray: the menu window disappeared; recreating it");
+        } else {
+            view.update(cx, |view: &mut TrayMenuView, cx| view.shown(cx));
+            show_at(handle, cursor_x, cursor_y, cx);
+            return;
+        }
     }
 
     // 窗口创建挪到本帧之后：此刻栈上正持有 App 借用，建窗口会立刻触发一次
@@ -173,6 +196,8 @@ fn create_menu_window(
         view: root.clone(),
         #[cfg(target_os = "windows")]
         hwnd,
+        #[cfg(target_os = "windows")]
+        shown_at: None,
         was_foreground: false,
         #[cfg(target_os = "windows")]
         rect: (0, 0, 0, 0),
@@ -261,7 +286,9 @@ fn show_at(
             state.rect = rect;
             state.foreground_at_show = current_foreground();
             state.visible = true;
+            state.shown_at = Some(std::time::Instant::now());
             cx.set_global(state);
+            log::debug!("tray: showing the menu at {},{}", rect.0, rect.1);
             return;
         }
     }
@@ -298,6 +325,8 @@ fn watch_blur(handle: gpui::WindowHandle<TrayMenuView>, cx: &mut App) {
             let foreground_at_show = state.foreground_at_show;
             #[cfg(target_os = "windows")]
             let menu_hwnd = state.hwnd;
+            #[cfg(target_os = "windows")]
+            let shown_at = state.shown_at;
             // 直接用 Win32 句柄判前台，不去借用 gpui 窗口：轮询撞上渲染/
             // 事件处理时 update 会失败并刷一串「RefCell already borrowed」。
             #[cfg(target_os = "windows")]
@@ -311,9 +340,14 @@ fn watch_blur(handle: gpui::WindowHandle<TrayMenuView>, cx: &mut App) {
             #[cfg(target_os = "windows")]
             {
                 if click_outside(state.rect) {
-                    cx.set_global(state);
-                    close_tray_menu(cx);
-                    return false;
+                    let early = shown_at.is_some_and(|at| {
+                        at.elapsed() < std::time::Duration::from_millis(300)
+                    });
+                    if !early {
+                        cx.set_global(state);
+                        close_tray_menu(cx);
+                        return false;
+                    }
                 }
             }
             cx.set_global(state);

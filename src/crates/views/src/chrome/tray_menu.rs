@@ -327,7 +327,11 @@ impl Render for TrayMenuView {
                     false,
                     cx,
                 )
-                .on_click(|_, _, cx| cx.quit()),
+                .on_click(|_, _, cx| {
+                    cx.stop_propagation();
+                    log::info!("tray: quit from the menu");
+                    cx.defer(|cx| cx.quit());
+                }),
             )
     }
 }
