@@ -455,3 +455,15 @@ async fn set_random_cover(
     }
     client.set_playlist_cover(playlist_id, Some(&bytes)).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::stops_import;
+
+    #[test]
+    fn a_refused_track_does_not_stop_the_import() {
+        assert!(!stops_import("下架歌曲无法收藏"));
+        assert!(stops_import("netease refused with code 301"));
+        assert!(stops_import("检测到您的网络环境存在风险，请稍后再试"));
+    }
+}
