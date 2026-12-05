@@ -506,18 +506,26 @@ fn kugou_collection_track(song: &Value) -> Option<ExternalTrack> {
     let raw = song.get("name").and_then(Value::as_str)?.trim();
     let (raw_artist, title) = raw.split_once(" - ").unwrap_or(("", raw));
     let artist = song
-        .pointer("/singerinfo/0/name")
-        .and_then(Value::as_str)
-        .map(str::trim)
+        .pointer("/singerinfo")
+        .and_then(Value::as_array)
+        .map(|singers| {
+            singers
+                .iter()
+                .filter_map(|singer| singer.get("name").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|artist| !artist.is_empty())
+                .collect::<Vec<_>>()
+                .join("、")
+        })
         .filter(|artist| !artist.is_empty())
-        .unwrap_or(raw_artist);
+        .unwrap_or_else(|| raw_artist.trim().to_owned());
     let title = title.trim();
     if title.is_empty() {
         return None;
     }
     Some(ExternalTrack {
         title: title.to_owned(),
-        artist: artist.trim().to_owned(),
+        artist,
         album: song
             .pointer("/albuminfo/name")
             .and_then(Value::as_str)
@@ -1031,7 +1039,7 @@ mod tests {
     #[test]
     fn parses_echo_music_collection_tracks() {
         let value: Value = serde_json::from_str(
-            r#"{"data":{"list_info":{"name":"Test"},"count":2,"songs":[{"name":"周杰伦 - 晴天","singerinfo":[{"name":"周杰伦"}],"albuminfo":{"name":"叶惠美"},"timelen":269000},{"name":"夜曲","singerinfo":[{"name":"周杰伦"}],"timelen":200500}]}}"#,
+            r#"{"data":{"list_info":{"name":"Test"},"count":2,"songs":[{"name":"周杰伦 - 晴天","singerinfo":[{"name":"周杰伦"}],"albuminfo":{"name":"叶惠美"},"timelen":269000},{"name":"Joysaaaa - 你不明白","singerinfo":[{"name":"Joysaaaa"},{"name":"苦ferry"}],"timelen":200500}]}}"#,
         )
         .unwrap();
         assert_eq!(kugou_collection_name(&value).as_deref(), Some("Test"));
@@ -1047,7 +1055,8 @@ mod tests {
         assert_eq!(tracks[0].artist, "周杰伦");
         assert_eq!(tracks[0].album, "叶惠美");
         assert_eq!(tracks[0].duration, Some(269));
-        assert_eq!(tracks[1].title, "夜曲");
+        assert_eq!(tracks[1].title, "你不明白");
+        assert_eq!(tracks[1].artist, "Joysaaaa、苦ferry");
     }
 
     #[test]
