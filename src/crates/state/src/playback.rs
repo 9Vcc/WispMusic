@@ -92,6 +92,9 @@ const ECHO_WINDOW: Duration = Duration::from_secs(2);
 /// How many loads in a row may fail before the queue stops moving on by itself and waits for
 /// play.
 const FAILURE_LIMIT: u8 = 3;
+/// How many times a stream that stalled mid-song is reconnected at the position it fell silent
+/// on before the track is taken as failed.
+const TIMEOUT_RETRIES: u8 = 2;
 /// The wait before a track the provider turned down for now is asked for again. Each refusal in
 /// a row doubles it, up to `THROTTLE_CAP`.
 const THROTTLE_WAIT: Duration = Duration::from_secs(2);
@@ -710,6 +713,9 @@ pub struct Playback {
     blocked_until: Option<Instant>,
     /// Loads that failed since audio last played or the user last chose a track.
     failures: u8,
+    /// Timeout reconnects used on the track playing, reset whenever playback settles or the
+    /// listener acts.
+    timeout_retries: u8,
     /// Loads the provider turned down for now since audio last played or the user last picked a
     /// track. It sets how long the next retry waits.
     throttles: u8,
@@ -937,6 +943,7 @@ impl Playback {
             skipped: None,
             blocked_until: None,
             failures: 0,
+            timeout_retries: 0,
             throttles: 0,
             paused_at: None,
             refused: None,
@@ -1263,6 +1270,7 @@ impl Playback {
         self.silence_other(&id);
         if !matches!(start, Start::Segue | Start::Retry) {
             self.failures = 0;
+            self.timeout_retries = 0;
         }
         if start == Start::Pick {
             self.throttles = 0;
@@ -2614,6 +2622,7 @@ impl Playback {
         self.seek_next = None;
         self.resume_ready = false;
         self.failures = 0;
+        self.timeout_retries = 0;
         self.throttles = 0;
         log::debug!(
             "playback: transitioned from {from} to {to} at {at:?} over {overlap:?}"
@@ -3749,6 +3758,30 @@ impl Playback {
         }
     }
 
+    /// Reconnects a stream that stalled mid-song at the position it fell silent on, so a
+    /// transient network drop does not end the track. A few tries in a row still fail as usual.
+    fn reconnect_after_timeout(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.timeout_retries >= TIMEOUT_RETRIES
+            || self.track.is_none()
+            || self.state != PlaybackState::Playing
+            || self.local_active()
+        {
+            return false;
+        }
+        let Some(playback) = self.session.read(cx).playback() else {
+            return false;
+        };
+        self.timeout_retries = self.timeout_retries.saturating_add(1);
+        let at = self.position;
+        log::warn!(
+            "playback: the stream stalled, reconnecting at {at:?} (try {})",
+            self.timeout_retries
+        );
+        self.rebind_at(playback, at, cx);
+        cx.notify();
+        true
+    }
+
     /// Whether a track's failure is the session having gone stale, in which case the session
     /// reconnects and playback continues from `rebind`.
     fn ask_for_reconnect(&mut self, cx: &mut Context<Self>) -> bool {
@@ -3764,13 +3797,24 @@ impl Playback {
     /// Moves playback onto a fresh engine, as after a reconnect, and resumes where it was if it
     /// was playing, loading to play, or waiting to.
     fn rebind(&mut self, playback: Arc<dyn PlaybackFactory>, cx: &mut Context<Self>) {
+        let at = self.live_position();
+        self.rebind_at(playback, at, cx);
+    }
+
+    /// [`rebind`] with the position given rather than projected, for a source that went quiet
+    /// where the clock kept running: the last position reported is where its audio stopped.
+    fn rebind_at(
+        &mut self,
+        playback: Arc<dyn PlaybackFactory>,
+        at: Duration,
+        cx: &mut Context<Self>,
+    ) {
         let resume = match self.state {
             PlaybackState::Playing => true,
             PlaybackState::Loading => self.intent == Intent::Play,
             _ => false,
         } || self.awaiting_reconnect;
         self.awaiting_reconnect = false;
-        let at = self.live_position();
         self.task = None;
         self.engine = None;
         self.preloaded = None;
@@ -3946,6 +3990,7 @@ impl Playback {
                 self.state = PlaybackState::Playing;
                 self.paused_at = None;
                 self.failures = 0;
+                self.timeout_retries = 0;
                 self.throttles = 0;
                 self.position = at;
                 self.clock.reset(at, true);
@@ -4029,6 +4074,8 @@ impl Playback {
                 self.state = PlaybackState::Loading;
                 log::warn!("playback: the provider went stale, waiting for a reconnect");
             }
+            BackendEvent::Unavailable { timed_out: true, .. }
+                if self.reconnect_after_timeout(cx) => {}
             BackendEvent::Unavailable { timed_out, .. } => {
                 let failed = self.track.take();
                 let target = failed.as_ref().and_then(song_target);
@@ -4109,6 +4156,7 @@ impl Playback {
             self.skipped = None;
             self.blocked_until = None;
             self.failures = 0;
+            self.timeout_retries = 0;
             self.throttles = 0;
             self.paused_at = None;
             self.refused = None;
