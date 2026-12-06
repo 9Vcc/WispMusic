@@ -32,22 +32,22 @@ use crate::shared::transport::{
 };
 use crate::shared::visualizer::VisualizerDrive;
 use crate::shared::volume::{
-    RisingVolume, VOLUME_BUBBLE_LIFT, VOLUME_RISE, VolumeHost, rising_volume,
+    RisingVolume, VOLUME_BUBBLE_LIFT, VOLUME_RISE, VolumeHost, inline_volume, rising_volume,
 };
 use crate::shared::{self, ambient};
 use crate::shells::Shell;
 use ui::{VeilEdge, veil};
 
-const COVER_TALL: f32 = 0.46;
-const COVER_WIDE: f32 = 0.34;
-const COVER_TALL_TIGHT: f32 = 0.6;
-const COVER_WIDE_TIGHT: f32 = 0.86;
-const COVER_TALL_REST: f32 = 0.56;
-const COVER_WIDE_REST: f32 = 0.4;
-const COVER_TALL_TIGHT_REST: f32 = 0.72;
+const COVER_TALL: f32 = 0.41;
+const COVER_WIDE: f32 = 0.30;
+const COVER_TALL_TIGHT: f32 = 0.54;
+const COVER_WIDE_TIGHT: f32 = 0.77;
+const COVER_TALL_REST: f32 = 0.50;
+const COVER_WIDE_REST: f32 = 0.36;
+const COVER_TALL_TIGHT_REST: f32 = 0.65;
 const COVER_MIN: f32 = 96.;
-const COVER_MAX: f32 = 520.;
-const COVER_MAX_REST: f32 = 560.;
+const COVER_MAX: f32 = 470.;
+const COVER_MAX_REST: f32 = 505.;
 const COVER_LAYER_PAD: f32 = 2.;
 /// The page's own `gap_5`, bottom padding and the meta block's `gap_1`, in rems, so the cover can be
 /// fitted against the room actually left over. GPUI's spacing scale is a quarter rem a step.
@@ -1050,12 +1050,12 @@ impl FullscreenView {
     }
 
     /// The seek bar and the transport. From `Room::Wide` up they stack in the middle, the
-    /// transport under the seek bar with the volume at the row's right end. A narrower window
-    /// has no room for that row beside the corner, so the controls lie the way the stacked
-    /// player bar does: the transport on a row of its own, and the seek bar along the bottom,
-    /// level with the corner and ending short of it. With a panel open the strip above
-    /// carries the transport instead, and the corner takes the volume. Centred controls are at
-    /// most `deck` wide, so they keep one width whether they sit in the column or at the bottom.
+    /// transport under the seek bar with a flat volume slider below it. A narrower window has
+    /// no room for that row beside the corner, so the controls lie the way the stacked player
+    /// bar does: the transport on a row of its own, and the seek bar along the bottom, level
+    /// with the corner and ending short of it. With a panel open the strip above carries the
+    /// transport instead, and the corner takes the volume. Centred controls are at most `deck`
+    /// wide, so they keep one width whether they sit in the column or at the bottom.
     fn controls(
         &self,
         room: Room,
@@ -1067,8 +1067,8 @@ impl FullscreenView {
         let centred = room.fits(Room::Wide);
         let stack = div().flex().flex_col().items_center().gap_3().w_full();
         let stack = match centred {
-            // [wisp] 音量贴着 transport 的循环键排在右侧；左侧放等宽的隐形
-            // 占位，播放键因此与上方曲名严格居中（不再被音量挤偏）。
+            // [wisp] 音量改成 transport 下方的常驻水平滑块；左侧的隐形占位只
+            // 平衡右侧的播放模式键，播放键因此仍与上方曲名严格居中。
             true => stack.child(self.seek(cx)).child(
                 div()
                     .flex()
@@ -1081,8 +1081,15 @@ impl FullscreenView {
                         self.transport_row("fullscreen-transport", true, cx)
                             .flex_none(),
                     )
-                    .child(play_mode(&self.playback, ambient::shown(cx), cx))
-                    .child(self.sound(cx)),
+                    .child(play_mode(&self.playback, ambient::shown(cx), cx)),
+            )
+            .child(
+                div().w_full().child(inline_volume(
+                    &self.volume,
+                    &self.playback,
+                    ambient::shown(cx),
+                    cx,
+                )),
             ),
             false => {
                 let clear = self.corner_width.get() + px(CORNER_GAP) * 2.;
@@ -2597,7 +2604,7 @@ impl Render for FullscreenView {
                         .flex_col()
                         .items_center()
                         .justify_center()
-                        .gap_5()
+                        .gap_4()
                         .min_w_0()
                         .when_else(split, |this| this.flex_1().h_full(), |this| this.w_full())
                         .map(|this| glide(this, shift, bleed, window))
@@ -2638,9 +2645,13 @@ impl Render for FullscreenView {
                                 ))
                             },
                         )
-                        .when(split, |this| {
+                        .when(!narrow && (split || self.panel.is_none()), |this| {
                             this.child(self.dock(
-                                theme.metrics.player_bar * DOCK,
+                                theme.metrics.player_bar
+                                    * match split {
+                                        true => DOCK,
+                                        false => DOCK_FULL,
+                                    },
                                 hide,
                                 false,
                                 room,
@@ -2734,7 +2745,7 @@ impl Render for FullscreenView {
             .when(narrow, |this| {
                 this.child(self.narrow_bar(hide, idle, window, cx))
             })
-            .when(!narrow && !split, |this| {
+            .when(!narrow && !split && self.panel.is_some(), |this| {
                 this.child(self.dock(
                     theme.metrics.player_bar * DOCK_FULL,
                     hide,

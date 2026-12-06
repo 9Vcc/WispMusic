@@ -89,6 +89,64 @@ pub(crate) fn turn_volume<V: VolumeHost>(
         .update(cx, |playback, cx| playback.set_volume(level, cx));
 }
 
+/// A flat volume row: mute button and a horizontal slider, for a place that can hold the
+/// control under the transport instead of hiding it behind the button.
+pub(crate) fn inline_volume<V: VolumeHost>(
+    volume: &RisingVolume,
+    playback: &Entity<Playback>,
+    frosted: bool,
+    cx: &mut Context<V>,
+) -> impl IntoElement + use<V> {
+    let theme = *cx.theme();
+    let level = playback.read(cx).shown_volume(cx);
+    let muted = playback.read(cx).muted(cx);
+    let empty = theme.muted_foreground.opacity(0.3);
+
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .w_full()
+        .child(
+            Button::new("fullscreen-volume")
+                .ghost()
+                .when(frosted, Button::frosted)
+                .small()
+                .icon(volume_icon(level))
+                .snapping()
+                .name(match muted {
+                    true => t!("player-unmute"),
+                    false => t!("player-mute"),
+                })
+                .tint(theme.muted_foreground)
+                .on_click(cx.listener(move |this: &mut V, _, _, cx| {
+                    this.playback()
+                        .update(cx, |playback, cx| playback.toggle_muted(cx));
+                })),
+        )
+        .child(
+            div().flex_1().min_w_0().child(
+                Scrubber::new(&volume.slider, level)
+                    .name(t!("equalizer-status-volume"))
+                    .value(percent(level))
+                    .colors(theme.progress_bar, empty, theme.foreground)
+                    .on_move(cx.listener(move |this: &mut V, fraction: &f32, _, cx| {
+                        let level = *fraction;
+                        this.volume().held = true;
+                        this.playback()
+                            .update(cx, |playback, cx| playback.slide_volume(level, cx));
+                        cx.notify();
+                    }))
+                    .on_release(cx.listener(|this: &mut V, _: &MouseUpEvent, _, cx| {
+                        this.volume().held = false;
+                        this.playback()
+                            .update(cx, |playback, cx| playback.end_volume_slide(cx));
+                        cx.notify();
+                    })),
+            ),
+        )
+}
+
 /// The mute button with a vertical slider that rises over it on hover, for a place with no room
 /// for a slider beside the button. `volume` and `playback` are the host's own. A `frosted` button and
 /// panel float over artwork and blur what is under them.
