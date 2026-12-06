@@ -111,7 +111,7 @@ pub(crate) fn inline_volume<V: VolumeHost>(
         .gap_2()
         .w_full()
         .child(
-            div().flex_none().w(clock).flex().items_center().justify_center().child(
+            div().flex_none().w(clock).flex().items_center().justify_end().child(
                 Button::new("fullscreen-volume")
                     .ghost()
                     .when(frosted, Button::frosted)
