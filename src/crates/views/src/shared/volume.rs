@@ -7,7 +7,7 @@ use i18n::t;
 use state::Playback;
 use ui::{
     ActiveTheme as _, Button, Fading as _, GLASS_BLUR, GLASS_FILL, Rising as _, Scrubber,
-    ScrubberState,
+    ScrubberState, Text,
 };
 
 use crate::shared::transport::{NOTCH, percent, volume_icon};
@@ -89,19 +89,21 @@ pub(crate) fn turn_volume<V: VolumeHost>(
         .update(cx, |playback, cx| playback.set_volume(level, cx));
 }
 
-/// A flat volume row: mute button and a horizontal slider, for a place that can hold the
-/// control under the transport instead of hiding it behind the button.
+/// A flat volume row: mute button, horizontal slider and its value, for a place that can hold
+/// the control under the transport instead of hiding it behind the button. `clock` is the width
+/// of a seek-bar time label, so the slider lines up with the seek track on both sides.
 pub(crate) fn inline_volume<V: VolumeHost>(
     volume: &RisingVolume,
     playback: &Entity<Playback>,
     frosted: bool,
-    trailing: Pixels,
+    clock: Pixels,
     cx: &mut Context<V>,
 ) -> impl IntoElement + use<V> {
     let theme = *cx.theme();
     let level = playback.read(cx).shown_volume(cx);
     let muted = playback.read(cx).muted(cx);
     let empty = theme.muted_foreground.opacity(0.3);
+    let text = theme.text(Text::Tiny);
 
     div()
         .flex()
@@ -109,21 +111,23 @@ pub(crate) fn inline_volume<V: VolumeHost>(
         .gap_2()
         .w_full()
         .child(
-            Button::new("fullscreen-volume")
-                .ghost()
-                .when(frosted, Button::frosted)
-                .small()
-                .icon(volume_icon(level))
-                .snapping()
-                .name(match muted {
-                    true => t!("player-unmute"),
-                    false => t!("player-mute"),
-                })
-                .tint(theme.muted_foreground)
-                .on_click(cx.listener(move |this: &mut V, _, _, cx| {
-                    this.playback()
-                        .update(cx, |playback, cx| playback.toggle_muted(cx));
-                })),
+            div().flex_none().w(clock).flex().items_center().justify_center().child(
+                Button::new("fullscreen-volume")
+                    .ghost()
+                    .when(frosted, Button::frosted)
+                    .small()
+                    .icon(volume_icon(level))
+                    .snapping()
+                    .name(match muted {
+                        true => t!("player-unmute"),
+                        false => t!("player-mute"),
+                    })
+                    .tint(theme.muted_foreground)
+                    .on_click(cx.listener(move |this: &mut V, _, _, cx| {
+                        this.playback()
+                            .update(cx, |playback, cx| playback.toggle_muted(cx));
+                    })),
+            ),
         )
         .child(
             div().flex_1().min_w_0().child(
@@ -146,7 +150,15 @@ pub(crate) fn inline_volume<V: VolumeHost>(
                     })),
             ),
         )
-        .child(div().flex_none().w(trailing))
+        .child(
+            div()
+                .flex_none()
+                .w(clock)
+                .whitespace_nowrap()
+                .text_size(text)
+                .text_color(theme.muted_foreground)
+                .child(percent(level)),
+        )
 }
 
 /// The mute button with a vertical slider that rises over it on hover, for a place with no room
