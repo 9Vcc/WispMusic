@@ -39,7 +39,7 @@ const SVG_CACHE_LIMIT: usize = 384;
 /// BetterLyrics fans the outermost visible line by 30° and keeps the rows
 /// in between at a share of it; the fan flattens while the reader scrolls.
 const FAN_ANGLE_RAD: f32 = 30. * std::f32::consts::PI / 180.;
-const FAN_OPACITY: f32 = 0.30;
+const FAN_OPACITY: f32 = 0.45;
 const SCROLL_OMEGA: f32 = 14.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,33 +85,6 @@ fn focus_of(active_height: f32, neighbor_height: f32, stage_height: f32) -> f32 
 fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
     let t = ((value - edge0) / (edge1 - edge0).max(0.001)).clamp(0., 1.);
     t * t * (3. - 2. * t)
-}
-
-fn rotated_vspan(
-    left: f32,
-    top: f32,
-    width: f32,
-    height: f32,
-    rot: f32,
-    anchor_x: f32,
-    anchor_y: f32,
-) -> (f32, f32) {
-    let (sin, cos) = rot.to_radians().sin_cos();
-    let mut low = f32::INFINITY;
-    let mut high = f32::NEG_INFINITY;
-    for (x, y) in [
-        (left, top),
-        (left + width, top),
-        (left + width, top + height),
-        (left, top + height),
-    ] {
-        let dx = x - anchor_x;
-        let dy = y - anchor_y;
-        let y = dx * sin + dy * cos + anchor_y;
-        low = low.min(y);
-        high = high.max(y);
-    }
-    (low, high)
 }
 
 fn window_range(active: usize, len: usize) -> std::ops::Range<usize> {
@@ -564,7 +537,7 @@ impl FanLyrics {
         if delta.abs() > DRAG_START {
             drag.moved = true;
         }
-        let index = (drag.start_index - delta / self.focus_px.max(1.)).round() as isize;
+        let index = (drag.start_index + delta / self.focus_px.max(1.)).round() as isize;
         self.browse(index, cx);
     }
 
@@ -599,8 +572,8 @@ impl FanLyrics {
             return;
         }
         let step = match self.wheel_sum > 0. {
-            true => 1,
-            false => -1,
+            true => -1,
+            false => 1,
         };
         self.wheel_sum = 0.;
         let base = self.manual.unwrap_or(self.target) as isize;
@@ -910,29 +883,15 @@ impl Render for FanLyrics {
                 let top = stage_h / 2. - plan.height / 2.;
                 let anchor_x = left - width * 0.5;
                 let anchor_y = top + plan.height / 2.;
-                let (span_top, span_bottom) = rotated_vspan(
-                    left,
-                    top,
-                    width,
-                    plan.height,
-                    pose.rot,
-                    anchor_x,
-                    anchor_y,
-                );
-                let span_top = span_top + pose.y;
-                let span_bottom = span_bottom + pose.y;
-                let edge = smoothstep(0., fade, span_top)
-                    * smoothstep(0., fade, stage_h - span_bottom);
-                if !active && edge <= 0.002 {
+                let center_y = top + plan.height / 2. + pose.y;
+                let edge = smoothstep(0., fade, center_y)
+                    * smoothstep(0., fade, stage_h - center_y);
+                if edge <= 0.002 {
                     continue;
                 }
                 let blur = pose.blur.round().clamp(0., 5.) as u8;
                 let (path, svg) = self.svg(&plan, active, blur);
-                let color = match active {
-                    true => theme.foreground,
-                    false => theme.muted_foreground,
-                }
-                .opacity(pose.opacity * edge);
+                let color = theme.foreground.opacity(pose.opacity * edge);
                 let bounds = Bounds::new(
                     point(stage.origin.x + px(left), stage.origin.y + px(top)),
                     Size::new(px(width), px(plan.height)),
@@ -995,11 +954,11 @@ mod tests {
         assert!((pose.y - 112.).abs() < 0.01);
         assert!((pose.rot - 30.).abs() < 0.001);
         assert!((pose.x - 400. * 0.5 / 3.).abs() < 0.01);
-        assert_eq!(pose.opacity, 0.3);
+        assert_eq!(pose.opacity, 0.45);
         assert_eq!(pose.blur, 5.);
         let far = Pose::of(5., 112., 224., 400., 1., false, false);
         assert!((far.rot - 30.).abs() < 0.001);
-        assert_eq!(far.opacity, 0.3);
+        assert_eq!(far.opacity, 0.45);
     }
 
     #[test]
