@@ -49,17 +49,16 @@ struct Pose {
 }
 
 impl Pose {
-    fn of(index: usize, display: f32, target: usize, focus: f32) -> Self {
-        let slot = index as f32 - target as f32;
-        let theta = (slot * STEP_RAD)
+    fn of(offset: f32, focus: f32) -> Self {
+        let theta = (offset * STEP_RAD)
             .clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
         let radius = focus / STEP_RAD;
         Self {
             x: -radius * (1. - theta.cos()),
-            y: (index as f32 - display) * focus,
+            y: radius * theta.sin(),
             rot: theta.to_degrees(),
-            opacity: (1. - slot.abs() * 0.25).max(0.05),
-            blur: (slot.abs() * 2.).min(8.),
+            opacity: (1. - offset.abs() * 0.25).max(0.05),
+            blur: (offset.abs() * 2.).min(8.),
         }
     }
 }
@@ -832,7 +831,7 @@ impl Render for FanLyrics {
             self.focus_px = focus;
             for (index, plan) in visible {
                 let active = index == target;
-                let pose = Pose::of(index, self.display, target, focus);
+                let pose = Pose::of(index as f32 - self.display, focus);
                 let (span_top, span_bottom) = rotated_vspan(
                     width,
                     plan.height,
@@ -841,7 +840,7 @@ impl Render for FanLyrics {
                 );
                 let edge = smoothstep(0., fade, span_top)
                     * smoothstep(0., fade, stage_h - span_bottom);
-                if edge <= 0.002 {
+                if !active && edge <= 0.002 {
                     continue;
                 }
                 let blur = pose.blur.round().clamp(0., 8.) as u8;
@@ -898,7 +897,7 @@ mod tests {
 
     #[test]
     fn the_sung_line_rests_at_the_arc_origin() {
-        let pose = Pose::of(0, 0., 0, 112.);
+        let pose = Pose::of(0., 112.);
         assert!(pose.x.abs() < 0.001);
         assert!(pose.y.abs() < 0.001);
         assert!(pose.rot.abs() < 0.001);
@@ -910,31 +909,22 @@ mod tests {
     fn neighbors_fan_out_six_degrees_a_line() {
         let focus = 112.;
         let radius = focus / STEP_RAD;
-        let next = Pose::of(1, 0., 0, focus);
-        assert!((next.y - focus).abs() < 0.01);
+        let next = Pose::of(1., focus);
+        assert!((next.y - radius * 6f32.to_radians().sin()).abs() < 0.01);
         assert!((next.x + radius * (1. - 6f32.to_radians().cos())).abs() < 0.01);
         assert!((next.rot - 6.).abs() < 0.001);
         assert_eq!(next.opacity, 0.75);
         assert_eq!(next.blur, 2.);
-        let far = Pose::of(5, 0., 0, focus);
+        let far = Pose::of(5., focus);
         assert_eq!(far.opacity, 0.05);
         assert_eq!(far.blur, 8.);
     }
 
     #[test]
-    fn a_line_slides_vertically_without_leaving_the_fan() {
-        let pose = Pose::of(5, 4.5, 5, 100.);
-        assert_eq!(pose.y, 50.);
-        assert!(pose.rot.abs() < 0.001);
-        assert_eq!(pose.opacity, 1.);
-        assert_eq!(pose.blur, 0.);
-    }
-
-    #[test]
     fn the_arc_stops_at_a_quarter_turn() {
-        let pose = Pose::of(30, 0., 0, 100.);
+        let pose = Pose::of(30., 100.);
         assert!((pose.rot - 90.).abs() < 0.001);
-        let pose = Pose::of(0, 0., 30, 100.);
+        let pose = Pose::of(-30., 100.);
         assert!((pose.rot + 90.).abs() < 0.001);
     }
 
