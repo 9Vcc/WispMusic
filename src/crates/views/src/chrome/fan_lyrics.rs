@@ -39,7 +39,7 @@ use crate::shared::{
     typeface,
 };
 
-const MANUAL_REST: Duration = Duration::from_millis(800);
+const MANUAL_REST: Duration = Duration::from_secs(2);
 const WHEEL_STEP: f32 = 32.;
 const DRAG_START: f32 = 5.;
 const LINE_HEIGHT_RATIO: f32 = 1.35;
