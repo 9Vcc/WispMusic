@@ -80,11 +80,14 @@ pub use search::{AlbumHit, ArtistHit, Hit, Kind, PlaylistHit, Search};
 pub use session::{Failure, ProviderInfo, Session, SessionEvent, SessionState};
 pub use settings::{
     AppSettings, DESKTOP_LYRICS_FONT_MAX, DESKTOP_LYRICS_FONT_MIN, DESKTOP_LYRICS_STROKE_SCALE_MAX,
-    DESKTOP_LYRICS_STROKE_SCALE_MIN, FilterValue, FullscreenControlsAutohide, LYRIC_OFFSET_MAX_MS,
-    LYRIC_OFFSET_NUDGE_MS, LYRICS_SOURCES, LyricEffect, LyricMotionPreset, PREAMP_MAX, PREAMP_MIN,
-    PageWidth, PlayerBarIsland, PlayerBarLayout, Reloaded, RomanizationScripts, SYSTEM_FONT,
-    SideTab, ThemeFamily, ThemeOffer, ThemeVariant, VisualizerScreens, equalizer_profile_label,
-    remember_window, window_placement,
+    DESKTOP_LYRICS_STROKE_SCALE_MIN, FAN_ANGLE_MAX, FAN_ANGLE_MIN, FAN_ARC_SCALE_MAX,
+    FAN_ARC_SCALE_MIN, FAN_BLUR_MAX, FAN_CURRENT_PX_MAX, FAN_CURRENT_PX_MIN, FAN_GAP_MAX,
+    FAN_GAP_MIN, FAN_NEIGHBOR_PX_MAX, FAN_NEIGHBOR_PX_MIN, FAN_OPACITY_FALLOFF_MAX,
+    FAN_SCROLL_MS_MAX, FAN_SCROLL_MS_MIN, FilterValue, FullscreenControlsAutohide,
+    LYRIC_OFFSET_MAX_MS, LYRIC_OFFSET_NUDGE_MS, LYRICS_SOURCES, LyricEffect, LyricMotionPreset,
+    PREAMP_MAX, PREAMP_MIN, PageWidth, PlayerBarIsland, PlayerBarLayout, Reloaded,
+    RomanizationScripts, SYSTEM_FONT, SideTab, ThemeFamily, ThemeOffer, ThemeVariant,
+    VisualizerScreens, equalizer_profile_label, remember_window, window_placement,
 };
 pub use signal::{Change, Equalizing, FLOAT_BITS, Following, Signal, SignalPath};
 pub use song::{SongDetail, SongPageChanged};

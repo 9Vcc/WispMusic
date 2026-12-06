@@ -3153,6 +3153,21 @@ pub(crate) fn verse_gap(verse: Pixels) -> Pixels {
     verse * VERSE_GAP
 }
 
+/// The sizes and phrase gap the default lyric sheet uses at `scale`, for effects that
+/// flatten back into that list.
+pub(crate) fn lyric_row_metrics(
+    titled: bool,
+    scale: f32,
+    theme: &ui::Theme,
+) -> (f32, f32, f32) {
+    let (verse, _) = verse_sizes(titled, scale, theme);
+    (
+        active_verse_size(verse).as_f32(),
+        verse.as_f32(),
+        verse_gap(verse).as_f32(),
+    )
+}
+
 // a lane with no measured plan of its own, split on the spot
 fn loose_plan(line: &str, words: &[music::LyricsWord]) -> Wrapped {
     let parts = karaoke_parts(line, words);

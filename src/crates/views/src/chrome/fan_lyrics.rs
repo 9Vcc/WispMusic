@@ -23,8 +23,8 @@ use std::{
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, FillOptions, FillRule, FocusHandle, Hsla,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PathStyle,
-    Pixels, Point, Render, ScrollEvent, SharedString, Styled, Task, TextStyle, Window,
+    IntoElement, LayerFilter, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
+    PathStyle, Pixels, Point, Render, ScrollEvent, SharedString, Size, Styled, Task, TextStyle, Window,
     WindowTextSystem, accesskit::Role, canvas, div, point, px,
 };
 use i18n::t;
@@ -32,7 +32,7 @@ use music::{Lyrics, LyricsLine};
 use state::{AppSettings, Playback};
 use ui::ActiveTheme as _;
 
-use super::aside::lyrics_frame_scale;
+use super::aside::{lyric_row_metrics, lyrics_frame_scale};
 use crate::shared::{
     effects,
     glyphs::{self, Faces, Outline, Verb},
@@ -40,9 +40,6 @@ use crate::shared::{
 };
 
 const MANUAL_REST: Duration = Duration::from_secs(3);
-const SCROLL_OMEGA: f32 = 12.;
-/// 长距离跳动（拖进度、点远处的行）时每秒最多掠过几行，免得整扇一闪而过。
-const MAX_SCROLL_SPEED: f32 = 16.;
 const WHEEL_STEP: f32 = 32.;
 const DRAG_START: f32 = 5.;
 const LINE_HEIGHT_RATIO: f32 = 1.35;
@@ -52,20 +49,10 @@ const PAD_Y: f32 = 10.;
 /// 一行歌词最多折成几行，再长就缩字号。
 const MAX_ROWS: usize = 2;
 const MIN_SIZE: f32 = 12.;
-const ROW_ANGLE_RAD: f32 = 6. * std::f32::consts::PI / 180.;
 const MAX_ARC: f32 = 1.5625;
-/// 弧线把远处的行向左带回的最远距离。再远就压平，给舞台左缘留出余地。
-const SHIFT_CAP: f32 = 24.;
 /// 歌词离舞台左缘至少这么远：装得下弧线的左移和旋转扫出的角。
 const LEFT_MIN: f32 = 60.;
 const LEFT_MAX: f32 = 72.;
-/// 焦点行的大字从多远开始交给邻行的小字，到一行之外交接完。
-const HANDOFF: f32 = 0.8;
-/// 邻行比焦点行淡多少，扇形里远处的行再淡多少。
-const NEAR_DIM: f32 = 0.42;
-const FAR_DIM: f32 = 0.3;
-/// 浏览时正在唱的那一行至少留这么亮，压平的列表里才找得到它。
-const PLAYING_MIN: f32 = 0.9;
 const PLAN_CACHE_LIMIT: usize = 512;
 const OUTLINE_CACHE_LIMIT: usize = 1024;
 
@@ -79,37 +66,33 @@ struct Pose {
 }
 
 impl Pose {
-    fn of(slot: f32, focus: f32, fan_mix: f32) -> Self {
-        let theta = (slot * ROW_ANGLE_RAD).clamp(-MAX_ARC, MAX_ARC);
-        let radius = focus / ROW_ANGLE_RAD.sin();
-        // 弧线越靠外越往左弯，这里用一个饱和曲线把左移压在 `SHIFT_CAP` 以内。
-        let reach = radius * (1. - theta.cos());
+    fn of(
+        slot: f32,
+        focus: f32,
+        list_y: f32,
+        fan_mix: f32,
+        angle: f32,
+        arc_scale: f32,
+    ) -> Self {
+        let theta = (slot * angle).clamp(-MAX_ARC, MAX_ARC);
+        let radius = focus / angle.sin();
         Self {
-            x: -SHIFT_CAP * (reach / SHIFT_CAP).tanh() * fan_mix,
-            y: slot * focus * (1. - fan_mix) + radius * theta.sin() * fan_mix,
+            x: -radius * (1. - theta.cos()) * arc_scale * fan_mix,
+            y: list_y * (1. - fan_mix) + radius * theta.sin() * fan_mix,
             rot: theta * fan_mix,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Emphasis {
-    /// 1 是焦点行，0 是一行之外。
-    grow: f32,
-    alpha: f32,
+/// 示例网页里每远一行淡 25%，最低 5%；压平成列表时邻行统一 40%。
+fn alpha_of(slot: f32, fan_mix: f32, falloff: f32) -> f32 {
+    let fan = (1. - falloff * slot.abs()).max(0.05);
+    let list = 0.4;
+    list + (fan - list) * fan_mix
 }
 
-impl Emphasis {
-    fn of(slot: f32, fan_mix: f32) -> Self {
-        let away = slot.abs();
-        Self {
-            grow: 1. - smoothstep(0., HANDOFF, away),
-            alpha: 1.
-                - NEAR_DIM * smoothstep(0., 1., away)
-                - FAR_DIM * fan_mix * smoothstep(1., 4.5, away),
-        }
-    }
-}
+/// 转起来的字身从中线向上、向下各伸出多远。字身的右端转起来会探出去：顺时针转
+/// （右端向下）算进下伸，逆时针转算进上伸。
 
 #[derive(Debug)]
 struct LinePlan {
@@ -151,7 +134,10 @@ struct PaintLine {
     pose: Pose,
     /// 旋转与缩放绕的支点，是字身在舞台里的左缘中点。
     pivot: Point<Pixels>,
+    /// 这一行转好之后占的窗口矩形，模糊按它合成。
+    bounds: Bounds<Pixels>,
     color: Hsla,
+    blur: Pixels,
     /// 离焦点多远，远的先画。
     away: f32,
 }
@@ -221,22 +207,31 @@ fn active_index(lines: &[LyricsLine], position: Duration) -> usize {
         .min(lines.len() - 1)
 }
 
-/// `index` 这一行在「`active` 那一行是焦点」的排布下离焦点几行，单位是行距，带符号。
-/// 两行之间的距离按各自的行数摊：折成两行的歌词占两行的位置。
-fn distance(index: usize, active: usize, rows_of: &impl Fn(usize) -> f32) -> f32 {
-    if index == active {
-        return 0.;
+/// 压平列表里每一行相对 `base_pos` 的中心；相邻两行各让半个字身，再加默认行间距。
+/// `anchor` 是列表在两行之间连续滚动时的偏移。
+fn list_offsets(
+    heights: &[f32],
+    base_pos: usize,
+    ceil_pos: usize,
+    share: f32,
+    gap: f32,
+) -> (Vec<f32>, f32) {
+    let mut centers = vec![0.; heights.len()];
+    if heights.is_empty() {
+        return (centers, 0.);
     }
-    let (near, far) = if index < active {
-        (index, active)
-    } else {
-        (active, index)
-    };
-    let mut gap = (rows_of(near) + rows_of(far)) / 2.;
-    for between in near + 1..far {
-        gap += rows_of(between);
+    let base_pos = base_pos.min(heights.len() - 1);
+    let ceil_pos = ceil_pos.min(heights.len() - 1);
+    for pos in base_pos + 1..heights.len() {
+        centers[pos] =
+            centers[pos - 1] + (heights[pos - 1] + heights[pos]) / 2. + gap;
     }
-    if index < active { -gap } else { gap }
+    for pos in (0..base_pos).rev() {
+        centers[pos] =
+            centers[pos + 1] - (heights[pos] + heights[pos + 1]) / 2. - gap;
+    }
+    let anchor = centers[ceil_pos] * share.clamp(0., 1.);
+    (centers, anchor)
 }
 
 /// 转起来的字身从中线向上、向下各伸出多远。字身的右端转起来会探出去：顺时针转
@@ -246,13 +241,6 @@ fn span(half: f32, reach: f32, rot: f32) -> (f32, f32) {
     let up = half * cos + if sin < 0. { reach * -sin } else { 0. };
     let down = half * cos + if sin > 0. { reach * sin } else { 0. };
     (up, down)
-}
-
-fn focus_of(stage_h: f32, current: f32, neighbor: f32) -> f32 {
-    ((current + neighbor) * LINE_HEIGHT_RATIO / 2. + PAD_Y * 2. + 14.)
-        .max((stage_h / 4.2).min(112.))
-        .round()
-        .max(1.)
 }
 
 /// 排下 `text` 的头一段，交回这一段和它用掉的字节数。DirectWrite 负责找断点，成形后的
@@ -468,6 +456,18 @@ fn paint_line(line: &PaintLine, window: &mut Window) {
     if line.plan.rows.iter().all(|row| row.is_empty()) {
         return;
     }
+    if line.blur > px(0.05) {
+        let filter = LayerFilter {
+            blur: Some(line.blur),
+            ..LayerFilter::default()
+        };
+        window.with_filter(line.bounds, filter, px(0.), |window| {
+            if let Ok(path) = path_of(line) {
+                window.paint_path(path, line.color);
+            }
+        });
+        return;
+    }
     if let Ok(path) = path_of(line) {
         window.paint_path(path, line.color);
     }
@@ -486,8 +486,10 @@ pub(crate) struct FanLyrics {
     current: usize,
     target: usize,
     display: f32,
-    velocity: f32,
-    anim_at: Option<Instant>,
+    scroll_from: f32,
+    scroll_to: f32,
+    scroll_at: Instant,
+    scrolling: bool,
     fan_mix: f32,
     fan_at: Instant,
     manual: Option<usize>,
@@ -529,8 +531,10 @@ impl FanLyrics {
             current: 0,
             target: 0,
             display: 0.,
-            velocity: 0.,
-            anim_at: None,
+            scroll_from: 0.,
+            scroll_to: 0.,
+            scroll_at: Instant::now(),
+            scrolling: false,
             fan_mix: 1.,
             fan_at: Instant::now(),
             manual: None,
@@ -726,8 +730,7 @@ impl FanLyrics {
         let Some(drag) = self.drag.take() else {
             return;
         };
-        self.velocity = 0.;
-        self.anim_at = None;
+        self.scrolling = false;
         if drag.moved {
             self.suppress_click = Some(Instant::now() + Duration::from_millis(100));
         }
@@ -861,6 +864,19 @@ impl Render for FanLyrics {
         let stage = self.stage.get();
         self.scale = self.current_scale(window, cx);
         let theme = *cx.theme();
+        let (fan_angle, fan_gap, fan_current, fan_neighbor, fan_arc, fan_opacity, fan_blur, fan_scroll) = {
+            let settings = self.settings.read(cx);
+            (
+                settings.fan_angle_deg().to_radians(),
+                settings.fan_gap_px(),
+                settings.fan_current_px(),
+                settings.fan_neighbor_px(),
+                settings.fan_arc_scale(),
+                settings.fan_opacity_falloff(),
+                settings.fan_blur_px(),
+                settings.fan_scroll_ms(),
+            )
+        };
         let position = self.position(cx);
         let (following, chosen, lines) = {
             let lyrics = self.lyrics.read(cx);
@@ -890,8 +906,7 @@ impl Render for FanLyrics {
             self.manual = None;
             self.manual_gen += 1;
             self.reset = None;
-            self.velocity = 0.;
-            self.anim_at = None;
+            self.scrolling = false;
             self.fan_mix = 1.;
             self.fan_at = Instant::now();
             self.drag = None;
@@ -901,6 +916,9 @@ impl Render for FanLyrics {
             self.current = auto;
             self.target = auto;
             self.display = auto as f32;
+            self.scroll_from = self.display;
+            self.scroll_to = self.display;
+            self.scroll_at = Instant::now();
         }
         if len > 0 {
             let auto = active_index(lines.as_ref().unwrap(), position);
@@ -911,43 +929,35 @@ impl Render for FanLyrics {
             let now = Instant::now();
             if cx.reduce_motion() {
                 self.display = target;
-                self.velocity = 0.;
-                self.anim_at = None;
-            } else if (self.display - target).abs() > 0.001 || self.velocity.abs() > 0.001 {
-                let last = self.anim_at.replace(now).unwrap_or(now);
-                let dt = now.duration_since(last).as_secs_f32().clamp(0., 0.05);
-                if dt > 0. {
-                    let displacement = self.display - target;
-                    let coefficient = self.velocity + SCROLL_OMEGA * displacement;
-                    let decay = (-SCROLL_OMEGA * dt).exp();
-                    let mut next = target + (displacement + coefficient * dt) * decay;
-                    let mut velocity = (self.velocity - SCROLL_OMEGA * coefficient * dt) * decay;
-                    // 弹簧本身会在长距离上越跑越快，这里按每秒最多掠过的行数限速。
-                    let limit = MAX_SCROLL_SPEED * dt;
-                    let travel = next - self.display;
-                    if travel.abs() > limit {
-                        next = self.display + limit * travel.signum();
-                        velocity = MAX_SCROLL_SPEED * travel.signum();
-                    }
-                    self.display = next;
-                    self.velocity = velocity;
-                    if (next - target).abs() < 0.002 && self.velocity.abs() < 0.002 {
-                        self.display = target;
-                        self.velocity = 0.;
-                        self.anim_at = None;
+                self.scrolling = false;
+            } else {
+                if !self.scrolling || self.scroll_to != target {
+                    self.scroll_from = self.display;
+                    self.scroll_to = target;
+                    self.scroll_at = now;
+                    self.scrolling = true;
+                }
+                if self.scrolling {
+                    let duration = (fan_scroll / 1000.).max(0.05);
+                    let t = (now.duration_since(self.scroll_at).as_secs_f32() / duration)
+                        .clamp(0., 1.);
+                    let eased = match t < 0.5 {
+                        true => 4. * t * t * t,
+                        false => 1. - (-2. * t + 2.).powi(3) / 2.,
+                    };
+                    self.display = self.scroll_from + (self.scroll_to - self.scroll_from) * eased;
+                    if t >= 1. {
+                        self.display = self.scroll_to;
+                        self.scrolling = false;
+                    } else {
+                        window.request_animation_frame();
                     }
                 }
-                window.request_animation_frame();
-            } else {
-                self.display = target;
-                self.velocity = 0.;
-                self.anim_at = None;
             }
         }
         if let Some(drag) = self.drag.as_ref().filter(|drag| drag.moved) {
             self.display = drag.position;
-            self.velocity = 0.;
-            self.anim_at = None;
+            self.scrolling = false;
         }
         let fan_target = match self.manual.is_some() {
             true => 0.,
@@ -973,7 +983,6 @@ impl Render for FanLyrics {
         let stage_h = stage.size.height.as_f32();
         let fade = (stage_h * 0.14).max(1.);
         let fan_mix = self.fan_mix;
-        let browsing = self.manual.is_some();
         let current = self.current;
         let mut paint_lines = Vec::new();
         let mut hits = Vec::new();
@@ -983,21 +992,11 @@ impl Render for FanLyrics {
             let left = (layout_w * 0.062).clamp(LEFT_MIN, LEFT_MAX);
             let right = (layout_w * 0.033).clamp(26., 52.);
             let width = (layout_w - left - right).max(48.);
-            let viewport_w = ((window.viewport_size().width.as_f32() / 16.).round() * 16.).max(80.);
-            let (current_base, neighbor_base) = match self.titled {
-                true => (
-                    (layout_w * 0.095).clamp(22., 42.),
-                    (layout_w * 0.075).clamp(18., 30.),
-                ),
-                false => (
-                    (viewport_w * 0.031).clamp(34., 42.),
-                    (viewport_w * 0.022).clamp(26., 30.),
-                ),
-            };
-            let current_size = (((current_base * self.scale) / 0.5).round() * 0.5).clamp(12., 84.);
+            let current_size =
+                (((fan_current * self.scale) / 0.5).round() * 0.5).clamp(12., 84.);
             let neighbor_size =
-                (((neighbor_base * self.scale) / 0.5).round() * 0.5).clamp(10., 62.);
-            let focus = focus_of(stage_h, current_size, neighbor_size);
+                (((fan_neighbor * self.scale) / 0.5).round() * 0.5).clamp(10., 62.);
+            let focus = (fan_gap * self.scale).max(1.);
             self.focus_px = focus;
             let faces = glyphs::faces(cx);
             if faces.generation != self.generation {
@@ -1008,9 +1007,13 @@ impl Render for FanLyrics {
             let text_system = window.text_system().clone();
             let last = len - 1;
             let display = self.display.clamp(0., last as f32);
-            let range = window_range(display, stage_h, focus, len);
+            let (list_current, list_neighbor, list_gap) =
+                lyric_row_metrics(self.titled, self.scale, &theme);
+            let list_pitch = (list_current + list_neighbor) * ui::LEADING / 2. + list_gap;
+            let spacing = focus * fan_mix + list_pitch * (1. - fan_mix);
+            let range = window_range(display, stage_h, spacing.max(1.), len);
             let start = range.start;
-            let mut rows: Vec<(usize, Rc<LinePlan>)> = Vec::with_capacity(range.len());
+            let mut rows: Vec<(usize, Rc<LinePlan>, f32, f32)> = Vec::with_capacity(range.len());
             for index in range {
                 let plan = self.plan(
                     &lines[index].text,
@@ -1019,29 +1022,48 @@ impl Render for FanLyrics {
                     &faces,
                     &text_system,
                 );
-                rows.push((index, plan));
-            }
-            let counts: Vec<f32> = rows
-                .iter()
-                .map(|(_, plan)| plan.rows.len() as f32)
-                .collect();
-            let floor = display.floor() as usize;
-            let ceil = (floor + 1).min(last);
-            let share = display - floor as f32;
-            let pivot = point(stage.origin.x + px(left), stage.origin.y + px(stage_h / 2.));
-            for (index, plan) in rows {
-                // 焦点在两行之间挪动时，每一段位置在两种排布之间按比例插值，整扇连续。
-                let from = distance(index, floor, &|k: usize| counts[k - start]);
-                let to = distance(index, ceil, &|k: usize| counts[k - start]);
-                let slot = from + (to - from) * share;
-                let pose = Pose::of(slot, focus, fan_mix);
-                let emphasis = Emphasis::of(slot, fan_mix);
                 // 缩过字号的行按自己缩过的尺寸算邻行的比例，免得长句到邻行时小得看不清。
                 let ratio = match plan.size < current_size {
                     true => (neighbor_size / plan.size).clamp(neighbor_size / current_size, 1.),
                     false => neighbor_size / current_size,
                 };
-                let scale = ratio + (1. - ratio) * emphasis.grow;
+                let fan_scale = match index == current {
+                    true => 1.,
+                    false => ratio,
+                };
+                // 压平时缩回默认歌词页的字号；路径只缩放，不重新栅格化。
+                let list_target = match index == current {
+                    true => list_current,
+                    false => list_neighbor,
+                };
+                let list_scale = (list_target / plan.size).min(1.);
+                let scale = list_scale + (fan_scale - list_scale) * fan_mix;
+                rows.push((index, plan, scale, list_scale));
+            }
+            // 压平后的列表按每一行自己的高度、以歌词页默认行间距堆叠；显示位置在两行之间
+            // 移动时只平移整摞列表，行与行之间不会重叠。
+            let heights: Vec<f32> = rows
+                .iter()
+                .map(|(_, plan, _, list_scale)| plan.height() * list_scale)
+                .collect();
+            let base = display.floor() as usize;
+            let ceil = (display.ceil() as usize).min(last);
+            let base_pos = base.saturating_sub(start).min(rows.len().saturating_sub(1));
+            let ceil_pos = ceil.saturating_sub(start).min(rows.len().saturating_sub(1));
+            let (centers, anchor) =
+                list_offsets(&heights, base_pos, ceil_pos, display - base as f32, list_gap);
+            self.focus_px = spacing;
+            let pivot = point(stage.origin.x + px(left), stage.origin.y + px(stage_h / 2.));
+            for (position, (index, plan, scale, _)) in rows.into_iter().enumerate() {
+                let slot = index as f32 - display;
+                let pose = Pose::of(
+                    slot,
+                    focus,
+                    centers[position] - anchor,
+                    fan_mix,
+                    fan_angle,
+                    fan_arc,
+                );
                 let center = stage_h / 2. + pose.y;
                 let half = plan.height() * scale / 2.;
                 let (up, down) = span(half, plan.width() * scale, pose.rot);
@@ -1049,17 +1071,50 @@ impl Render for FanLyrics {
                 if center - up > stage_h || center + down < 0. {
                     continue;
                 }
-                let mut alpha = emphasis.alpha;
-                if browsing && index == current {
-                    alpha = alpha.max(PLAYING_MIN * (1. - fan_mix));
-                }
-                if !effects() {
-                    alpha *= smoothstep(0., fade, center - up)
-                        * smoothstep(0., fade, stage_h - center - down);
-                }
+                let alpha = match index == current {
+                    true => 1.,
+                    false => alpha_of(slot, fan_mix, fan_opacity),
+                };
+                let alpha = match effects() {
+                    true => alpha,
+                    false => {
+                        alpha
+                            * smoothstep(0., fade, center - up)
+                            * smoothstep(0., fade, stage_h - center - down)
+                    }
+                };
                 if alpha <= 0.004 {
                     continue;
                 }
+                let blur = match index == current {
+                    true => 0.,
+                    false => (fan_blur * slot.abs() * fan_mix).min(16.),
+                };
+                let (sin, cos) = pose.rot.sin_cos();
+                let width_scaled = width * scale;
+                let (mut min_x, mut max_x, mut min_y, mut max_y) =
+                    (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+                for (corner_x, corner_y) in [
+                    (0., -half),
+                    (width_scaled, -half),
+                    (width_scaled, half),
+                    (0., half),
+                ] {
+                    let x = left + pose.x + corner_x * cos - corner_y * sin;
+                    let y = stage_h / 2. + pose.y + corner_x * sin + corner_y * cos;
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+                let pad = blur + PAD_X;
+                let bounds = Bounds::new(
+                    point(stage.origin.x + px(min_x - pad), stage.origin.y + px(min_y - pad)),
+                    Size::new(
+                        px((max_x - min_x) + pad * 2.),
+                        px((max_y - min_y) + pad * 2.),
+                    ),
+                );
                 hits.push(Hit {
                     index,
                     left,
@@ -1068,7 +1123,7 @@ impl Render for FanLyrics {
                     height: half * 2.,
                     rot: pose.rot,
                     anchor_x: left,
-                    anchor_y: center,
+                    anchor_y: stage_h / 2.,
                     x_comp: pose.x,
                     y_comp: pose.y,
                 });
@@ -1077,7 +1132,9 @@ impl Render for FanLyrics {
                     scale,
                     pose,
                     pivot,
+                    bounds,
                     color: theme.foreground.opacity(alpha),
+                    blur: px(blur),
                     away: slot.abs(),
                 });
             }
@@ -1093,14 +1150,13 @@ impl Render for FanLyrics {
 mod tests {
     use super::*;
 
-    /// 字号缩放随离焦点的距离走：焦点行是 1，交接完之后是小字的比例。
-    fn scale_at(slot: f32, ratio: f32) -> f32 {
-        ratio + (1. - ratio) * Emphasis::of(slot, 1.).grow
+    fn angle() -> f32 {
+        6f32.to_radians()
     }
 
     #[test]
     fn the_sung_line_rests_at_the_arc_origin() {
-        let pose = Pose::of(0., 112., 1.);
+        let pose = Pose::of(0., 112., 60., 1., angle(), 1.);
         assert_eq!(
             pose,
             Pose {
@@ -1113,66 +1169,49 @@ mod tests {
 
     #[test]
     fn each_row_turns_six_degrees_along_the_arc() {
-        let pose = Pose::of(1., 112., 1.);
+        let pose = Pose::of(1., 112., 60., 1., angle(), 1.);
         assert!((pose.y - 112.).abs() < 0.01);
         assert!((pose.rot.to_degrees() - 6.).abs() < 0.001);
         // 近处的行照着圆弧走。
-        let round = -(112. / ROW_ANGLE_RAD.sin()) * (1. - ROW_ANGLE_RAD.cos());
+        let round = -(112. / angle().sin()) * (1. - angle().cos());
         assert!((pose.x - round).abs() < 0.2, "{pose:?} vs {round}");
-        let far = Pose::of(5., 112., 1.);
+        let far = Pose::of(5., 112., 60., 1., angle(), 1.);
         assert!((far.rot.to_degrees() - 30.).abs() < 0.001);
         assert!((far.y - 536.).abs() < 1.);
     }
 
     #[test]
-    fn the_arc_never_carries_a_row_past_the_left_margin() {
-        for slot in 1..=40 {
-            let pose = Pose::of(slot as f32, 112., 1.);
-            assert!(pose.x >= -SHIFT_CAP, "{slot}: {pose:?}");
-            assert!(pose.x < 0.);
-        }
-        // 圆弧本身在第五行就带出去一百四十多像素，这里压回到二十四以内。
-        assert!(Pose::of(5., 112., 1.).x > -24.01);
-        assert!(Pose::of(5., 112., 1.).x < -23.);
-        assert!(Pose::of(10., 112., 1.).x <= Pose::of(5., 112., 1.).x);
+    fn the_arc_uses_the_example_circle() {
+        let radius = 112. / angle().sin();
+        let fifth = -(radius * (1. - (5. * angle()).cos()));
+        let far = Pose::of(5., 112., 60., 1., angle(), 1.);
+        assert!((far.x - fifth).abs() < 0.1, "{far:?} vs {fifth}");
+        assert!(far.x < -140.);
     }
 
     #[test]
-    fn flattening_returns_to_a_plain_list() {
-        let pose = Pose::of(2., 112., 0.);
+    fn flattening_uses_the_default_list_pitch() {
+        let pose = Pose::of(2., 112., 120., 0., angle(), 1.);
         assert_eq!(
             pose,
             Pose {
                 x: 0.,
-                y: 224.,
+                y: 120.,
                 rot: 0.
             }
         );
-        assert!((Emphasis::of(2., 0.).alpha - 0.58).abs() < 0.001);
     }
 
     #[test]
-    fn the_focus_line_hands_over_to_its_neighbours_within_a_row() {
-        let focus = Emphasis::of(0., 1.);
-        assert_eq!((focus.grow, focus.alpha), (1., 1.));
-        let near = Emphasis::of(1., 1.);
-        assert_eq!(near.grow, 0.);
-        assert!((near.alpha - 0.58).abs() < 0.001);
-        assert!((Emphasis::of(5., 1.).alpha - 0.28).abs() < 0.001);
-        // 扇形里远处的行更淡，压平的列表里每行一样亮。
-        assert!((Emphasis::of(5., 0.).alpha - 0.58).abs() < 0.001);
-
-        let ratio = 30. / 42.;
-        assert!((scale_at(0., ratio) - 1.).abs() < 0.001);
-        assert!((scale_at(1., ratio) - ratio).abs() < 0.001);
-        // 交接完之后字号不再变，行与行之间就不会突然一跳。
-        assert!((scale_at(HANDOFF, ratio) - ratio).abs() < 0.001);
-        assert!((scale_at(3., ratio) - ratio).abs() < 0.001);
-        // 交接途中一路变小，且正负两侧对称。
-        assert!(scale_at(0.2, ratio) > scale_at(0.4, ratio));
-        assert!(scale_at(0.4, ratio) > scale_at(0.7, ratio));
-        assert_eq!(scale_at(-0.4, ratio), scale_at(0.4, ratio));
-        assert_eq!(Emphasis::of(-2., 1.), Emphasis::of(2., 1.));
+    fn neighbours_fade_by_distance_like_the_example() {
+        let falloff = 0.25;
+        assert_eq!(alpha_of(0., 1., falloff), 1.);
+        assert!((alpha_of(1., 1., falloff) - 0.75).abs() < 0.001);
+        assert!((alpha_of(3., 1., falloff) - 0.25).abs() < 0.001);
+        assert!((alpha_of(5., 1., falloff) - 0.05).abs() < 0.001);
+        // 压平的列表里每行一样亮。
+        assert!((alpha_of(5., 0., falloff) - 0.4).abs() < 0.001);
+        assert_eq!(alpha_of(-2., 1., falloff), alpha_of(2., 1., falloff));
     }
 
     #[test]
@@ -1184,13 +1223,6 @@ mod tests {
         assert_eq!(window_range(0., 700., 112., 0), 0..0);
         // 高舞台多留几行，但不越过弧线转过直角之前。
         assert_eq!(window_range(30., 3000., 112., 100), 16..45);
-    }
-
-    #[test]
-    fn focus_keeps_line_spacing_and_the_stage_share() {
-        assert_eq!(focus_of(600., 42., 30.), 112.);
-        assert_eq!(focus_of(300., 42., 30.), 83.);
-        assert_eq!(focus_of(100., 42., 30.), 83.);
     }
 
     #[test]
@@ -1211,45 +1243,27 @@ mod tests {
     }
 
     #[test]
-    fn a_line_folded_in_two_takes_the_room_of_two() {
-        let counts = [1., 2., 1., 1.];
-        let rows = |k: usize| counts[k];
-        assert_eq!(distance(0, 0, &rows), 0.);
-        assert_eq!(distance(1, 0, &rows), 1.5);
-        assert_eq!(distance(2, 0, &rows), 3.);
-        assert_eq!(distance(3, 0, &rows), 4.);
-        assert_eq!(distance(0, 2, &rows), -3.);
-        assert_eq!(distance(1, 2, &rows), -1.5);
-        assert_eq!(distance(3, 2, &rows), 1.);
-    }
-
-    #[test]
-    fn slots_run_continuously_through_a_line_change() {
-        // 第二行折成了两段：焦点从它身上经过时，别的行的位置也得连续地挪。
-        let counts = [1., 2., 1., 1.];
-        let slot = |index: usize, display: f32| {
-            let floor = display.floor() as usize;
-            let ceil = (floor + 1).min(counts.len() - 1);
-            let rows = |k: usize| counts[k];
-            let from = distance(index, floor, &rows);
-            let to = distance(index, ceil, &rows);
-            from + (to - from) * (display - floor as f32)
-        };
-        for crossing in 1..counts.len() {
-            for index in 0..counts.len() {
-                let below = slot(index, crossing as f32 - 0.001);
-                let above = slot(index, crossing as f32 + 0.001);
-                assert!((below - above).abs() < 0.01, "{index}: {below} -> {above}");
-            }
+    fn flattened_rows_keep_the_default_gap_and_never_overlap() {
+        let heights = [40., 100., 40.];
+        let (centers, anchor) = list_offsets(&heights, 0, 1, 0.5, 20.);
+        assert_eq!(centers, vec![0., 90., 180.]);
+        assert_eq!(anchor, 45.);
+        let ys: Vec<f32> = centers.iter().map(|center| center - anchor).collect();
+        assert_eq!(ys, [-45., 45., 135.]);
+        // 相邻中心至少隔开两个字身的一半，再加默认行间距。
+        for pair in 0..heights.len() - 1 {
+            let least = (heights[pair] + heights[pair + 1]) / 2. + 20.;
+            assert!(centers[pair + 1] - centers[pair] >= least - 0.001);
         }
-        assert!((slot(1, 1.)).abs() < 0.001);
-        assert!((slot(0, 1.) + 1.5).abs() < 0.001);
-        // 每一行离焦点越来越远，没有两行叠在一起。
-        let slots = [0, 1, 2, 3].map(|index| slot(index, 0.5));
-        assert!(
-            slots.windows(2).all(|pair| pair[1] - pair[0] >= 0.99),
-            "{slots:?}"
-        );
+        // 跨过一行时列表连续，不会跳。
+        let (before_centers, before_anchor) = list_offsets(&heights, 0, 1, 0.999, 20.);
+        let (after_centers, after_anchor) = list_offsets(&heights, 1, 2, 0.001, 20.);
+        let row_one_before = before_centers[1] - before_anchor;
+        let row_one_after = after_centers[1] - after_anchor;
+        assert!((row_one_before - row_one_after).abs() < 0.2);
+        let row_two_before = before_centers[2] - before_anchor;
+        let row_two_after = after_centers[2] - after_anchor;
+        assert!((row_two_before - row_two_after).abs() < 0.2);
     }
 
     #[test]
@@ -1290,19 +1304,6 @@ mod tests {
             px(70. + 100. * 0.4f32.sin()),
         );
         assert!(rotated.holds(center));
-    }
-
-    #[test]
-    fn a_rotated_block_stays_clear_of_the_left_edge_of_the_stage() {
-        // 左缘至少留 `LEFT_MIN`：弧线的左移加上字身转出去的角都装得下，字不会被切。
-        for slot in 0..=14 {
-            let pose = Pose::of(slot as f32, 112., 1.);
-            let scale = scale_at(slot as f32, 30. / 42.);
-            // 折成两段的字身转出去的角最长；留白里没有墨迹，算左缘时去掉。
-            let half = (2. * 42. * LINE_HEIGHT_RATIO / 2. - PAD_Y) * scale;
-            let leftmost = LEFT_MIN + pose.x - half * pose.rot.sin().abs();
-            assert!(leftmost > 0., "{slot}: {leftmost}");
-        }
     }
 
     #[cfg(target_os = "windows")]
@@ -1390,7 +1391,9 @@ mod tests {
                         rot,
                     },
                     pivot,
+                    bounds: Bounds::default(),
                     color: gpui::white(),
+                    blur: px(0.),
                     away: 1.,
                 };
                 let path = path_of(&line).expect("the row turns into a path");

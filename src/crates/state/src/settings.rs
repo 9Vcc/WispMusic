@@ -346,6 +346,20 @@ const DEFAULT_LYRICS_SCALE: f32 = 1.;
 const DEFAULT_STARTUP: &str = "home";
 /// "Whatever the platform uses".
 pub const SYSTEM_FONT: &str = "auto";
+pub const FAN_ANGLE_MIN: f32 = 2.;
+pub const FAN_ANGLE_MAX: f32 = 12.;
+pub const FAN_GAP_MIN: f32 = 64.;
+pub const FAN_GAP_MAX: f32 = 180.;
+pub const FAN_CURRENT_PX_MIN: f32 = 24.;
+pub const FAN_CURRENT_PX_MAX: f32 = 64.;
+pub const FAN_NEIGHBOR_PX_MIN: f32 = 18.;
+pub const FAN_NEIGHBOR_PX_MAX: f32 = 48.;
+pub const FAN_ARC_SCALE_MIN: f32 = 0.3;
+pub const FAN_ARC_SCALE_MAX: f32 = 1.5;
+pub const FAN_OPACITY_FALLOFF_MAX: f32 = 0.5;
+pub const FAN_BLUR_MAX: f32 = 4.;
+pub const FAN_SCROLL_MS_MIN: f32 = 200.;
+pub const FAN_SCROLL_MS_MAX: f32 = 900.;
 /// Every lyrics source Wisp knows by the name its provider reports, in the order a fresh
 /// install prefers them. Only the three Wisp ships remain: the vendored sources for the
 /// services Wisp no longer streams cannot answer, and a source that is offered but never
@@ -483,6 +497,22 @@ struct Values {
     stroke_lyrics: bool,
     /// 扇形歌词动效：当前句停在弧线右端，上下邻句沿 6° 展开。
     fan_lyrics: bool,
+    /// 扇形歌词每行的圆心角（度）。
+    fan_angle_deg: f32,
+    /// 扇形行距（逻辑像素）。
+    fan_gap_px: f32,
+    /// 当前句字号（逻辑像素）。
+    fan_current_px: f32,
+    /// 邻句字号（逻辑像素）。
+    fan_neighbor_px: f32,
+    /// 弧线弯曲倍率。
+    fan_arc_scale: f32,
+    /// 每远一行淡多少，和示例网页一致。
+    fan_opacity_falloff: f32,
+    /// 每远一行模糊多少像素。
+    fan_blur_px: f32,
+    /// 单次滚动归位的时长（毫秒）。
+    fan_scroll_ms: f32,
     /// 桌面歌词悬浮窗口是否开启。
     desktop_lyrics: bool,
     /// 桌面歌词字号（逻辑像素）。
@@ -831,6 +861,14 @@ impl Default for Values {
             gap_dots_lyrics: false,
             stroke_lyrics: false,
             fan_lyrics: false,
+            fan_angle_deg: 6.,
+            fan_gap_px: 96.,
+            fan_current_px: 42.,
+            fan_neighbor_px: 30.,
+            fan_arc_scale: 1.,
+            fan_opacity_falloff: 0.25,
+            fan_blur_px: 2.,
+            fan_scroll_ms: 440.,
             desktop_lyrics: false,
             desktop_lyrics_font_size: 40.,
             desktop_lyrics_vertical: false,
@@ -1515,6 +1553,50 @@ impl AppSettings {
 
     pub fn fan_lyrics(&self) -> bool {
         self.values.fan_lyrics
+    }
+
+    pub fn fan_angle_deg(&self) -> f32 {
+        self.values
+            .fan_angle_deg
+            .clamp(FAN_ANGLE_MIN, FAN_ANGLE_MAX)
+    }
+
+    pub fn fan_gap_px(&self) -> f32 {
+        self.values.fan_gap_px.clamp(FAN_GAP_MIN, FAN_GAP_MAX)
+    }
+
+    pub fn fan_current_px(&self) -> f32 {
+        self.values
+            .fan_current_px
+            .clamp(FAN_CURRENT_PX_MIN, FAN_CURRENT_PX_MAX)
+    }
+
+    pub fn fan_neighbor_px(&self) -> f32 {
+        self.values
+            .fan_neighbor_px
+            .clamp(FAN_NEIGHBOR_PX_MIN, FAN_NEIGHBOR_PX_MAX)
+    }
+
+    pub fn fan_arc_scale(&self) -> f32 {
+        self.values
+            .fan_arc_scale
+            .clamp(FAN_ARC_SCALE_MIN, FAN_ARC_SCALE_MAX)
+    }
+
+    pub fn fan_opacity_falloff(&self) -> f32 {
+        self.values
+            .fan_opacity_falloff
+            .clamp(0., FAN_OPACITY_FALLOFF_MAX)
+    }
+
+    pub fn fan_blur_px(&self) -> f32 {
+        self.values.fan_blur_px.clamp(0., FAN_BLUR_MAX)
+    }
+
+    pub fn fan_scroll_ms(&self) -> f32 {
+        self.values
+            .fan_scroll_ms
+            .clamp(FAN_SCROLL_MS_MIN, FAN_SCROLL_MS_MAX)
     }
 
     /// 当前生效的歌词动效。
@@ -2359,6 +2441,50 @@ impl AppSettings {
         if fan {
             self.values.stroke_lyrics = false;
         }
+        self.schedule_save(cx);
+    }
+
+    pub fn set_fan_angle_deg(&mut self, value: f32, cx: &mut Context<Self>) {
+        self.values.fan_angle_deg = value.clamp(FAN_ANGLE_MIN, FAN_ANGLE_MAX);
+        self.schedule_save(cx);
+    }
+
+    pub fn set_fan_gap_px(&mut self, value: f32, cx: &mut Context<Self>) {
+        self.values.fan_gap_px = value.clamp(FAN_GAP_MIN, FAN_GAP_MAX);
+        self.schedule_save(cx);
+    }
+
+    pub fn set_fan_current_px(&mut self, value: f32, cx: &mut Context<Self>) {
+        self.values.fan_current_px =
+            value.clamp(FAN_CURRENT_PX_MIN, FAN_CURRENT_PX_MAX);
+        self.schedule_save(cx);
+    }
+
+    pub fn set_fan_neighbor_px(&mut self, value: f32, cx: &mut Context<Self>) {
+        self.values.fan_neighbor_px =
+            value.clamp(FAN_NEIGHBOR_PX_MIN, FAN_NEIGHBOR_PX_MAX);
+        self.schedule_save(cx);
+    }
+
+    pub fn set_fan_arc_scale(&mut self, value: f32, cx: &mut Context<Self>) {
+        self.values.fan_arc_scale = value.clamp(FAN_ARC_SCALE_MIN, FAN_ARC_SCALE_MAX);
+        self.schedule_save(cx);
+    }
+
+    pub fn set_fan_opacity_falloff(&mut self, value: f32, cx: &mut Context<Self>) {
+        self.values.fan_opacity_falloff =
+            value.clamp(0., FAN_OPACITY_FALLOFF_MAX);
+        self.schedule_save(cx);
+    }
+
+    pub fn set_fan_blur_px(&mut self, value: f32, cx: &mut Context<Self>) {
+        self.values.fan_blur_px = value.clamp(0., FAN_BLUR_MAX);
+        self.schedule_save(cx);
+    }
+
+    pub fn set_fan_scroll_ms(&mut self, value: f32, cx: &mut Context<Self>) {
+        self.values.fan_scroll_ms =
+            value.clamp(FAN_SCROLL_MS_MIN, FAN_SCROLL_MS_MAX);
         self.schedule_save(cx);
     }
 
@@ -3919,6 +4045,14 @@ mod tests {
         assert!(!values.gap_dots_lyrics);
         assert!(!values.stroke_lyrics);
         assert!(!values.fan_lyrics);
+        assert_eq!(values.fan_angle_deg, 6.);
+        assert_eq!(values.fan_gap_px, 96.);
+        assert_eq!(values.fan_current_px, 42.);
+        assert_eq!(values.fan_neighbor_px, 30.);
+        assert_eq!(values.fan_arc_scale, 1.);
+        assert_eq!(values.fan_opacity_falloff, 0.25);
+        assert_eq!(values.fan_blur_px, 2.);
+        assert_eq!(values.fan_scroll_ms, 440.);
         assert!(!values.parallax_lyrics);
         assert_eq!(values.lyrics_motion_preset, LyricMotionPreset::Wisp);
 
