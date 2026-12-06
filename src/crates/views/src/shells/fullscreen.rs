@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, AnyView, App, Bounds, ClickEvent, Context, Corners, Entity, FocusHandle,
     FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, Render, ScrollEvent, SharedString, SpringConfig, SpringState,
-    Task, TextShadow,
+    Task, TextShadow, AnimationExt as _,
 };
 use gpui::{Div, ElementId, Window, anchored, canvas, deferred, div, phi, point, px, svg};
 use i18n::t;
@@ -150,6 +150,8 @@ pub struct FullscreenView {
     revision: usize,
     track_menu: ItemMenu,
     context_menu: Option<(music::Track, Point<Pixels>)>,
+    /// 扇形参数弹窗打开的窗口坐标；只有扇形动效时才有内容。
+    fan_panel: Option<Point<Pixels>>,
     last_moved: Instant,
     /// Where the pointer was when it last woke the controls, which motion is measured from.
     last_pos: Option<Point<Pixels>>,
@@ -284,6 +286,7 @@ impl FullscreenView {
             revision: 0,
             track_menu: ItemMenu::new(playlist_scrollbar, cx),
             context_menu: None,
+            fan_panel: None,
             last_moved: Instant::now(),
             last_pos: None,
             inside: true,
@@ -487,6 +490,7 @@ impl FullscreenView {
             || self.volume.held
             || self.pending.is_some()
             || self.context_menu.is_some()
+            || self.fan_panel.is_some()
             || CardMenu::open(cx)
             || (self.panel.is_some() && self.aside.read(cx).menu_open())
     }
@@ -1370,11 +1374,20 @@ impl FullscreenView {
                     })
                 })
                 .child(
-                    // svg 才能按 text_color 着色，img 会把图标当成位图（永远黑色）。
-                    svg()
-                        .path(icons::path(icon))
-                        .size(px(20.))
-                        .text_color(gpui::white()),
+                    // 图标换档时按新 id 重新入场，淡入并轻微放大，不会硬切。
+                    div()
+                        .with_animation(
+                            SharedString::from(format!("{id}:{icon}")),
+                            Motion::Quick.animation(),
+                            |this, t| this.opacity(0.25 + 0.75 * t),
+                        )
+                        .child(
+                            // svg 才能按 text_color 着色，img 会把图标当成位图（永远黑色）。
+                            svg()
+                                .path(icons::path(icon))
+                                .size(px(20.))
+                                .text_color(gpui::white()),
+                        ),
                 )
                 .tip_label(hint, Perch::Trailing);
             growing(button, &key, LYRIC_TOOL_GROW, window, cx)
@@ -1416,7 +1429,6 @@ impl FullscreenView {
                     // 歌词动效并成一键轮换：默认 → 逐笔 → 扇形 → 默认。图标跟着当前档位走，
                     // 开着动效时点上一个白点；提示说的是再点一下会轮到哪一档。
                     .child({
-                        let settings = self.settings.clone();
                         let icon = match effect {
                             LyricEffect::Plain => "icons/text-select.svg",
                             LyricEffect::Stroke => "icons/pencil.svg",
@@ -1427,11 +1439,45 @@ impl FullscreenView {
                             LyricEffect::Fan => t!("lyric-fan-enable"),
                             LyricEffect::Plain => t!("lyric-fan-disable"),
                         };
-                        let button =
-                            tool("lyric-tool-effect", icon, hint).on_click(move |_, _, cx| {
+                        let hint = match effect {
+                            LyricEffect::Fan => SharedString::from(format!(
+                                "{} · {}",
+                                t!("lyric-fan-tune"),
+                                hint
+                            )),
+                            _ => hint,
+                        };
+                        let fan = effect == LyricEffect::Fan;
+                        let me = me.clone();
+                        let click_me = me.clone();
+                        let right_me = me.clone();
+                        let button = tool("lyric-tool-effect", icon, hint)
+                            .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
-                                settings.update(cx, |settings, cx| settings.cycle_lyric_effect(cx));
-                            });
+                                click_me
+                                    .update(cx, |this, cx| {
+                                        this.settings.update(cx, |settings, cx| {
+                                            settings.cycle_lyric_effect(cx)
+                                        });
+                                        this.fan_panel = None;
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            })
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                move |event: &MouseDownEvent, _, cx| {
+                                    if fan {
+                                        cx.stop_propagation();
+                                        right_me
+                                            .update(cx, |this, cx| {
+                                                this.fan_panel = Some(event.position);
+                                                cx.notify();
+                                            })
+                                            .ok();
+                                    }
+                                },
+                            );
                         div().relative().child(button).when(effect != LyricEffect::Plain, |this| {
                             this.child(
                                 div()
@@ -1526,6 +1572,258 @@ impl FullscreenView {
 
     /// [wisp] 歌词版本对话框（对照原版的双栏浮窗）：左列候选卡（标题、来源、
     /// 时长、使用中标记），右列选中候选的歌词预览；底部应用 / 恢复自动。
+    fn fan_tuning_row(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        value: f32,
+        step: f32,
+        min: f32,
+        max: f32,
+        shown: fn(f32) -> String,
+        apply: fn(&mut AppSettings, f32, &mut Context<AppSettings>),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = *cx.theme();
+        let snap = |value: f32| ((value / step).round() * step).clamp(min, max);
+        let adjust = |suffix: &'static str,
+                      icon: &'static str,
+                      delta: f32| {
+            let wanted = snap(value + delta);
+            Button::new(SharedString::from(format!("{id}-{suffix}")))
+                .ghost()
+                .small()
+                .icon(icon)
+                .name(i18n::lookup(title, None))
+                .disabled((wanted - value).abs() < step * 0.01)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.settings
+                        .update(cx, |settings, cx| apply(settings, wanted, cx));
+                    cx.notify();
+                }))
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .text_color(theme.popover_foreground.opacity(0.82))
+                    .child(i18n::lookup(title, None)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(adjust("down", "icons/minus.svg", -step))
+                    .child(
+                        div()
+                            .min_w(px(58.))
+                            .text_center()
+                            .font_features(tabular())
+                            .text_color(theme.popover_foreground)
+                            .child(SharedString::from(shown(value))),
+                    )
+                    .child(adjust("up", "icons/plus.svg", step)),
+            )
+            .into_any_element()
+    }
+
+    /// 扇形动效切换键右键打开的弹窗：与设置页原参数相同，直接改当前播放器的设置。
+    fn fan_tuning(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = *cx.theme();
+        let (angle, gap, current, neighbor, arc, opacity, blur, scroll) = {
+            let settings = self.settings.read(cx);
+            (
+                settings.fan_angle_deg(),
+                settings.fan_gap_px(),
+                settings.fan_current_px(),
+                settings.fan_neighbor_px(),
+                settings.fan_arc_scale(),
+                settings.fan_opacity_falloff(),
+                settings.fan_blur_px(),
+                settings.fan_scroll_ms(),
+            )
+        };
+
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.popover_foreground)
+                    .child(t!("settings-group-fan-lyrics")),
+            )
+            .child(
+                Button::new("fan-tuning-close")
+                    .ghost()
+                    .small()
+                    .icon("icons/x.svg")
+                    .name(t!("common-dismiss"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.fan_panel = None;
+                        cx.notify();
+                    })),
+            );
+
+        div()
+            .w(px(294.))
+            .flex()
+            .flex_col()
+            .gap(px(9.))
+            .p(px(12.))
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .shadow_lg()
+            .text_size(px(12.))
+            .child(header)
+            .child(self.fan_tuning_row(
+                "fan-angle",
+                "settings-fan-angle",
+                angle,
+                1.,
+                state::FAN_ANGLE_MIN,
+                state::FAN_ANGLE_MAX,
+                |value| format!("{}°", value.round() as i32),
+                AppSettings::set_fan_angle_deg,
+                cx,
+            ))
+            .child(self.fan_tuning_row(
+                "fan-gap",
+                "settings-fan-gap",
+                gap,
+                4.,
+                state::FAN_GAP_MIN,
+                state::FAN_GAP_MAX,
+                |value| format!("{}px", value.round() as i32),
+                AppSettings::set_fan_gap_px,
+                cx,
+            ))
+            .child(self.fan_tuning_row(
+                "fan-current",
+                "settings-fan-current-size",
+                current,
+                1.,
+                state::FAN_CURRENT_PX_MIN,
+                state::FAN_CURRENT_PX_MAX,
+                |value| format!("{}px", value.round() as i32),
+                AppSettings::set_fan_current_px,
+                cx,
+            ))
+            .child(self.fan_tuning_row(
+                "fan-neighbor",
+                "settings-fan-neighbor-size",
+                neighbor,
+                1.,
+                state::FAN_NEIGHBOR_PX_MIN,
+                state::FAN_NEIGHBOR_PX_MAX,
+                |value| format!("{}px", value.round() as i32),
+                AppSettings::set_fan_neighbor_px,
+                cx,
+            ))
+            .child(self.fan_tuning_row(
+                "fan-arc",
+                "settings-fan-arc",
+                arc,
+                0.05,
+                state::FAN_ARC_SCALE_MIN,
+                state::FAN_ARC_SCALE_MAX,
+                |value| format!("{}%", (value * 100.).round() as i32),
+                AppSettings::set_fan_arc_scale,
+                cx,
+            ))
+            .child(self.fan_tuning_row(
+                "fan-opacity",
+                "settings-fan-opacity",
+                opacity,
+                0.01,
+                0.,
+                state::FAN_OPACITY_FALLOFF_MAX,
+                |value| format!("{}%", (value * 100.).round() as i32),
+                AppSettings::set_fan_opacity_falloff,
+                cx,
+            ))
+            .child(self.fan_tuning_row(
+                "fan-blur",
+                "settings-fan-blur",
+                blur,
+                0.1,
+                0.,
+                state::FAN_BLUR_MAX,
+                |value| match value.fract() < 0.05 {
+                    true => format!("{}px", value.round() as i32),
+                    false => format!("{value:.1}px"),
+                },
+                AppSettings::set_fan_blur_px,
+                cx,
+            ))
+            .child(self.fan_tuning_row(
+                "fan-scroll",
+                "settings-fan-scroll",
+                scroll,
+                10.,
+                state::FAN_SCROLL_MS_MIN,
+                state::FAN_SCROLL_MS_MAX,
+                |value| format!("{}ms", value.round() as i32),
+                AppSettings::set_fan_scroll_ms,
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    fn fan_tuning_panel(
+        &self,
+        at: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let viewport = window.viewport_size();
+        let width = px(294.);
+        let height = px(366.);
+        let gap = px(12.);
+        let x = (at.x - width - px(18.))
+            .clamp(gap, (viewport.width - width - gap).max(gap));
+        let y = (at.y - height / 2.).clamp(gap, (viewport.height - height - gap).max(gap));
+        let panel = self.fan_tuning(cx);
+
+        deferred(
+            anchored().position(Point::default()).child(
+                div()
+                    .relative()
+                    .w(viewport.width)
+                    .h(viewport.height)
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .id("fan-tuning-scrim")
+                            .on_any_mouse_down(cx.listener(|this, _, _, cx| {
+                                this.fan_panel = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(x)
+                            .top(y)
+                            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                            .child(panel),
+                    ),
+            ),
+        )
+        .into_any_element()
+    }
+
     fn version_dialog_panel(&self, _window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let lyrics = self.lyrics.read(cx);
@@ -2795,6 +3093,9 @@ impl Render for FullscreenView {
             })
             .when(self.version_dialog, |this| {
                 this.child(self.version_dialog_panel(window, cx))
+            })
+            .when_some(self.fan_panel, |this, at| {
+                this.child(self.fan_tuning_panel(at, window, cx))
             })
             .when(!self.awake && self.on_show, |this| {
                 this.child(self.dormant(cx))

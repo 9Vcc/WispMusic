@@ -587,20 +587,16 @@ fn paint_line(line: &PaintLine, window: &mut Window) {
                 continue;
             }
             if let Ok(path) = path_of_row(line, *row, outline) {
-                let color: gpui::Background = match *fill >= 0.999 {
-                    true => line.karaoke_color.into(),
-                    false => {
-                        // 和默认歌词一样，换色边是一段柔和的横向渐变。
-                        let width = outline.width().max(1.);
-                        let fade = (line.plan.size * 1.2 / width).clamp(0.02, 0.8);
-                        let stop = fill.clamp(0., 1.);
-                        linear_gradient(
-                            90.,
-                            linear_color_stop(line.karaoke_color, (stop - fade).max(0.)),
-                            linear_color_stop(line.karaoke_color.opacity(0.), (stop + fade).min(1.)),
-                        )
-                    }
-                };
+                // 和默认歌词一样，换色边始终是一段柔和的横向渐变；填满后也保留尾端的
+                // 柔边，不会在最后一帧突然整行变成纯色。
+                let width = outline.width().max(1.);
+                let fade = (line.plan.size * 1.2 / width).clamp(0.02, 0.8);
+                let stop = fill.clamp(0., 1.);
+                let color = linear_gradient(
+                    90.,
+                    linear_color_stop(line.karaoke_color, (stop - fade).max(0.)),
+                    linear_color_stop(line.karaoke_color.opacity(0.), (stop + fade).min(1.)),
+                );
                 window.paint_path(path, color);
             }
         }
@@ -1103,6 +1099,7 @@ impl Render for FanLyrics {
             fan_scroll,
             karaoke_on,
             cover_color,
+            apple_music,
         ) = {
             let settings = self.settings.read(cx);
             (
@@ -1116,6 +1113,7 @@ impl Render for FanLyrics {
                 settings.fan_scroll_ms(),
                 settings.karaoke_lyrics(),
                 settings.lyrics_cover_color(),
+                settings.lyrics_motion_preset() == state::LyricMotionPreset::AppleMusic,
             )
         };
         let karaoke_tint = match cover_color {
@@ -1184,9 +1182,11 @@ impl Render for FanLyrics {
                 let dt = now.duration_since(last).as_secs_f32().clamp(0., 0.032);
                 if dt > 0. {
                     // 轻微欠阻尼的弹簧：保留滚轮连续输入的速度，停手时只有一点回弹。
-                    let duration = (fan_scroll / 1000.).max(0.05);
-                    let omega = 4. / duration;
-                    let damping = 1.8;
+                    // Apple Music 预设改用该预设自己的临界弹簧，不那么弹。
+                    let (omega, damping) = match apple_music {
+                        true => ((170f32).sqrt(), 2.),
+                        false => ((4. / (fan_scroll / 1000.).max(0.05)), 1.8),
+                    };
                     let acceleration = (target - self.display) * omega * omega
                         - damping * omega * self.velocity;
                     self.velocity += acceleration * dt;
@@ -1220,7 +1220,11 @@ impl Render for FanLyrics {
                 .as_secs_f32()
                 .clamp(0., 0.05);
             self.fan_at = now;
-            let step = 1. - (-dt * 6.).exp();
+            let rate = match apple_music {
+                true => 9.,
+                false => 6.,
+            };
+            let step = 1. - (-dt * rate).exp();
             self.fan_mix += (fan_target - self.fan_mix) * step;
             window.request_animation_frame();
         } else {
@@ -1300,7 +1304,7 @@ impl Render for FanLyrics {
                     let fallback = lines.get(current + 1).map(|next| next.start);
                     match karaoke_ratio(&lines[current], position, fallback) {
                         Some(ratio) => {
-                            karaoke_running = ratio > 0.0005 && ratio < 0.9995;
+                            karaoke_running = ratio < 0.9995;
                             match rows
                             .iter()
                             .find(|(index, ..)| *index == current)

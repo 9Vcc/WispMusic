@@ -80,6 +80,7 @@ lyric-choose = Choose lyrics
 lyric-stroke-enable = Stroke lyric animation
 lyric-fan-enable = Fan lyric animation
 lyric-fan-disable = Back to default lyrics
+lyric-fan-tune = Right-click to tune the fan
 lyric-offset-back = Lyrics back 0.5s
 lyric-offset-forward = Lyrics forward 0.5s
 lyric-offset-reset = Reset offset

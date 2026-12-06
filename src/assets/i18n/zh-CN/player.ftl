@@ -77,6 +77,7 @@ lyric-choose = 选择歌词
 lyric-stroke-enable = 笔画歌词动效
 lyric-fan-enable = 扇形歌词动效
 lyric-fan-disable = 恢复默认歌词动效
+lyric-fan-tune = 右键调整扇形参数
 lyric-offset-back = 歌词后退 0.5s
 lyric-offset-forward = 歌词前进 0.5s
 lyric-offset-reset = 重置偏移
