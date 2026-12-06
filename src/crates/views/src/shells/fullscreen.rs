@@ -1676,7 +1676,7 @@ impl FullscreenView {
                                     false => format!("{raw}"),
                                 };
                                 input.update(cx, |input, cx| {
-                                    input.set_hint(i18n::lookup(title, None), cx);
+                                    input.set_hint(title, cx);
                                     input.set_text(text, cx);
                                     input.select_whole(cx);
                                     input.set_invalid(false, cx);
