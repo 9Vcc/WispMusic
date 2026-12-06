@@ -1962,6 +1962,14 @@ impl FullscreenView {
         )
     }
 
+    /// The narrow fullscreen bar's own height. It has a title strip and a controls row, so it
+    /// cannot borrow the player bar's height: a compact player row is shorter than what this
+    /// bar stacks.
+    fn narrow_bar_height(window: &Window, cx: &App) -> Pixels {
+        let theme = *cx.theme();
+        ui::snapped(theme.metrics.player_bar + theme.metrics.pad * 4., window)
+    }
+
     /// The bar along the bottom below `Room::Wide`, laid out the way the stacked player bar is: the
     /// cover and title with the transport at their end, then the seek bar with the play mode, the
     /// volume and the leave button. The pill floats above it. Its height is the player bar's, so
@@ -1975,7 +1983,7 @@ impl FullscreenView {
     ) -> impl IntoElement {
         let theme = *cx.theme();
         let transparent = self.settings.read(cx).player_bar_translucent();
-        let height = PlayerBar::strip_height(window, cx);
+        let height = Self::narrow_bar_height(window, cx);
         let dozing = |element: AnyElement, by: f32| {
             div()
                 .flex_none()
@@ -2000,6 +2008,10 @@ impl FullscreenView {
         );
         let speed = dozing(self.speed.clone().into_any_element(), hide);
         let lyrics = self.settings.read(cx).lyrics_enabled();
+        // The title strip already carries the track and the leave button is essential; the
+        // secondary toggles give way on a cramped bar before they push the seek or the leave
+        // button out of the window.
+        let cramped = window.viewport_size().width < px(800.);
         let leave = Button::new("leave-fullscreen")
             .ghost()
             .small()
@@ -2058,10 +2070,10 @@ impl FullscreenView {
                     .child(speed)
                     .child(mode)
                     .child(sound)
-                    .when(lyrics, |this| {
+                    .when(lyrics && !cramped, |this| {
                         this.child(dozing(self.desktop_lyrics_button(cx), hide))
                     })
-                    .child(dozing(self.mini_button(), hide))
+                    .when(!cramped, |this| this.child(dozing(self.mini_button(), hide)))
                     .child(leave),
             )
     }
@@ -2076,6 +2088,7 @@ impl FullscreenView {
     ) -> impl IntoElement {
         let sunk = |element: Div, by: f32| {
             element
+                .flex_none()
                 .relative()
                 .top(px(SINK) * by)
                 .opacity(1. - by)
@@ -2086,14 +2099,16 @@ impl FullscreenView {
             .absolute()
             .left_0()
             .right_0()
-            .bottom(PlayerBar::strip_height(window, cx) + px(PILL_LIFT))
+            .bottom(Self::narrow_bar_height(window, cx) + px(PILL_LIFT))
             .flex()
             .items_center()
             .px_5()
             .child(
                 div()
                     .flex_1()
-                    .child(sunk(div().child(self.output_button(cx)), hide)),
+                    .flex()
+                    .items_center()
+                    .child(sunk(div().flex_none().child(self.output_button(cx)), hide)),
             )
             .child(sunk(div().flex_none().child(self.pill(cx)), hide))
             .child(div().flex_1())
@@ -2336,7 +2351,10 @@ impl Render for FullscreenView {
         // The page ends as much nearer the window's bottom edge as the corner sits lower, so
         // the transport along the bottom stays level with the corner. Below `Room::Wide` the
         // bar takes the player bar's own height in the flow, and the pill floats above it.
-        let bar = PlayerBar::strip_height(window, cx);
+        let bar = match narrow {
+            true => Self::narrow_bar_height(window, cx),
+            false => PlayerBar::strip_height(window, cx),
+        };
         let pill = theme.metrics.control_small + px(PILL_GAP * 2. + 2.);
         let foot = match narrow {
             true => {
