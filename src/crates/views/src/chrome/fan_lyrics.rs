@@ -1,7 +1,8 @@
 //! 扇形歌词：独立于默认歌词 sheet 的弧形滚轮布局。
 //!
-//! 行在弧线扇面上展开；换句时整列按行高平滑上下平移，不再绕圆心旋转。
-//! 当前句放大提亮，远处模糊淡出，渲染用 GPUI 的 SVG 文本蒙版逐行旋转绘制。
+//! 每行按 6° 落在半径 `focus / sin(6°)` 的圆弧上；当前播放句停在弧线右端。
+//! 鼠标滚动只移动浏览列表，不切换当前句；手动浏览时压平成普通列表态，
+//! 停手 3 秒后回到当前句。
 
 use std::{
     cell::Cell,
@@ -19,15 +20,15 @@ use gpui::{
 };
 use i18n::t;
 use music::{Lyrics, LyricsLine};
-use state::{AppSettings, Playback, PlaybackState};
+use state::{AppSettings, Playback};
 use ui::ActiveTheme as _;
 
 use super::aside::lyrics_frame_scale;
 use crate::shared::typeface;
 
-/// 每行之间的圆心角。
 const MAX_LINES: usize = 11;
 const MANUAL_REST: Duration = Duration::from_secs(3);
+const SCROLL_DURATION: Duration = Duration::from_millis(440);
 const WHEEL_STEP: f32 = 32.;
 const DRAG_START: f32 = 5.;
 const PAD_Y: f32 = 9.;
@@ -36,11 +37,10 @@ const LINE_HEIGHT_RATIO: f32 = 1.35;
 /// disagree by a few pixels on the same face.
 const WRAP_INSET_RATIO: f32 = 0.28;
 const SVG_CACHE_LIMIT: usize = 384;
-/// BetterLyrics fans the outermost visible line by 30° and keeps the rows
-/// in between at a share of it; the fan flattens while the reader scrolls.
-const FAN_ANGLE_RAD: f32 = 30. * std::f32::consts::PI / 180.;
-const FAN_OPACITY: f32 = 0.45;
-const SCROLL_OMEGA: f32 = 14.;
+const ROW_ANGLE_RAD: f32 = 6. * std::f32::consts::PI / 180.;
+const FAN_OPACITY_FALLOFF: f32 = 0.25;
+const LIST_OPACITY: f32 = 0.4;
+const FAN_BLUR_PER_ROW: f32 = 2.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Pose {
@@ -52,27 +52,30 @@ struct Pose {
 }
 
 impl Pose {
-    fn of(
-        slot: f32,
-        focus: f32,
-        stage_height: f32,
-        width: f32,
-        fan_mix: f32,
-        active: bool,
-        scrolling: bool,
-    ) -> Self {
-        let distance = (slot.abs() * focus / (stage_height * 0.5).max(1.)).clamp(0., 1.);
-        let angle = FAN_ANGLE_RAD * distance * slot.signum() * fan_mix;
-        let ratio = (angle.abs() / std::f32::consts::FRAC_PI_2).clamp(0., 1.);
+    fn of(slot: f32, focus: f32, fan_mix: f32, active: bool) -> Self {
+        let theta = (slot * ROW_ANGLE_RAD).clamp(-1.5625, 1.5625);
+        let radius = focus / ROW_ANGLE_RAD.sin();
+        let arc_x = -radius * (1. - theta.cos()) * fan_mix;
+        let arc_y = radius * theta.sin();
+        let list_y = slot * focus;
+        let fan_opacity = match active {
+            true => 1.,
+            false => (1. - FAN_OPACITY_FALLOFF * slot.abs()).max(0.05),
+        };
+        let list_opacity = match active {
+            true => 1.,
+            false => LIST_OPACITY,
+        };
+        let fan_blur = match active {
+            true => 0.,
+            false => (FAN_BLUR_PER_ROW * slot.abs()).min(8.),
+        };
         Self {
-            x: width * 0.5 * ratio,
-            y: slot * focus,
-            rot: angle.to_degrees(),
-            opacity: if active { 1. } else { FAN_OPACITY },
-            blur: match active || scrolling {
-                true => 0.,
-                false => 5. * distance,
-            },
+            x: arc_x,
+            y: list_y * (1. - fan_mix) + arc_y * fan_mix,
+            rot: (theta * fan_mix).to_degrees(),
+            opacity: list_opacity + (fan_opacity - list_opacity) * fan_mix,
+            blur: fan_blur * fan_mix,
         }
     }
 }
@@ -160,7 +163,8 @@ struct PaintLine {
 #[derive(Clone, Copy)]
 struct Drag {
     start_y: f32,
-    start_index: f32,
+    start_position: f32,
+    position: f32,
     moved: bool,
 }
 
@@ -175,10 +179,13 @@ pub(crate) struct FanLyrics {
     scale: f32,
     lines: Option<std::sync::Arc<[LyricsLine]>>,
     scene_key: String,
+    current: usize,
     target: usize,
     display: f32,
-    velocity: f32,
-    anim_at: Option<Instant>,
+    scroll_from: f32,
+    scroll_to: f32,
+    scroll_at: Instant,
+    scrolling: bool,
     fan_mix: f32,
     fan_at: Instant,
     manual: Option<usize>,
@@ -216,10 +223,13 @@ impl FanLyrics {
             scale: 1.,
             lines: None,
             scene_key: String::new(),
+            current: 0,
             target: 0,
             display: 0.,
-            velocity: 0.,
-            anim_at: None,
+            scroll_from: 0.,
+            scroll_to: 0.,
+            scroll_at: Instant::now(),
+            scrolling: false,
             fan_mix: 1.,
             fan_at: Instant::now(),
             manual: None,
@@ -259,10 +269,6 @@ impl FanLyrics {
             ms if ms > 0 => position + Duration::from_millis(ms as u64),
             _ => position.saturating_sub(Duration::from_millis((-offset) as u64)),
         }
-    }
-
-    fn playing(&self, cx: &App) -> bool {
-        matches!(self.playback.read(cx).state(), PlaybackState::Playing)
     }
 
     fn plan(
@@ -472,10 +478,6 @@ impl FanLyrics {
                 if this.manual_gen != generation {
                     return;
                 }
-                if !matches!(this.playback.read(cx).state(), PlaybackState::Playing) {
-                    this.reset = None;
-                    return;
-                }
                 this.manual = None;
                 this.reset = None;
                 cx.notify();
@@ -521,7 +523,8 @@ impl FanLyrics {
         self.reset = None;
         self.drag = Some(Drag {
             start_y: event.position.y.as_f32(),
-            start_index: self.manual.unwrap_or(self.target) as f32,
+            start_position: self.display,
+            position: self.display,
             moved: false,
         });
     }
@@ -530,29 +533,44 @@ impl FanLyrics {
         if event.pressed_button != Some(MouseButton::Left) {
             return;
         }
-        let Some(drag) = self.drag.as_mut() else {
+        let Some(len) = self.lines.as_ref().map(|lines| lines.len()) else {
             return;
         };
-        let delta = event.position.y.as_f32() - drag.start_y;
-        if delta.abs() > DRAG_START {
-            drag.moved = true;
+        if len == 0 {
+            return;
         }
-        let index = (drag.start_index + delta / self.focus_px.max(1.)).round() as isize;
-        self.browse(index, cx);
+        let index = {
+            let Some(drag) = self.drag.as_mut() else {
+                return;
+            };
+            let delta = event.position.y.as_f32() - drag.start_y;
+            if delta.abs() > DRAG_START {
+                drag.moved = true;
+            }
+            drag.position =
+                (drag.start_position - delta / self.focus_px.max(1.)).clamp(0., len as f32 - 1.);
+            drag.position.round() as usize
+        };
+        if self.manual != Some(index) {
+            self.browse(index as isize, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn end_drag(&mut self, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else {
             return;
         };
+        self.scrolling = false;
         if drag.moved {
             self.suppress_click = Some(Instant::now() + Duration::from_millis(100));
         }
         if self.manual.is_some() {
             self.manual_gen += 1;
             self.reset = None;
-            cx.notify();
         }
+        cx.notify();
     }
 
     fn scrolled(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
@@ -676,7 +694,7 @@ impl FanLyrics {
                             let factor = window.scale_factor();
                             for line in &paint_lines {
                                 let pivot = point(
-                                    line.bounds.origin.x - line.bounds.size.width / 2.,
+                                    line.bounds.origin.x,
                                     line.bounds.origin.y + line.bounds.size.height / 2.,
                                 )
                                 .scale(factor);
@@ -724,7 +742,6 @@ impl Render for FanLyrics {
         self.scale = self.current_scale(window, cx);
         let theme = *cx.theme();
         let position = self.position(cx);
-        let playing = self.playing(cx);
         let (following, chosen, lines) = {
             let lyrics = self.lyrics.read(cx);
             let following = lyrics.following().unwrap_or_default().to_owned();
@@ -755,49 +772,56 @@ impl Render for FanLyrics {
             self.manual = None;
             self.manual_gen += 1;
             self.reset = None;
-            self.anim_at = None;
-            self.velocity = 0.;
+            self.scrolling = false;
             self.fan_mix = 1.;
             self.fan_at = Instant::now();
             self.drag = None;
             let auto = lines.as_ref().map_or(0, |lines| active_index(lines, position));
+            self.current = auto;
             self.target = auto;
             self.display = auto as f32;
+            self.scroll_from = self.display;
+            self.scroll_to = self.display;
+            self.scroll_at = Instant::now();
         }
         if len > 0 {
             let auto = active_index(lines.as_ref().unwrap(), position);
+            self.current = auto;
             let target = self.manual.unwrap_or(auto).min(len - 1);
             self.target = target;
+            let target = target as f32;
             let now = Instant::now();
             if cx.reduce_motion() {
-                self.display = self.target as f32;
-                self.velocity = 0.;
-                self.anim_at = None;
-            } else if (self.display - self.target as f32).abs() > 0.001
-                || self.velocity.abs() > 0.001
-            {
-                let last = self.anim_at.replace(now).unwrap_or(now);
-                let dt = now.duration_since(last).as_secs_f32().clamp(0., 0.05);
-                if dt > 0. {
-                    let target = self.target as f32;
-                    let displacement = self.display - target;
-                    let coefficient = self.velocity + SCROLL_OMEGA * displacement;
-                    let decay = (-SCROLL_OMEGA * dt).exp();
-                    let next = target + (displacement + coefficient * dt) * decay;
-                    self.velocity = (self.velocity - SCROLL_OMEGA * coefficient * dt) * decay;
-                    self.display = next;
-                    if (next - target).abs() < 0.002 && self.velocity.abs() < 0.002 {
-                        self.display = target;
-                        self.velocity = 0.;
-                        self.anim_at = None;
+                self.display = target;
+                self.scrolling = false;
+            } else {
+                if !self.scrolling || self.scroll_to != target {
+                    self.scroll_from = self.display;
+                    self.scroll_to = target;
+                    self.scroll_at = now;
+                    self.scrolling = true;
+                }
+                if self.scrolling {
+                    let t = (now.duration_since(self.scroll_at).as_secs_f32()
+                        / SCROLL_DURATION.as_secs_f32())
+                    .clamp(0., 1.);
+                    let eased = match t < 0.5 {
+                        true => 4. * t * t * t,
+                        false => 1. - (-2. * t + 2.).powi(3) / 2.,
+                    };
+                    self.display = self.scroll_from + (self.scroll_to - self.scroll_from) * eased;
+                    if t >= 1. {
+                        self.display = self.scroll_to;
+                        self.scrolling = false;
+                    } else {
+                        window.request_animation_frame();
                     }
                 }
-                window.request_animation_frame();
-            } else {
-                self.display = self.target as f32;
-                self.velocity = 0.;
-                self.anim_at = None;
             }
+        }
+        if let Some(drag) = self.drag.as_ref().filter(|drag| drag.moved) {
+            self.display = drag.position;
+            self.scrolling = false;
         }
         let fan_target = match self.manual.is_some() {
             true => 0.,
@@ -813,7 +837,7 @@ impl Render for FanLyrics {
         } else {
             self.fan_mix = fan_target;
         }
-        if self.manual.is_some() && playing && self.drag.is_none() && self.reset.is_none() {
+        if self.manual.is_some() && self.drag.is_none() && self.reset.is_none() {
             self.spawn_manual_reset(cx);
         }
         let stage_w = stage.size.width.as_f32();
@@ -823,7 +847,7 @@ impl Render for FanLyrics {
         let mut hits = Vec::new();
         if len > 0 && stage_w >= 80. && stage_h >= 80. {
             let lines = lines.as_ref().unwrap();
-            let left = (stage_w * 0.024).clamp(14., 38.);
+            let left = (stage_w * 0.062).clamp(28., 72.);
             let right = (stage_w * 0.033).clamp(26., 52.);
             let width = (stage_w - left - right).max(48.);
             let viewport_w = window.viewport_size().width.as_f32();
@@ -840,9 +864,10 @@ impl Render for FanLyrics {
             let current_size = (current_base * self.scale).clamp(12., 84.);
             let neighbor_size = (neighbor_base * self.scale).clamp(10., 62.);
             let target = self.target.min(len - 1);
+            let current = self.current.min(len - 1);
             let range = window_range(target, len);
             let active_plan = self.plan(
-                &lines[target].text,
+                &lines[current].text,
                 px(current_size),
                 px(width),
                 true,
@@ -851,7 +876,8 @@ impl Render for FanLyrics {
             let mut visible = Vec::with_capacity(range.len());
             let mut neighbor_height: f32 = 0.;
             for index in range {
-                let plan = match index == target {
+                let active = index == current;
+                let plan = match active {
                     true => active_plan.clone(),
                     false => self.plan(
                         &lines[index].text,
@@ -861,7 +887,7 @@ impl Render for FanLyrics {
                         window,
                     ),
                 };
-                if index != target {
+                if !active {
                     neighbor_height = neighbor_height.max(plan.height);
                 }
                 visible.push((index, plan));
@@ -869,19 +895,15 @@ impl Render for FanLyrics {
             let focus = focus_of(active_plan.height, neighbor_height, stage_h);
             self.focus_px = focus;
             for (index, plan) in visible {
-                let active = index == target;
-                let scrolling = self.manual.is_some();
+                let active = index == self.current;
                 let pose = Pose::of(
                     index as f32 - self.display,
                     focus,
-                    stage_h,
-                    width,
                     self.fan_mix,
                     active,
-                    scrolling,
                 );
                 let top = stage_h / 2. - plan.height / 2.;
-                let anchor_x = left - width * 0.5;
+                let anchor_x = left;
                 let anchor_y = top + plan.height / 2.;
                 let center_y = top + plan.height / 2. + pose.y;
                 let edge = smoothstep(0., fade, center_y)
@@ -889,7 +911,7 @@ impl Render for FanLyrics {
                 if edge <= 0.002 {
                     continue;
                 }
-                let blur = pose.blur.round().clamp(0., 5.) as u8;
+                let blur = pose.blur.round().clamp(0., 8.) as u8;
                 let (path, svg) = self.svg(&plan, active, blur);
                 let color = theme.foreground.opacity(pose.opacity * edge);
                 let bounds = Bounds::new(
@@ -940,7 +962,7 @@ mod tests {
 
     #[test]
     fn the_sung_line_rests_at_the_arc_origin() {
-        let pose = Pose::of(0., 112., 224., 400., 1., true, false);
+        let pose = Pose::of(0., 112., 1., true);
         assert!(pose.x.abs() < 0.001);
         assert!(pose.y.abs() < 0.001);
         assert!(pose.rot.abs() < 0.001);
@@ -949,23 +971,26 @@ mod tests {
     }
 
     #[test]
-    fn the_fan_reaches_thirty_degrees_at_the_viewport_edge() {
-        let pose = Pose::of(1., 112., 224., 400., 1., false, false);
+    fn each_row_turns_six_degrees_along_the_arc() {
+        let pose = Pose::of(1., 112., 1., false);
         assert!((pose.y - 112.).abs() < 0.01);
-        assert!((pose.rot - 30.).abs() < 0.001);
-        assert!((pose.x - 400. * 0.5 / 3.).abs() < 0.01);
-        assert_eq!(pose.opacity, 0.45);
-        assert_eq!(pose.blur, 5.);
-        let far = Pose::of(5., 112., 224., 400., 1., false, false);
+        assert!((pose.rot - 6.).abs() < 0.001);
+        assert!((pose.x + 5.872).abs() < 0.05);
+        assert_eq!(pose.opacity, 0.75);
+        assert_eq!(pose.blur, 2.);
+        let far = Pose::of(5., 112., 1., false);
         assert!((far.rot - 30.).abs() < 0.001);
-        assert_eq!(far.opacity, 0.45);
+        assert!((far.opacity - 0.05).abs() < 0.001);
+        assert_eq!(far.blur, 8.);
     }
 
     #[test]
-    fn scrolling_flattens_and_clears_the_haze() {
-        let pose = Pose::of(1., 112., 224., 400., 0., false, true);
+    fn flattening_returns_to_a_plain_list_and_clears_the_haze() {
+        let pose = Pose::of(2., 112., 0., false);
         assert!(pose.rot.abs() < 0.001);
         assert!(pose.x.abs() < 0.001);
+        assert_eq!(pose.y, 224.);
+        assert_eq!(pose.opacity, 0.4);
         assert_eq!(pose.blur, 0.);
     }
 
@@ -1003,12 +1028,19 @@ mod tests {
             width: 200.,
             height: 40.,
             rot: 0.,
-            anchor_x: -90.,
+            anchor_x: 10.,
             anchor_y: 70.,
-            x_comp: 0.,
+            x_comp: 20.,
             y_comp: 0.,
         };
-        assert!(hit.holds(point(px(110.), px(70.))));
-        assert!(!hit.holds(point(px(0.), px(0.))));
+        assert!(hit.holds(point(px(130.), px(70.))));
+        assert!(!hit.holds(point(px(20.), px(20.))));
+
+        let rotated = Hit { rot: 0.4, ..hit };
+        let center = point(
+            px(10. + 100. * 0.4f32.cos() + 20.),
+            px(70. + 100. * 0.4f32.sin()),
+        );
+        assert!(rotated.holds(center));
     }
 }
