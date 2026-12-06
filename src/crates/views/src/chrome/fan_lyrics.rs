@@ -642,10 +642,12 @@ impl FanLyrics {
                                     ScaledPixels(line.pose.x * factor),
                                     ScaledPixels(line.pose.y * factor),
                                 );
+                                // GPUI's positive rotation runs counter-clockwise on screen; the arc's
+                                // angles are CSS-style, so flip the sign here.
                                 let transformation = TransformationMatrix::unit()
                                     .translate(offset)
                                     .translate(pivot)
-                                    .rotate(radians(line.pose.rot))
+                                    .rotate(radians(-line.pose.rot))
                                     .translate(pivot.map(|at| ScaledPixels(-at.0)));
                                 let _ = window.paint_svg(
                                     line.bounds,
