@@ -8,8 +8,8 @@ use music::WritingSystem;
 use router::{Destination, SettingsPage, navigate};
 use state::{AppSettings, LYRICS_SOURCES, LyricMotionPreset};
 use ui::{
-    ActiveTheme as _, Button, Ghost, MAX_LYRICS_SCALE, MIN_LYRICS_SCALE, MenuItem, Picker, Switch,
-    drop_gap, drop_marker, grip, tabular,
+    ActiveTheme as _, Button, Ghost, MAX_LYRICS_SCALE, MIN_LYRICS_SCALE, MenuItem, Picker, Scrubber,
+    Switch, drop_gap, drop_marker, grip, tabular,
 };
 
 use super::rows::{chip, drill};
@@ -52,17 +52,6 @@ impl SettingsView {
                     Slot::GapDotsLyrics,
                     Slot::StrokeLyrics,
                     Slot::FanLyrics,
-                    Slot::ParallaxLyrics,
-                    Slot::LyricsMotion,
-                ]),
-        );
-        groups.push(
-            Group::new("settings-group-sources", "icons/list-music.svg")
-                .rows([Slot::LyricsSources, Slot::LyricsForLocal]),
-        );
-        if self.settings.read(cx).fan_lyrics() {
-            groups.push(
-                Group::new("settings-group-fan-lyrics", "icons/mic-vocal.svg").rows([
                     Slot::FanAngle,
                     Slot::FanGap,
                     Slot::FanCurrentSize,
@@ -71,9 +60,14 @@ impl SettingsView {
                     Slot::FanOpacity,
                     Slot::FanBlur,
                     Slot::FanScrollMs,
+                    Slot::ParallaxLyrics,
+                    Slot::LyricsMotion,
                 ]),
-            );
-        }
+        );
+        groups.push(
+            Group::new("settings-group-sources", "icons/list-music.svg")
+                .rows([Slot::LyricsSources, Slot::LyricsForLocal]),
+        );
         groups.push(
             Group::new("settings-group-desktop-lyrics", "icons/monitor.svg").rows([
                 Slot::DesktopLyrics,
@@ -840,58 +834,64 @@ impl SettingsView {
         )
     }
 
-    fn fan_value_row(
+    fn fan_slider_row(
         &self,
         id: &'static str,
         title: SharedString,
+        scrubber: &ui::ScrubberState,
         value: f32,
-        step: f32,
         min: f32,
         max: f32,
+        step: f32,
         shown: fn(f32) -> String,
         apply: fn(&mut AppSettings, f32, &mut Context<AppSettings>),
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let snap = |value: f32| ((value / step).round() * step).clamp(min, max);
-        let step_button =
-            move |suffix: &'static str, label: &'static str, name: &'static str, delta: f32| {
-                let wanted = snap(value + delta);
-                Button::new(SharedString::from(format!("{id}-{suffix}")))
-                    .label(label)
-                    .name(i18n::lookup(name, None))
-                    .small()
-                    .outline()
-                    .disabled((wanted - value).abs() < step * 0.01)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.settings
-                            .update(cx, |settings, cx| apply(settings, wanted, cx));
-                        cx.notify();
-                    }))
-            };
+        let theme = *cx.theme();
+        let fraction = ((value - min) / (max - min).max(0.001)).clamp(0., 1.);
+        let label = SharedString::from(shown(value));
+        let slider = Scrubber::new(scrubber, fraction)
+            .name(title.clone())
+            .value(label.clone())
+            .colors(theme.progress_bar, theme.muted, theme.foreground)
+            .on_move(cx.listener(move |this, fraction: &f32, _, cx| {
+                let raw = min + fraction.clamp(0., 1.) * (max - min);
+                let wanted = ((raw / step).round() * step).clamp(min, max);
+                this.settings
+                    .update(cx, |settings, cx| apply(settings, wanted, cx));
+                cx.notify();
+            }));
 
-        let actions = div()
+        let control = div()
             .flex()
             .items_center()
-            .gap_2()
-            .child(step_button("smaller", "\u{2212}", "settings-font-smaller", -step))
-            .child(ui::spoken(
-                SharedString::from(format!("{id}-value")),
-                SharedString::from(shown(value)),
-            ))
-            .child(step_button("larger", "+", "settings-font-larger", step));
-
-        self.row(title, actions.into_any_element())
+            .gap_3()
+            .child(
+                ui::spoken(SharedString::from(format!("{id}-value")), label)
+                    .min_w(px(60.))
+                    .text_right(),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id}-slider")))
+                    .role(Role::Group)
+                    .aria_label(title.clone())
+                    .w(theme.metrics.cover * 3.)
+                    .child(slider),
+            );
+        self.row(title, control.into_any_element())
     }
 
     pub(super) fn fan_angle_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let value = self.settings.read(cx).fan_angle_deg();
-        self.fan_value_row(
+        self.fan_slider_row(
             "fan-angle",
             t!("settings-fan-angle"),
+            &self.fan_angle,
             value,
-            1.,
             state::FAN_ANGLE_MIN,
             state::FAN_ANGLE_MAX,
+            1.,
             |value| format!("{}°", value.round() as i32),
             AppSettings::set_fan_angle_deg,
             cx,
@@ -900,13 +900,14 @@ impl SettingsView {
 
     pub(super) fn fan_gap_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let value = self.settings.read(cx).fan_gap_px();
-        self.fan_value_row(
+        self.fan_slider_row(
             "fan-gap",
             t!("settings-fan-gap"),
+            &self.fan_gap,
             value,
-            8.,
             state::FAN_GAP_MIN,
             state::FAN_GAP_MAX,
+            4.,
             |value| format!("{}px", value.round() as i32),
             AppSettings::set_fan_gap_px,
             cx,
@@ -915,13 +916,14 @@ impl SettingsView {
 
     pub(super) fn fan_current_size_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let value = self.settings.read(cx).fan_current_px();
-        self.fan_value_row(
+        self.fan_slider_row(
             "fan-current-size",
             t!("settings-fan-current-size"),
+            &self.fan_current,
             value,
-            2.,
             state::FAN_CURRENT_PX_MIN,
             state::FAN_CURRENT_PX_MAX,
+            1.,
             |value| format!("{}px", value.round() as i32),
             AppSettings::set_fan_current_px,
             cx,
@@ -930,13 +932,14 @@ impl SettingsView {
 
     pub(super) fn fan_neighbor_size_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let value = self.settings.read(cx).fan_neighbor_px();
-        self.fan_value_row(
+        self.fan_slider_row(
             "fan-neighbor-size",
             t!("settings-fan-neighbor-size"),
+            &self.fan_neighbor,
             value,
-            2.,
             state::FAN_NEIGHBOR_PX_MIN,
             state::FAN_NEIGHBOR_PX_MAX,
+            1.,
             |value| format!("{}px", value.round() as i32),
             AppSettings::set_fan_neighbor_px,
             cx,
@@ -945,13 +948,14 @@ impl SettingsView {
 
     pub(super) fn fan_arc_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let value = self.settings.read(cx).fan_arc_scale();
-        self.fan_value_row(
+        self.fan_slider_row(
             "fan-arc",
             t!("settings-fan-arc"),
+            &self.fan_arc,
             value,
-            0.1,
             state::FAN_ARC_SCALE_MIN,
             state::FAN_ARC_SCALE_MAX,
+            0.05,
             |value| format!("{}%", (value * 100.).round() as i32),
             AppSettings::set_fan_arc_scale,
             cx,
@@ -960,13 +964,14 @@ impl SettingsView {
 
     pub(super) fn fan_opacity_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let value = self.settings.read(cx).fan_opacity_falloff();
-        self.fan_value_row(
+        self.fan_slider_row(
             "fan-opacity",
             t!("settings-fan-opacity"),
+            &self.fan_opacity,
             value,
-            0.02,
             0.,
             state::FAN_OPACITY_FALLOFF_MAX,
+            0.01,
             |value| format!("{}%", (value * 100.).round() as i32),
             AppSettings::set_fan_opacity_falloff,
             cx,
@@ -975,13 +980,14 @@ impl SettingsView {
 
     pub(super) fn fan_blur_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let value = self.settings.read(cx).fan_blur_px();
-        self.fan_value_row(
+        self.fan_slider_row(
             "fan-blur",
             t!("settings-fan-blur"),
+            &self.fan_blur,
             value,
-            0.5,
             0.,
             state::FAN_BLUR_MAX,
+            0.1,
             |value| {
                 match value.fract() < 0.05 {
                     true => format!("{}px", value.round() as i32),
@@ -995,13 +1001,14 @@ impl SettingsView {
 
     pub(super) fn fan_scroll_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let value = self.settings.read(cx).fan_scroll_ms();
-        self.fan_value_row(
+        self.fan_slider_row(
             "fan-scroll",
             t!("settings-fan-scroll"),
+            &self.fan_scroll,
             value,
-            20.,
             state::FAN_SCROLL_MS_MIN,
             state::FAN_SCROLL_MS_MAX,
+            10.,
             |value| format!("{}ms", value.round() as i32),
             AppSettings::set_fan_scroll_ms,
             cx,

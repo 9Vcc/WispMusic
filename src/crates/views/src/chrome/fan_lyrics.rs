@@ -25,7 +25,7 @@ use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, FillOptions, FillRule, FocusHandle, Hsla,
     IntoElement, LayerFilter, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
     PathStyle, Pixels, Point, Render, ScrollEvent, SharedString, Size, Styled, Task, TextStyle, Window,
-    WindowTextSystem, accesskit::Role, canvas, div, point, px,
+    WindowTextSystem, accesskit::Role, canvas, div, linear_color_stop, linear_gradient, point, px,
 };
 use i18n::t;
 use music::{Lyrics, LyricsLine};
@@ -140,8 +140,8 @@ struct PaintLine {
     bounds: Bounds<Pixels>,
     color: Hsla,
     blur: Pixels,
-    /// 逐字填色的前缀轮廓，行号与轮廓。
-    karaoke: Vec<(usize, Rc<Outline>)>,
+    /// 逐字填色的前缀轮廓，行号、轮廓和是否在边缘渐隐。
+    karaoke: Vec<(usize, Rc<Outline>, bool)>,
     karaoke_color: Hsla,
     /// 离焦点多远，远的先画。
     away: f32,
@@ -542,12 +542,25 @@ fn paint_line(line: &PaintLine, window: &mut Window) {
         if let Ok(path) = path_of(line) {
             window.paint_path(path, line.color);
         }
-        for (row, outline) in &line.karaoke {
+        for (row, outline, soft) in &line.karaoke {
             if outline.is_empty() {
                 continue;
             }
             if let Ok(path) = path_of_row(line, *row, outline) {
-                window.paint_path(path, line.karaoke_color);
+                let color: gpui::Background = match soft {
+                    true => {
+                        // 最后一段按默认歌词的换色边渐隐，避免逐字边界一刀切。
+                        let width = (outline.right() - outline.left()).max(1.);
+                        let fade = (line.plan.size * 1.2 / width).clamp(0., 0.8);
+                        linear_gradient(
+                            90.,
+                            linear_color_stop(line.karaoke_color, 1. - fade),
+                            linear_color_stop(line.karaoke_color.opacity(0.), 1.),
+                        )
+                    }
+                    false => line.karaoke_color.into(),
+                };
+                window.paint_path(path, color);
             }
         }
     };
@@ -583,6 +596,7 @@ pub(crate) struct FanLyrics {
     manual_gen: u64,
     reset: Option<Task<()>>,
     drag: Option<Drag>,
+    hovered: Option<usize>,
     wheel_sum: f32,
     wheel_at: Instant,
     suppress_click: Option<Instant>,
@@ -630,6 +644,7 @@ impl FanLyrics {
             manual_gen: 0,
             reset: None,
             drag: None,
+            hovered: None,
             wheel_sum: 0.,
             wheel_at: Instant::now(),
             suppress_click: None,
@@ -752,6 +767,7 @@ impl FanLyrics {
         self.manual = Some(index);
         self.manual_gen += 1;
         self.reset = None;
+        self.hovered = None;
         cx.notify();
     }
 
@@ -833,7 +849,25 @@ impl FanLyrics {
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if event.pressed_button != Some(MouseButton::Left) {
+            let stage = self.stage.get();
+            let local = point(
+                event.position.x - stage.origin.x,
+                event.position.y - stage.origin.y,
+            );
+            let hovered = self
+                .hits
+                .iter()
+                .rev()
+                .find(|hit| hit.holds(local))
+                .map(|hit| hit.index);
+            if hovered != self.hovered {
+                self.hovered = hovered;
+                cx.notify();
+            }
             return;
+        }
+        if self.hovered.take().is_some() {
+            cx.notify();
         }
         let Some(len) = self.lines.as_ref().map(|lines| lines.len()) else {
             return;
@@ -946,6 +980,11 @@ impl FanLyrics {
             .role(Role::ListBox)
             .aria_label(t!("lyrics-title"))
             .cursor_pointer()
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                if !over && this.hovered.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 this.key_down(event, window, cx)
             }))
@@ -1064,6 +1103,7 @@ impl Render for FanLyrics {
             self.fan_mix = 1.;
             self.fan_at = Instant::now();
             self.drag = None;
+            self.hovered = None;
             let auto = lines
                 .as_ref()
                 .map_or(0, |lines| active_index(lines, position));
@@ -1229,6 +1269,7 @@ impl Render for FanLyrics {
                                             plan.size,
                                             &faces,
                                         ),
+                                        take < count,
                                     ));
                                 }
                                 overlays
@@ -1271,7 +1312,9 @@ impl Render for FanLyrics {
                 if center - up > stage_h || center + down < 0. {
                     continue;
                 }
-                let alpha = match index == current || self.manual == Some(index) {
+                let alpha = match index == current
+                    || (self.manual.is_some() && self.hovered == Some(index))
+                {
                     true => 1.,
                     false => alpha_of(slot, fan_mix, fan_opacity),
                 };
