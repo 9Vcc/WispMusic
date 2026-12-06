@@ -26,9 +26,7 @@ use super::aside::lyrics_frame_scale;
 use crate::shared::typeface;
 
 /// 每行之间的圆心角。
-const STEP_RAD: f32 = 6. * std::f32::consts::PI / 180.;
 const MAX_LINES: usize = 11;
-const ANIM_MS: f32 = 440.;
 const MANUAL_REST: Duration = Duration::from_secs(3);
 const WHEEL_STEP: f32 = 32.;
 const DRAG_START: f32 = 5.;
@@ -38,6 +36,11 @@ const LINE_HEIGHT_RATIO: f32 = 1.35;
 /// disagree by a few pixels on the same face.
 const WRAP_INSET_RATIO: f32 = 0.28;
 const SVG_CACHE_LIMIT: usize = 384;
+/// BetterLyrics fans the outermost visible line by 30° and keeps the rows
+/// in between at a share of it; the fan flattens while the reader scrolls.
+const FAN_ANGLE_RAD: f32 = 30. * std::f32::consts::PI / 180.;
+const FAN_OPACITY: f32 = 0.30;
+const SCROLL_OMEGA: f32 = 14.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Pose {
@@ -49,16 +52,27 @@ struct Pose {
 }
 
 impl Pose {
-    fn of(offset: f32, focus: f32) -> Self {
-        let theta = (offset * STEP_RAD)
-            .clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
-        let radius = focus / STEP_RAD;
+    fn of(
+        slot: f32,
+        focus: f32,
+        stage_height: f32,
+        width: f32,
+        fan_mix: f32,
+        active: bool,
+        scrolling: bool,
+    ) -> Self {
+        let distance = (slot.abs() * focus / (stage_height * 0.5).max(1.)).clamp(0., 1.);
+        let angle = FAN_ANGLE_RAD * distance * slot.signum() * fan_mix;
+        let ratio = (angle.abs() / std::f32::consts::FRAC_PI_2).clamp(0., 1.);
         Self {
-            x: -radius * (1. - theta.cos()),
-            y: radius * theta.sin(),
-            rot: theta.to_degrees(),
-            opacity: (1. - offset.abs() * 0.25).max(0.05),
-            blur: (offset.abs() * 2.).min(8.),
+            x: width * 0.5 * ratio,
+            y: slot * focus,
+            rot: angle.to_degrees(),
+            opacity: if active { 1. } else { FAN_OPACITY },
+            blur: match active || scrolling {
+                true => 0.,
+                false => 5. * distance,
+            },
         }
     }
 }
@@ -73,17 +87,31 @@ fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
-fn rotated_vspan(width: f32, height: f32, rot: f32, center_y: f32) -> (f32, f32) {
+fn rotated_vspan(
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    rot: f32,
+    anchor_x: f32,
+    anchor_y: f32,
+) -> (f32, f32) {
     let (sin, cos) = rot.to_radians().sin_cos();
-    let half = height / 2.;
-    let mut top = f32::INFINITY;
-    let mut bottom = f32::NEG_INFINITY;
-    for (x, y) in [(0., -half), (width, -half), (width, half), (0., half)] {
-        let y = x * sin + y * cos + center_y;
-        top = top.min(y);
-        bottom = bottom.max(y);
+    let mut low = f32::INFINITY;
+    let mut high = f32::NEG_INFINITY;
+    for (x, y) in [
+        (left, top),
+        (left + width, top),
+        (left + width, top + height),
+        (left, top + height),
+    ] {
+        let dx = x - anchor_x;
+        let dy = y - anchor_y;
+        let y = dx * sin + dy * cos + anchor_y;
+        low = low.min(y);
+        high = high.max(y);
     }
-    (top, bottom)
+    (low, high)
 }
 
 fn window_range(active: usize, len: usize) -> std::ops::Range<usize> {
@@ -128,18 +156,23 @@ struct Hit {
     width: f32,
     height: f32,
     rot: f32,
-    dx: f32,
-    dy: f32,
+    anchor_x: f32,
+    anchor_y: f32,
+    x_comp: f32,
+    y_comp: f32,
 }
 
 impl Hit {
     fn holds(&self, at: gpui::Point<Pixels>) -> bool {
-        let x = at.x.as_f32() - self.dx - self.left;
-        let y = at.y.as_f32() - self.dy - self.top - self.height / 2.;
         let (sin, cos) = self.rot.sin_cos();
-        let local_x = x * cos + y * sin;
-        let local_y = -x * sin + y * cos + self.height / 2.;
-        local_x >= 0. && local_x <= self.width && local_y >= 0. && local_y <= self.height
+        let x = at.x.as_f32() - self.x_comp - self.anchor_x;
+        let y = at.y.as_f32() - self.y_comp - self.anchor_y;
+        let local_x = x * cos + y * sin + self.anchor_x;
+        let local_y = -x * sin + y * cos + self.anchor_y;
+        local_x >= self.left
+            && local_x <= self.left + self.width
+            && local_y >= self.top
+            && local_y <= self.top + self.height
     }
 }
 
@@ -171,8 +204,10 @@ pub(crate) struct FanLyrics {
     scene_key: String,
     target: usize,
     display: f32,
-    anim_from: f32,
+    velocity: f32,
     anim_at: Option<Instant>,
+    fan_mix: f32,
+    fan_at: Instant,
     manual: Option<usize>,
     manual_gen: u64,
     reset: Option<Task<()>>,
@@ -210,8 +245,10 @@ impl FanLyrics {
             scene_key: String::new(),
             target: 0,
             display: 0.,
-            anim_from: 0.,
+            velocity: 0.,
             anim_at: None,
+            fan_mix: 1.,
+            fan_at: Instant::now(),
             manual: None,
             manual_gen: 0,
             reset: None,
@@ -666,7 +703,7 @@ impl FanLyrics {
                             let factor = window.scale_factor();
                             for line in &paint_lines {
                                 let pivot = point(
-                                    line.bounds.origin.x,
+                                    line.bounds.origin.x - line.bounds.size.width / 2.,
                                     line.bounds.origin.y + line.bounds.size.height / 2.,
                                 )
                                 .scale(factor);
@@ -746,6 +783,9 @@ impl Render for FanLyrics {
             self.manual_gen += 1;
             self.reset = None;
             self.anim_at = None;
+            self.velocity = 0.;
+            self.fan_mix = 1.;
+            self.fan_at = Instant::now();
             self.drag = None;
             let auto = lines.as_ref().map_or(0, |lines| active_index(lines, position));
             self.target = auto;
@@ -754,25 +794,51 @@ impl Render for FanLyrics {
         if len > 0 {
             let auto = active_index(lines.as_ref().unwrap(), position);
             let target = self.manual.unwrap_or(auto).min(len - 1);
-            if target != self.target {
-                self.anim_from = self.display;
-                self.anim_at = Some(Instant::now());
-                self.target = target;
-            }
+            self.target = target;
+            let now = Instant::now();
             if cx.reduce_motion() {
                 self.display = self.target as f32;
+                self.velocity = 0.;
                 self.anim_at = None;
-            } else if let Some(at) = self.anim_at {
-                let t = (at.elapsed().as_secs_f32() * 1000. / ANIM_MS).min(1.);
-                self.display = self.anim_from
-                    + (self.target as f32 - self.anim_from) * ui::motion::ease_in_out_cubic(t);
-                if t >= 1. {
-                    self.display = self.target as f32;
-                    self.anim_at = None;
-                } else {
-                    window.request_animation_frame();
+            } else if (self.display - self.target as f32).abs() > 0.001
+                || self.velocity.abs() > 0.001
+            {
+                let last = self.anim_at.replace(now).unwrap_or(now);
+                let dt = now.duration_since(last).as_secs_f32().clamp(0., 0.05);
+                if dt > 0. {
+                    let target = self.target as f32;
+                    let displacement = self.display - target;
+                    let coefficient = self.velocity + SCROLL_OMEGA * displacement;
+                    let decay = (-SCROLL_OMEGA * dt).exp();
+                    let next = target + (displacement + coefficient * dt) * decay;
+                    self.velocity = (self.velocity - SCROLL_OMEGA * coefficient * dt) * decay;
+                    self.display = next;
+                    if (next - target).abs() < 0.002 && self.velocity.abs() < 0.002 {
+                        self.display = target;
+                        self.velocity = 0.;
+                        self.anim_at = None;
+                    }
                 }
+                window.request_animation_frame();
+            } else {
+                self.display = self.target as f32;
+                self.velocity = 0.;
+                self.anim_at = None;
             }
+        }
+        let fan_target = match self.manual.is_some() {
+            true => 0.,
+            false => 1.,
+        };
+        if (self.fan_mix - fan_target).abs() > 0.001 {
+            let now = Instant::now();
+            let dt = now.duration_since(self.fan_at).as_secs_f32().clamp(0., 0.05);
+            self.fan_at = now;
+            let step = 1. - (-dt * 6.).exp();
+            self.fan_mix += (fan_target - self.fan_mix) * step;
+            window.request_animation_frame();
+        } else {
+            self.fan_mix = fan_target;
         }
         if self.manual.is_some() && playing && self.drag.is_none() && self.reset.is_none() {
             self.spawn_manual_reset(cx);
@@ -831,26 +897,42 @@ impl Render for FanLyrics {
             self.focus_px = focus;
             for (index, plan) in visible {
                 let active = index == target;
-                let pose = Pose::of(index as f32 - self.display, focus);
+                let scrolling = self.manual.is_some();
+                let pose = Pose::of(
+                    index as f32 - self.display,
+                    focus,
+                    stage_h,
+                    width,
+                    self.fan_mix,
+                    active,
+                    scrolling,
+                );
+                let top = stage_h / 2. - plan.height / 2.;
+                let anchor_x = left - width * 0.5;
+                let anchor_y = top + plan.height / 2.;
                 let (span_top, span_bottom) = rotated_vspan(
+                    left,
+                    top,
                     width,
                     plan.height,
                     pose.rot,
-                    stage_h / 2. + pose.y,
+                    anchor_x,
+                    anchor_y,
                 );
+                let span_top = span_top + pose.y;
+                let span_bottom = span_bottom + pose.y;
                 let edge = smoothstep(0., fade, span_top)
                     * smoothstep(0., fade, stage_h - span_bottom);
                 if !active && edge <= 0.002 {
                     continue;
                 }
-                let blur = pose.blur.round().clamp(0., 8.) as u8;
+                let blur = pose.blur.round().clamp(0., 5.) as u8;
                 let (path, svg) = self.svg(&plan, active, blur);
                 let color = match active {
                     true => theme.foreground,
                     false => theme.muted_foreground,
                 }
                 .opacity(pose.opacity * edge);
-                let top = stage_h / 2. - plan.height / 2.;
                 let bounds = Bounds::new(
                     point(stage.origin.x + px(left), stage.origin.y + px(top)),
                     Size::new(px(width), px(plan.height)),
@@ -862,8 +944,10 @@ impl Render for FanLyrics {
                     width,
                     height: plan.height,
                     rot: pose.rot.to_radians(),
-                    dx: pose.x,
-                    dy: pose.y,
+                    anchor_x,
+                    anchor_y,
+                    x_comp: pose.x,
+                    y_comp: pose.y,
                 });
                 paint_lines.push(PaintLine {
                     bounds,
@@ -897,7 +981,7 @@ mod tests {
 
     #[test]
     fn the_sung_line_rests_at_the_arc_origin() {
-        let pose = Pose::of(0., 112.);
+        let pose = Pose::of(0., 112., 224., 400., 1., true, false);
         assert!(pose.x.abs() < 0.001);
         assert!(pose.y.abs() < 0.001);
         assert!(pose.rot.abs() < 0.001);
@@ -906,26 +990,24 @@ mod tests {
     }
 
     #[test]
-    fn neighbors_fan_out_six_degrees_a_line() {
-        let focus = 112.;
-        let radius = focus / STEP_RAD;
-        let next = Pose::of(1., focus);
-        assert!((next.y - radius * 6f32.to_radians().sin()).abs() < 0.01);
-        assert!((next.x + radius * (1. - 6f32.to_radians().cos())).abs() < 0.01);
-        assert!((next.rot - 6.).abs() < 0.001);
-        assert_eq!(next.opacity, 0.75);
-        assert_eq!(next.blur, 2.);
-        let far = Pose::of(5., focus);
-        assert_eq!(far.opacity, 0.05);
-        assert_eq!(far.blur, 8.);
+    fn the_fan_reaches_thirty_degrees_at_the_viewport_edge() {
+        let pose = Pose::of(1., 112., 224., 400., 1., false, false);
+        assert!((pose.y - 112.).abs() < 0.01);
+        assert!((pose.rot - 30.).abs() < 0.001);
+        assert!((pose.x - 400. * 0.5 / 3.).abs() < 0.01);
+        assert_eq!(pose.opacity, 0.3);
+        assert_eq!(pose.blur, 5.);
+        let far = Pose::of(5., 112., 224., 400., 1., false, false);
+        assert!((far.rot - 30.).abs() < 0.001);
+        assert_eq!(far.opacity, 0.3);
     }
 
     #[test]
-    fn the_arc_stops_at_a_quarter_turn() {
-        let pose = Pose::of(30., 100.);
-        assert!((pose.rot - 90.).abs() < 0.001);
-        let pose = Pose::of(-30., 100.);
-        assert!((pose.rot + 90.).abs() < 0.001);
+    fn scrolling_flattens_and_clears_the_haze() {
+        let pose = Pose::of(1., 112., 224., 400., 0., false, true);
+        assert!(pose.rot.abs() < 0.001);
+        assert!(pose.x.abs() < 0.001);
+        assert_eq!(pose.blur, 0.);
     }
 
     #[test]
@@ -961,16 +1043,13 @@ mod tests {
             top: 50.,
             width: 200.,
             height: 40.,
-            rot: 30f32.to_radians(),
-            dx: 20.,
-            dy: 10.,
+            rot: 0.,
+            anchor_x: -90.,
+            anchor_y: 70.,
+            x_comp: 0.,
+            y_comp: 0.,
         };
-        let (sin, cos) = hit.rot.sin_cos();
-        let inside = point(
-            px(hit.left + hit.dx + 100. * cos),
-            px(hit.top + hit.dy + hit.height / 2. + 100. * sin),
-        );
-        assert!(hit.holds(inside));
+        assert!(hit.holds(point(px(110.), px(70.))));
         assert!(!hit.holds(point(px(0.), px(0.))));
     }
 }
