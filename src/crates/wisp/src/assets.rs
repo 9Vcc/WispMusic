@@ -68,8 +68,8 @@ impl Assets {
 }
 
 /// GPUI's SVG renderer loads these two paths into its own font database. Point
-/// them at the app's bundled faces so SVG text, including the fan lyric stage,
-/// draws with the same typeface as native lyrics.
+/// them at the app's bundled faces so SVG text draws with the same typeface as
+/// native lyrics.
 const SVG_FONT_SOURCES: [(&str, &str); 2] = [
     (
         "fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf",

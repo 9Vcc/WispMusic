@@ -20,6 +20,7 @@ log.workspace = true
 open.workspace = true
 dirs.workspace = true
 unicode-bidi.workspace = true
+usvg.workspace = true
 anyhow.workspace = true
 reqwest.workspace = true
 wasm-provider.workspace = true

@@ -3,20 +3,29 @@
 //! 每行按 6° 落在半径 `focus / sin(6°)` 的圆弧上；当前播放句停在弧线右端。
 //! 鼠标滚动只移动浏览列表，不切换当前句；手动浏览时压平成普通列表态，
 //! 停手 3 秒后回到当前句。
+//!
+//! 文字不走位图：整行的字形轮廓（见 `shared::glyphs`）交给 GPUI 的矢量路径渲染，
+//! 旋转、缩放都写进路径本身，由 GPU 逐像素算绕数，任何角度、任何字号都是精确的
+//! 抗锯齿边缘。滚动期间没有重光栅，也就没有位图可缓存、可过期。
+//!
+//! 字号、透明度、角度和位置都是「这一行离焦点几行」的连续函数，换句时逐帧过渡，
+//! 不再整行跳变。弧线把远处的行向左带回多少有上限；长句折成两行，再长就缩字号，
+//! 任何一行都不会被舞台的边界切掉。
 
 use std::{
     cell::Cell,
     collections::HashMap,
+    ops::Range,
     rc::Rc,
     time::{Duration, Instant},
 };
 
 use gpui::prelude::*;
 use gpui::{
-    accesskit::Role, canvas, div, point, px, radians, AnyElement, App, Bounds, ClickEvent, Context,
-    FocusHandle, Hsla, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Render, ScaledPixels, ScrollEvent, SharedString, Size,
-    Styled, Task, TransformationMatrix, Window,
+    AnyElement, App, Bounds, ClickEvent, Context, FillOptions, FillRule, FocusHandle, Hsla,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PathStyle,
+    Pixels, Point, Render, ScrollEvent, SharedString, Styled, Task, TextStyle, Window,
+    WindowTextSystem, accesskit::Role, canvas, div, point, px,
 };
 use i18n::t;
 use music::{Lyrics, LyricsLine};
@@ -24,105 +33,127 @@ use state::{AppSettings, Playback};
 use ui::ActiveTheme as _;
 
 use super::aside::lyrics_frame_scale;
-use crate::shared::typeface;
+use crate::shared::{
+    effects,
+    glyphs::{self, Faces, Outline, Verb},
+    typeface,
+};
 
-const MAX_LINES: usize = 11;
 const MANUAL_REST: Duration = Duration::from_secs(3);
 const SCROLL_OMEGA: f32 = 12.;
+/// 长距离跳动（拖进度、点远处的行）时每秒最多掠过几行，免得整扇一闪而过。
+const MAX_SCROLL_SPEED: f32 = 16.;
 const WHEEL_STEP: f32 = 32.;
 const DRAG_START: f32 = 5.;
-const PAD_Y: f32 = 9.;
 const LINE_HEIGHT_RATIO: f32 = 1.35;
-/// Keep wrapped SVG rows inside the viewBox even when rustybuzz and cosmic-text
-/// disagree by a few pixels on the same face.
-const WRAP_INSET_RATIO: f32 = 0.28;
-const SVG_CACHE_LIMIT: usize = 2048;
-const PLAN_CACHE_LIMIT: usize = 512;
+/// 字身四周的空白：留给笔画出头和相邻两行的间距。
+const PAD_X: f32 = 12.;
+const PAD_Y: f32 = 10.;
+/// 一行歌词最多折成几行，再长就缩字号。
+const MAX_ROWS: usize = 2;
+const MIN_SIZE: f32 = 12.;
 const ROW_ANGLE_RAD: f32 = 6. * std::f32::consts::PI / 180.;
-const FAN_OPACITY_FALLOFF: f32 = 0.25;
-const LIST_OPACITY: f32 = 0.4;
-const FAN_BLUR_PER_ROW: f32 = 2.;
+const MAX_ARC: f32 = 1.5625;
+/// 弧线把远处的行向左带回的最远距离。再远就压平，给舞台左缘留出余地。
+const SHIFT_CAP: f32 = 24.;
+/// 歌词离舞台左缘至少这么远：装得下弧线的左移和旋转扫出的角。
+const LEFT_MIN: f32 = 60.;
+const LEFT_MAX: f32 = 72.;
+/// 焦点行的大字从多远开始交给邻行的小字，到一行之外交接完。
+const HANDOFF: f32 = 0.8;
+/// 邻行比焦点行淡多少，扇形里远处的行再淡多少。
+const NEAR_DIM: f32 = 0.42;
+const FAR_DIM: f32 = 0.3;
+/// 浏览时正在唱的那一行至少留这么亮，压平的列表里才找得到它。
+const PLAYING_MIN: f32 = 0.9;
+const PLAN_CACHE_LIMIT: usize = 512;
+const OUTLINE_CACHE_LIMIT: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Pose {
+    /// 离舞台中线与弧线原点的偏移。
     x: f32,
     y: f32,
+    /// 顺时针为正的转角，弧度。
     rot: f32,
-    opacity: f32,
-    blur: f32,
 }
 
 impl Pose {
-    fn of(slot: f32, focus: f32, fan_mix: f32, active: bool, blur_slot: f32) -> Self {
-        let theta = (slot * ROW_ANGLE_RAD).clamp(-1.5625, 1.5625);
+    fn of(slot: f32, focus: f32, fan_mix: f32) -> Self {
+        let theta = (slot * ROW_ANGLE_RAD).clamp(-MAX_ARC, MAX_ARC);
         let radius = focus / ROW_ANGLE_RAD.sin();
-        let arc_x = -radius * (1. - theta.cos()) * fan_mix;
-        let arc_y = radius * theta.sin();
-        let list_y = slot * focus;
-        let fan_opacity = match active {
-            true => 1.,
-            false => (1. - FAN_OPACITY_FALLOFF * slot.abs()).max(0.05),
-        };
-        let list_opacity = match active {
-            true => 1.,
-            false => LIST_OPACITY,
-        };
-        let fan_blur = match active {
-            true => 0.,
-            false => (FAN_BLUR_PER_ROW * blur_slot.abs()).min(8.),
-        };
+        // 弧线越靠外越往左弯，这里用一个饱和曲线把左移压在 `SHIFT_CAP` 以内。
+        let reach = radius * (1. - theta.cos());
         Self {
-            x: arc_x,
-            y: list_y * (1. - fan_mix) + arc_y * fan_mix,
-            rot: (theta * fan_mix).to_degrees(),
-            opacity: list_opacity + (fan_opacity - list_opacity) * fan_mix,
-            blur: fan_blur * fan_mix,
+            x: -SHIFT_CAP * (reach / SHIFT_CAP).tanh() * fan_mix,
+            y: slot * focus * (1. - fan_mix) + radius * theta.sin() * fan_mix,
+            rot: theta * fan_mix,
         }
     }
 }
 
-fn focus_of(active_height: f32, neighbor_height: f32, stage_height: f32) -> f32 {
-    let base = (active_height + neighbor_height.max(48.)) / 2. + 14.;
-    base.max((stage_height / 4.2).min(112.)).round().max(1.)
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Emphasis {
+    /// 1 是焦点行，0 是一行之外。
+    grow: f32,
+    alpha: f32,
 }
 
-fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
-    let t = ((value - edge0) / (edge1 - edge0).max(0.001)).clamp(0., 1.);
-    t * t * (3. - 2. * t)
-}
-
-fn window_range(active: usize, len: usize) -> std::ops::Range<usize> {
-    if len == 0 {
-        return 0..0;
+impl Emphasis {
+    fn of(slot: f32, fan_mix: f32) -> Self {
+        let away = slot.abs();
+        Self {
+            grow: 1. - smoothstep(0., HANDOFF, away),
+            alpha: 1.
+                - NEAR_DIM * smoothstep(0., 1., away)
+                - FAR_DIM * fan_mix * smoothstep(1., 4.5, away),
+        }
     }
-    let count = MAX_LINES.min(len);
-    let start = match len > MAX_LINES {
-        true => active.saturating_sub(5).min(len - MAX_LINES),
-        false => 0,
-    };
-    start..start + count
 }
 
-fn active_index(lines: &[LyricsLine], position: Duration) -> usize {
-    if lines.is_empty() {
-        return 0;
-    }
-    lines
-        .partition_point(|line| line.start <= position)
-        .saturating_sub(1)
-        .min(lines.len() - 1)
-}
-
-#[derive(Clone)]
+#[derive(Debug)]
 struct LinePlan {
-    text: String,
+    /// 实际字号，缩过就比上限小。
     size: f32,
-    width: f32,
-    rows: Vec<SharedString>,
-    height: f32,
+    rows: Vec<Rc<Outline>>,
+    /// 字身最左与最右的墨迹。
+    left: f32,
+    right: f32,
+    line_height: f32,
     ascent: f32,
     descent: f32,
-    line_height: f32,
+}
+
+impl LinePlan {
+    /// 整块字身的高，含上下留白。
+    fn height(&self) -> f32 {
+        self.rows.len() as f32 * self.line_height + PAD_Y * 2.
+    }
+
+    /// 整块字身的宽，含左右留白。
+    fn width(&self) -> f32 {
+        (self.right - self.left).max(0.) + PAD_X * 2.
+    }
+
+    /// 第 `row` 行的基线离字身顶多远。
+    fn baseline(&self, row: usize) -> f32 {
+        PAD_Y
+            + row as f32 * self.line_height
+            + (self.line_height - self.ascent - self.descent).max(0.) / 2.
+            + self.ascent
+    }
+}
+
+struct PaintLine {
+    plan: Rc<LinePlan>,
+    /// 字号的缩放：焦点行是 1，邻行小于 1。
+    scale: f32,
+    pose: Pose,
+    /// 旋转与缩放绕的支点，是字身在舞台里的左缘中点。
+    pivot: Point<Pixels>,
+    color: Hsla,
+    /// 离焦点多远，远的先画。
+    away: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -153,14 +184,6 @@ impl Hit {
     }
 }
 
-struct PaintLine {
-    bounds: Bounds<Pixels>,
-    path: SharedString,
-    svg: SharedString,
-    pose: Pose,
-    color: Hsla,
-}
-
 #[derive(Clone, Copy)]
 struct Drag {
     start_y: f32,
@@ -169,13 +192,293 @@ struct Drag {
     moved: bool,
 }
 
+fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
+    let t = ((value - edge0) / (edge1 - edge0).max(0.001)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+/// 舞台上上下各留几行的位置：按舞台高度算，最少放得下当前句前后各几句，最多到弧线
+/// 转过直角之前。
+fn window_range(display: f32, stage_h: f32, focus: f32, len: usize) -> Range<usize> {
+    if len == 0 {
+        return 0..0;
+    }
+    let reach = ((stage_h / 2. + focus) / (focus * 0.8))
+        .ceil()
+        .clamp(5., 14.) as usize;
+    let start = (display.floor() as usize).saturating_sub(reach);
+    let end = ((display.ceil() as usize) + reach + 1).min(len);
+    start..end.max(start)
+}
+
+fn active_index(lines: &[LyricsLine], position: Duration) -> usize {
+    if lines.is_empty() {
+        return 0;
+    }
+    lines
+        .partition_point(|line| line.start <= position)
+        .saturating_sub(1)
+        .min(lines.len() - 1)
+}
+
+/// `index` 这一行在「`active` 那一行是焦点」的排布下离焦点几行，单位是行距，带符号。
+/// 两行之间的距离按各自的行数摊：折成两行的歌词占两行的位置。
+fn distance(index: usize, active: usize, rows_of: &impl Fn(usize) -> f32) -> f32 {
+    if index == active {
+        return 0.;
+    }
+    let (near, far) = if index < active {
+        (index, active)
+    } else {
+        (active, index)
+    };
+    let mut gap = (rows_of(near) + rows_of(far)) / 2.;
+    for between in near + 1..far {
+        gap += rows_of(between);
+    }
+    if index < active { -gap } else { gap }
+}
+
+/// 转起来的字身从中线向上、向下各伸出多远。字身的右端转起来会探出去：顺时针转
+/// （右端向下）算进下伸，逆时针转算进上伸。
+fn span(half: f32, reach: f32, rot: f32) -> (f32, f32) {
+    let (sin, cos) = rot.sin_cos();
+    let up = half * cos + if sin < 0. { reach * -sin } else { 0. };
+    let down = half * cos + if sin > 0. { reach * sin } else { 0. };
+    (up, down)
+}
+
+fn focus_of(stage_h: f32, current: f32, neighbor: f32) -> f32 {
+    ((current + neighbor) * LINE_HEIGHT_RATIO / 2. + PAD_Y * 2. + 14.)
+        .max((stage_h / 4.2).min(112.))
+        .round()
+        .max(1.)
+}
+
+/// 排下 `text` 的头一段，交回这一段和它用掉的字节数。DirectWrite 负责找断点，成形后的
+/// 墨迹负责核对：两边的回退字体时有出入，这一段放不下就把折行宽度按比例收一点重排。
+fn head(
+    text: &str,
+    size: f32,
+    available: f32,
+    text_system: &WindowTextSystem,
+    outlines: &mut HashMap<(String, u32), Rc<Outline>>,
+    faces: &Faces,
+) -> (String, usize) {
+    let mut width = available;
+    let mut row = String::new();
+    let mut used = text.len();
+    for _ in 0..5 {
+        let mut run = TextStyle::default().to_run(text.len());
+        run.font = typeface::lyrics();
+        let shaped = text_system.shape_text(
+            SharedString::from(text.to_owned()),
+            px(size),
+            &[run],
+            Some(px(width)),
+            // 只取头一处折行；限成一段的话排版器就干脆不折了。
+            Some(2),
+        );
+        let Ok(lines) = shaped else {
+            break;
+        };
+        let Some(line) = lines.first() else {
+            break;
+        };
+        // 第一处折行的头一个字之前是这一段；没有折行就是整个段落。
+        let start = line
+            .wrap_boundaries()
+            .first()
+            .and_then(|boundary| {
+                line.unwrapped_layout
+                    .runs
+                    .get(boundary.run_ix)
+                    .and_then(|run| run.glyphs.get(boundary.glyph_ix))
+            })
+            .map_or(line.text.len(), |glyph| glyph.index);
+        used = start.min(text.len());
+        row = text[..used].trim_end().to_owned();
+        if row.is_empty() {
+            break;
+        }
+        let right = outline_of(outlines, &row, size, faces).right();
+        if right <= available || width <= 1. {
+            break;
+        }
+        width = (width * available / right * 0.97).max(1.);
+    }
+    (row, used.max(1))
+}
+
+/// 按舞台宽度把一行歌词折起来，最多 `limit` 段，交回每一段和歌词是否排完。
+fn wrap(
+    text: &str,
+    size: f32,
+    available: f32,
+    limit: usize,
+    text_system: &WindowTextSystem,
+    outlines: &mut HashMap<(String, u32), Rc<Outline>>,
+    faces: &Faces,
+) -> (Vec<String>, bool) {
+    let mut rows = Vec::new();
+    let mut rest = text.trim();
+    while !rest.is_empty() && rows.len() < limit {
+        let (row, used) = head(rest, size, available, text_system, outlines, faces);
+        rows.push(row);
+        rest = rest[used.min(rest.len())..].trim_start();
+    }
+    let complete = rest.is_empty();
+    if rows.is_empty() {
+        rows.push(String::new());
+    }
+    (rows, complete)
+}
+
+fn outline_of(
+    outlines: &mut HashMap<(String, u32), Rc<Outline>>,
+    text: &str,
+    size: f32,
+    faces: &Faces,
+) -> Rc<Outline> {
+    let key = (text.to_owned(), size.to_bits());
+    if let Some(outline) = outlines.get(&key) {
+        return outline.clone();
+    }
+    if outlines.len() >= OUTLINE_CACHE_LIMIT {
+        outlines.clear();
+    }
+    let outline = Rc::new(glyphs::outline(text, size, faces));
+    outlines.insert(key, outline.clone());
+    outline
+}
+
+/// 把一行歌词排进 `width` 宽的字身：最多 [`MAX_ROWS`] 段，排不下就把字号一路缩到
+/// [`MIN_SIZE`]，再排不下才继续往下折。每一段的墨迹都按成形后的轮廓量过，字不会越出
+/// 字身四周的空白。
+fn fit_text(
+    text: &str,
+    cap: f32,
+    width: f32,
+    faces: &Faces,
+    text_system: &WindowTextSystem,
+    outlines: &mut HashMap<(String, u32), Rc<Outline>>,
+) -> LinePlan {
+    let available = (width - PAD_X * 2.).max(24.);
+    let mut size = cap.max(MIN_SIZE);
+    let mut rows = Vec::new();
+    for _ in 0..40 {
+        let unlimited = size <= MIN_SIZE;
+        let limit = match unlimited {
+            true => usize::MAX,
+            false => MAX_ROWS,
+        };
+        let (wrapped, complete) = wrap(text, size, available, limit, text_system, outlines, faces);
+        rows = wrapped
+            .iter()
+            .map(|row| outline_of(outlines, row, size, faces))
+            .collect();
+        let widest = rows.iter().map(|row| row.right()).fold(0., f32::max);
+        if unlimited || (complete && widest <= available) {
+            break;
+        }
+        // 排不下就按比例缩字号：先按整句的墨迹估一个上限，再按多出来的段数收紧。
+        let whole = outline_of(outlines, text.trim(), size, faces)
+            .width()
+            .max(1.);
+        let by_width = MAX_ROWS as f32 * available / whole;
+        let by_rows = MAX_ROWS as f32 / rows.len().max(MAX_ROWS) as f32;
+        let next = size * by_width.min(by_rows) * 0.9;
+        size = (next.max(MIN_SIZE).min(size - 0.5) * 2.).round() / 2.;
+    }
+    let font_id = text_system.resolve_font(&typeface::lyrics());
+    let ascent = text_system.ascent(font_id, px(size)).as_f32();
+    let descent = text_system.descent(font_id, px(size)).as_f32().abs();
+    let left = rows
+        .iter()
+        .map(|row| row.left())
+        .fold(f32::INFINITY, f32::min)
+        .min(0.);
+    let right = rows
+        .iter()
+        .map(|row| row.right())
+        .fold(f32::NEG_INFINITY, f32::max)
+        .max(0.);
+    LinePlan {
+        size,
+        rows,
+        left,
+        right,
+        line_height: size * LINE_HEIGHT_RATIO,
+        ascent,
+        descent,
+    }
+}
+
+/// 把一段轮廓按 `map` 换到舞台坐标系里，接在路径后面。
+fn trace(
+    builder: &mut PathBuilder,
+    outline: &Outline,
+    baseline: f32,
+    map: &impl Fn(f32, f32) -> Point<Pixels>,
+) {
+    for verb in &outline.verbs {
+        match *verb {
+            Verb::Move(at) => builder.move_to(map(PAD_X + at[0], baseline + at[1])),
+            Verb::Line(at) => builder.line_to(map(PAD_X + at[0], baseline + at[1])),
+            Verb::Quad(at, control) => builder.curve_to(
+                map(PAD_X + at[0], baseline + at[1]),
+                map(PAD_X + control[0], baseline + control[1]),
+            ),
+            Verb::Cubic(at, first, second) => builder.cubic_bezier_to(
+                map(PAD_X + at[0], baseline + at[1]),
+                map(PAD_X + first[0], baseline + first[1]),
+                map(PAD_X + second[0], baseline + second[1]),
+            ),
+            Verb::Close => builder.close(),
+        }
+    }
+}
+
+/// 一行的路径：几段文字并成一条，绕支点缩放、旋转之后落在舞台上。
+fn path_of(line: &PaintLine) -> anyhow::Result<gpui::Path> {
+    let plan = &line.plan;
+    let (sin, cos) = line.pose.rot.sin_cos();
+    let half = plan.height() / 2.;
+    // 绕支点先缩放再旋转，最后整体挪到位。
+    let map = |x: f32, y: f32| {
+        let x = x * line.scale;
+        let y = y * line.scale;
+        line.pivot
+            + point(
+                px(x * cos - y * sin + line.pose.x),
+                px(x * sin + y * cos + line.pose.y),
+            )
+    };
+    let mut builder = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+        fill_rule: FillRule::NonZero,
+    }));
+    for (row, outline) in plan.rows.iter().enumerate() {
+        trace(&mut builder, outline, plan.baseline(row) - half, &map);
+    }
+    builder.build()
+}
+
+/// 画一行。整行没有笔画的（空行、只有空白的行）不画。
+fn paint_line(line: &PaintLine, window: &mut Window) {
+    if line.plan.rows.iter().all(|row| row.is_empty()) {
+        return;
+    }
+    if let Ok(path) = path_of(line) {
+        window.paint_path(path, line.color);
+    }
+}
+
 pub(crate) struct FanLyrics {
     lyrics: gpui::Entity<state::Lyrics>,
     playback: gpui::Entity<Playback>,
     settings: gpui::Entity<AppSettings>,
     focus: FocusHandle,
     stage: Rc<Cell<Bounds<Pixels>>>,
-    stage_size: Size<Pixels>,
     titled: bool,
     scale: f32,
     lines: Option<std::sync::Arc<[LyricsLine]>>,
@@ -197,7 +500,9 @@ pub(crate) struct FanLyrics {
     focus_px: f32,
     hits: Vec<Hit>,
     plans: HashMap<String, Rc<LinePlan>>,
-    svgs: HashMap<u64, SharedString>,
+    outlines: HashMap<(String, u32), Rc<Outline>>,
+    /// 排版时用的那一轮字体；系统字体到位后换一轮，排过的行全部重来。
+    generation: u64,
 }
 
 impl FanLyrics {
@@ -217,7 +522,6 @@ impl FanLyrics {
             settings,
             focus: cx.focus_handle(),
             stage: Rc::new(Cell::new(Bounds::default())),
-            stage_size: Size::new(Pixels::ZERO, Pixels::ZERO),
             titled: true,
             scale: 1.,
             lines: None,
@@ -239,7 +543,8 @@ impl FanLyrics {
             focus_px: 1.,
             hits: Vec::new(),
             plans: HashMap::new(),
-            svgs: HashMap::new(),
+            outlines: HashMap::new(),
+            generation: 0,
         }
     }
 
@@ -271,156 +576,30 @@ impl FanLyrics {
     fn plan(
         &mut self,
         text: &str,
-        size: Pixels,
-        width: Pixels,
-        window: &mut Window,
+        cap: f32,
+        width: f32,
+        faces: &Faces,
+        text_system: &WindowTextSystem,
     ) -> Rc<LinePlan> {
-        let key = format!(
-            "{:08x}:{:08x}:{}",
-            size.as_f32().to_bits(),
-            width.as_f32().to_bits(),
-            text
-        );
+        let key = format!("{:08x}:{:08x}:{text}", cap.to_bits(), width.to_bits());
         if let Some(plan) = self.plans.get(&key) {
             return plan.clone();
         }
         if self.plans.len() >= PLAN_CACHE_LIMIT {
             self.plans.clear();
         }
-        let font = typeface::lyrics();
-        let text_system = window.text_system();
-        let font_id = text_system.resolve_font(&font);
-        let ascent = text_system.ascent(font_id, size).as_f32();
-        let descent = text_system.descent(font_id, size).as_f32();
-        let line_height = size.as_f32() * LINE_HEIGHT_RATIO;
-        let mut run = window.text_style().to_run(text.len());
-        run.font = font;
-        let wrap_inset = (size.as_f32() * WRAP_INSET_RATIO).clamp(10., 24.);
-        let wrap_width = (width.as_f32() - wrap_inset).max(1.);
-        let rows = text_system
-            .shape_text(
-                SharedString::from(text.to_owned()),
-                size,
-                &[run],
-                Some(px(wrap_width)),
-                None,
-            )
-            .map(|lines| {
-                lines
-                    .iter()
-                    .flat_map(visual_rows)
-                    .collect::<Vec<SharedString>>()
-            })
-            .unwrap_or_else(|_| vec![SharedString::from(text.to_owned())]);
-        let height = rows.len() as f32 * line_height + PAD_Y * 2.;
-        let plan = Rc::new(LinePlan {
-            text: text.to_owned(),
-            size: size.as_f32(),
-            width: width.as_f32(),
-            rows,
-            height,
-            ascent,
-            descent,
-            line_height,
-        });
+        let plan = Rc::new(fit_text(
+            text,
+            cap,
+            width,
+            faces,
+            text_system,
+            &mut self.outlines,
+        ));
         self.plans.insert(key, plan.clone());
         plan
     }
 
-    fn svg(&mut self, plan: &LinePlan, blur: u8) -> (SharedString, SharedString) {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        use std::hash::{Hash, Hasher};
-        "fan-lyric-v2".hash(&mut hasher);
-        plan.text.hash(&mut hasher);
-        plan.size.to_bits().hash(&mut hasher);
-        plan.width.to_bits().hash(&mut hasher);
-        blur.hash(&mut hasher);
-        let key = hasher.finish();
-        let path = SharedString::from(format!("fan-lyric/{key:016x}.svg"));
-        if let Some(svg) = self.svgs.get(&key) {
-            return (path, svg.clone());
-        }
-        if self.svgs.len() >= SVG_CACHE_LIMIT {
-            self.svgs.clear();
-        }
-        let baseline = PAD_Y
-            + (plan.line_height - plan.ascent - plan.descent).max(0.) / 2.
-            + plan.ascent;
-        let mut text = String::new();
-        for (index, row) in plan.rows.iter().enumerate() {
-            let y = baseline + index as f32 * plan.line_height;
-            text.push_str(&format!(
-                r##"<text x="0" y="{y:.2}" font-family="'{}'" font-size="{:.2}" font-weight="400" fill="#fff" xml:space="preserve">{}</text>"##,
-                typeface::LYRICS_FONT,
-                plan.size,
-                escape_xml(row)
-            ));
-        }
-        let svg = match blur {
-            0 => format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{:.2}" height="{:.2}" viewBox="0 0 {:.2} {:.2}">{text}</svg>"#,
-                plan.width, plan.height, plan.width, plan.height
-            ),
-            blur => format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{:.2}" height="{:.2}" viewBox="0 0 {:.2} {:.2}"><defs><filter id="b" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="{blur}"/></filter></defs><g filter="url(#b)">{text}</g></svg>"#,
-                plan.width, plan.height, plan.width, plan.height
-            ),
-        };
-        let svg = SharedString::from(svg);
-        self.svgs.insert(key, svg.clone());
-        (path, svg)
-    }
-}
-
-fn escape_xml(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
-
-fn visual_rows(line: &gpui::WrappedLine) -> Vec<SharedString> {
-    let unordered = line
-        .unwrapped_layout
-        .runs
-        .iter()
-        .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.index))
-        .is_sorted();
-    if !unordered {
-        return vec![line.text.clone()];
-    }
-    let mut starts = vec![0usize];
-    for boundary in line.wrap_boundaries() {
-        let mut run = boundary.run_ix;
-        let mut glyph = boundary.glyph_ix + 1;
-        let start = loop {
-            let Some(run_layout) = line.unwrapped_layout.runs.get(run) else {
-                break line.text.len();
-            };
-            match run_layout.glyphs.get(glyph) {
-                Some(glyph) => break glyph.index,
-                None => {
-                    run += 1;
-                    glyph = 0;
-                }
-            }
-        };
-        if start > *starts.last().unwrap() && start <= line.text.len() {
-            starts.push(start);
-        }
-    }
-    starts.push(line.text.len());
-    starts
-        .windows(2)
-        .filter_map(|window| {
-            let text = line.text.get(window[0]..window[1])?;
-            (!text.is_empty()).then(|| SharedString::from(text.trim_end().to_owned()))
-        })
-        .collect()
-}
-
-impl FanLyrics {
     fn browse(&mut self, index: isize, cx: &mut Context<Self>) {
         let Some(lines) = self.lines.as_ref() else {
             return;
@@ -471,7 +650,12 @@ impl FanLyrics {
         }));
     }
 
-    fn key_down(&mut self, event: &gpui::KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let key = event.keystroke.key.as_str();
         let step = match key {
             "up" | "left" => -1,
@@ -494,12 +678,7 @@ impl FanLyrics {
         }
     }
 
-    fn mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         if event.button != MouseButton::Left {
             return;
@@ -598,12 +777,7 @@ impl FanLyrics {
         };
         let stage = self.stage.get();
         let local = point(position.x - stage.origin.x, position.y - stage.origin.y);
-        let hit = self
-            .hits
-            .iter()
-            .rev()
-            .copied()
-            .find(|hit| hit.holds(local));
+        let hit = self.hits.iter().rev().copied().find(|hit| hit.holds(local));
         if let Some(hit) = hit {
             self.seek(hit.index, cx);
         }
@@ -613,6 +787,7 @@ impl FanLyrics {
         &self,
         cx: &mut Context<Self>,
         paint_lines: Vec<PaintLine>,
+        fade: f32,
     ) -> AnyElement {
         let stage = self.stage.clone();
         let top = match self.titled {
@@ -636,28 +811,24 @@ impl FanLyrics {
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 this.key_down(event, window, cx)
             }))
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-                this.scrolled(event, cx)
-            }))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.scrolled(event, cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     this.mouse_down(event, window, cx)
                 }),
             )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                this.mouse_move(event, cx)
-            }))
-            .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                this.end_drag(cx)
-            }))
+            .on_mouse_move(
+                cx.listener(|this, event: &MouseMoveEvent, _, cx| this.mouse_move(event, cx)),
+            )
+            .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_drag(cx)))
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.end_drag(cx)),
             )
-            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                this.clicked(event, window, cx)
-            }))
+            .on_click(
+                cx.listener(|this, event: &ClickEvent, window, cx| this.clicked(event, window, cx)),
+            )
             .child(
                 canvas(
                     move |bounds, window, _| {
@@ -666,37 +837,9 @@ impl FanLyrics {
                             window.request_animation_frame();
                         }
                     },
-                    move |_bounds, _, window, cx| {
-                        if paint_lines.is_empty() {
-                            return;
-                        }
-                        let factor = window.scale_factor();
+                    move |_bounds, _, window, _| {
                         for line in &paint_lines {
-                            let pivot = point(
-                                line.bounds.origin.x,
-                                line.bounds.origin.y + line.bounds.size.height / 2.,
-                            )
-                            .scale(factor);
-                            let offset = point(
-                                ScaledPixels(line.pose.x * factor),
-                                ScaledPixels(line.pose.y * factor),
-                            );
-                            // Measured on this renderer: a positive matrix angle turns clockwise on
-                            // screen, so the source's per-row degrees need no flip — only the
-                            // unit conversion the matrix expects.
-                            let transformation = TransformationMatrix::unit()
-                                .translate(offset)
-                                .translate(pivot)
-                                .rotate(radians(line.pose.rot.to_radians()))
-                                .translate(pivot.map(|at| ScaledPixels(-at.0)));
-                            let _ = window.paint_svg(
-                                line.bounds,
-                                line.path.clone(),
-                                Some(line.svg.as_bytes()),
-                                transformation,
-                                line.color,
-                                cx,
-                            );
+                            paint_line(line, window);
                         }
                     },
                 )
@@ -704,7 +847,10 @@ impl FanLyrics {
                 .top(top)
                 .bottom(bottom)
                 .left_0()
-                .right_0(),
+                .right_0()
+                // 上下边缘各化开一条：转出去的行渐隐离场，不会被舞台边界齐刷刷切断。
+                // 特效关着时没有这层，改由每一行按自己的范围提前淡出。
+                .when(effects(), |canvas| canvas.fade_edges(px(fade), px(fade))),
             )
             .into_any_element()
     }
@@ -713,9 +859,6 @@ impl FanLyrics {
 impl Render for FanLyrics {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let stage = self.stage.get();
-        if stage.size != self.stage_size {
-            self.stage_size = stage.size;
-        }
         self.scale = self.current_scale(window, cx);
         let theme = *cx.theme();
         let position = self.position(cx);
@@ -744,8 +887,6 @@ impl Render for FanLyrics {
         );
         if scene_key != self.scene_key {
             self.scene_key = scene_key;
-            self.plans.clear();
-            self.svgs.clear();
             self.manual = None;
             self.manual_gen += 1;
             self.reset = None;
@@ -754,7 +895,9 @@ impl Render for FanLyrics {
             self.fan_mix = 1.;
             self.fan_at = Instant::now();
             self.drag = None;
-            let auto = lines.as_ref().map_or(0, |lines| active_index(lines, position));
+            let auto = lines
+                .as_ref()
+                .map_or(0, |lines| active_index(lines, position));
             self.current = auto;
             self.target = auto;
             self.display = auto as f32;
@@ -777,9 +920,17 @@ impl Render for FanLyrics {
                     let displacement = self.display - target;
                     let coefficient = self.velocity + SCROLL_OMEGA * displacement;
                     let decay = (-SCROLL_OMEGA * dt).exp();
-                    let next = target + (displacement + coefficient * dt) * decay;
-                    self.velocity = (self.velocity - SCROLL_OMEGA * coefficient * dt) * decay;
+                    let mut next = target + (displacement + coefficient * dt) * decay;
+                    let mut velocity = (self.velocity - SCROLL_OMEGA * coefficient * dt) * decay;
+                    // 弹簧本身会在长距离上越跑越快，这里按每秒最多掠过的行数限速。
+                    let limit = MAX_SCROLL_SPEED * dt;
+                    let travel = next - self.display;
+                    if travel.abs() > limit {
+                        next = self.display + limit * travel.signum();
+                        velocity = MAX_SCROLL_SPEED * travel.signum();
+                    }
                     self.display = next;
+                    self.velocity = velocity;
                     if (next - target).abs() < 0.002 && self.velocity.abs() < 0.002 {
                         self.display = target;
                         self.velocity = 0.;
@@ -804,7 +955,10 @@ impl Render for FanLyrics {
         };
         if (self.fan_mix - fan_target).abs() > 0.001 {
             let now = Instant::now();
-            let dt = now.duration_since(self.fan_at).as_secs_f32().clamp(0., 0.05);
+            let dt = now
+                .duration_since(self.fan_at)
+                .as_secs_f32()
+                .clamp(0., 0.05);
             self.fan_at = now;
             let step = 1. - (-dt * 6.).exp();
             self.fan_mix += (fan_target - self.fan_mix) * step;
@@ -818,12 +972,15 @@ impl Render for FanLyrics {
         let stage_w = stage.size.width.as_f32();
         let stage_h = stage.size.height.as_f32();
         let fade = (stage_h * 0.14).max(1.);
+        let fan_mix = self.fan_mix;
+        let browsing = self.manual.is_some();
+        let current = self.current;
         let mut paint_lines = Vec::new();
         let mut hits = Vec::new();
         if len > 0 && stage_w >= 80. && stage_h >= 80. {
             let lines = lines.as_ref().unwrap();
             let layout_w = ((stage_w / 16.).round() * 16.).max(80.);
-            let left = (layout_w * 0.062).clamp(28., 72.);
+            let left = (layout_w * 0.062).clamp(LEFT_MIN, LEFT_MAX);
             let right = (layout_w * 0.033).clamp(26., 52.);
             let width = (layout_w - left - right).max(48.);
             let viewport_w = ((window.viewport_size().width.as_f32() / 16.).round() * 16.).max(80.);
@@ -840,75 +997,95 @@ impl Render for FanLyrics {
             let current_size = (((current_base * self.scale) / 0.5).round() * 0.5).clamp(12., 84.);
             let neighbor_size =
                 (((neighbor_base * self.scale) / 0.5).round() * 0.5).clamp(10., 62.);
-            let target = self.target.min(len - 1);
-            let current = self.current.min(len - 1);
-            let range = window_range(target, len);
-            let active_plan = self.plan(&lines[current].text, px(current_size), px(width), window);
-            let mut visible = Vec::with_capacity(range.len());
-            let mut neighbor_height: f32 = 0.;
-            for index in range {
-                let active = index == current;
-                let plan = match active {
-                    true => active_plan.clone(),
-                    false => {
-                        self.plan(&lines[index].text, px(neighbor_size), px(width), window)
-                    }
-                };
-                if !active {
-                    neighbor_height = neighbor_height.max(plan.height);
-                }
-                visible.push((index, plan));
-            }
-            let focus = focus_of(active_plan.height, neighbor_height, stage_h);
+            let focus = focus_of(stage_h, current_size, neighbor_size);
             self.focus_px = focus;
-            for (index, plan) in visible {
-                let active = index == self.current;
-                let pose = Pose::of(
-                    index as f32 - self.display,
-                    focus,
-                    self.fan_mix,
-                    active,
-                    index as f32 - self.target as f32,
+            let faces = glyphs::faces(cx);
+            if faces.generation != self.generation {
+                self.generation = faces.generation;
+                self.plans.clear();
+                self.outlines.clear();
+            }
+            let text_system = window.text_system().clone();
+            let last = len - 1;
+            let display = self.display.clamp(0., last as f32);
+            let range = window_range(display, stage_h, focus, len);
+            let start = range.start;
+            let mut rows: Vec<(usize, Rc<LinePlan>)> = Vec::with_capacity(range.len());
+            for index in range {
+                let plan = self.plan(
+                    &lines[index].text,
+                    current_size,
+                    width,
+                    &faces,
+                    &text_system,
                 );
-                let top = stage_h / 2. - plan.height / 2.;
-                let anchor_x = left;
-                let anchor_y = top + plan.height / 2.;
-                let center_y = top + plan.height / 2. + pose.y;
-                let edge = smoothstep(0., fade, center_y)
-                    * smoothstep(0., fade, stage_h - center_y);
-                if edge <= 0.002 {
+                rows.push((index, plan));
+            }
+            let counts: Vec<f32> = rows
+                .iter()
+                .map(|(_, plan)| plan.rows.len() as f32)
+                .collect();
+            let floor = display.floor() as usize;
+            let ceil = (floor + 1).min(last);
+            let share = display - floor as f32;
+            let pivot = point(stage.origin.x + px(left), stage.origin.y + px(stage_h / 2.));
+            for (index, plan) in rows {
+                // 焦点在两行之间挪动时，每一段位置在两种排布之间按比例插值，整扇连续。
+                let from = distance(index, floor, &|k: usize| counts[k - start]);
+                let to = distance(index, ceil, &|k: usize| counts[k - start]);
+                let slot = from + (to - from) * share;
+                let pose = Pose::of(slot, focus, fan_mix);
+                let emphasis = Emphasis::of(slot, fan_mix);
+                // 缩过字号的行按自己缩过的尺寸算邻行的比例，免得长句到邻行时小得看不清。
+                let ratio = match plan.size < current_size {
+                    true => (neighbor_size / plan.size).clamp(neighbor_size / current_size, 1.),
+                    false => neighbor_size / current_size,
+                };
+                let scale = ratio + (1. - ratio) * emphasis.grow;
+                let center = stage_h / 2. + pose.y;
+                let half = plan.height() * scale / 2.;
+                let (up, down) = span(half, plan.width() * scale, pose.rot);
+                // 整块字身都在舞台外面，不用画。
+                if center - up > stage_h || center + down < 0. {
                     continue;
                 }
-                let blur = ((pose.blur / 2.).round().clamp(0., 4.) * 2.) as u8;
-                let (path, svg) = self.svg(&plan, blur);
-                let color = theme.foreground.opacity(pose.opacity * edge);
-                let bounds = Bounds::new(
-                    point(stage.origin.x + px(left), stage.origin.y + px(top)),
-                    Size::new(px(width), px(plan.height)),
-                );
+                let mut alpha = emphasis.alpha;
+                if browsing && index == current {
+                    alpha = alpha.max(PLAYING_MIN * (1. - fan_mix));
+                }
+                if !effects() {
+                    alpha *= smoothstep(0., fade, center - up)
+                        * smoothstep(0., fade, stage_h - center - down);
+                }
+                if alpha <= 0.004 {
+                    continue;
+                }
                 hits.push(Hit {
                     index,
                     left,
-                    top,
+                    top: center - half,
                     width,
-                    height: plan.height,
-                    rot: pose.rot.to_radians(),
-                    anchor_x,
-                    anchor_y,
+                    height: half * 2.,
+                    rot: pose.rot,
+                    anchor_x: left,
+                    anchor_y: center,
                     x_comp: pose.x,
                     y_comp: pose.y,
                 });
                 paint_lines.push(PaintLine {
-                    bounds,
-                    path,
-                    svg,
+                    plan,
+                    scale,
                     pose,
-                    color,
+                    pivot,
+                    color: theme.foreground.opacity(alpha),
+                    away: slot.abs(),
                 });
             }
         }
+        // 远的行先画，正在唱的那一行留在最上面。
+        paint_lines.sort_by(|a, b| b.away.total_cmp(&a.away));
         self.hits = hits;
-        self.stage_view(cx, paint_lines)
+        self.stage_view(cx, paint_lines, fade)
     }
 }
 
@@ -916,8 +1093,109 @@ impl Render for FanLyrics {
 mod tests {
     use super::*;
 
-    fn line(start: u64, text: &str) -> LyricsLine {
-        LyricsLine {
+    /// 字号缩放随离焦点的距离走：焦点行是 1，交接完之后是小字的比例。
+    fn scale_at(slot: f32, ratio: f32) -> f32 {
+        ratio + (1. - ratio) * Emphasis::of(slot, 1.).grow
+    }
+
+    #[test]
+    fn the_sung_line_rests_at_the_arc_origin() {
+        let pose = Pose::of(0., 112., 1.);
+        assert_eq!(
+            pose,
+            Pose {
+                x: 0.,
+                y: 0.,
+                rot: 0.
+            }
+        );
+    }
+
+    #[test]
+    fn each_row_turns_six_degrees_along_the_arc() {
+        let pose = Pose::of(1., 112., 1.);
+        assert!((pose.y - 112.).abs() < 0.01);
+        assert!((pose.rot.to_degrees() - 6.).abs() < 0.001);
+        // 近处的行照着圆弧走。
+        let round = -(112. / ROW_ANGLE_RAD.sin()) * (1. - ROW_ANGLE_RAD.cos());
+        assert!((pose.x - round).abs() < 0.2, "{pose:?} vs {round}");
+        let far = Pose::of(5., 112., 1.);
+        assert!((far.rot.to_degrees() - 30.).abs() < 0.001);
+        assert!((far.y - 536.).abs() < 1.);
+    }
+
+    #[test]
+    fn the_arc_never_carries_a_row_past_the_left_margin() {
+        for slot in 1..=40 {
+            let pose = Pose::of(slot as f32, 112., 1.);
+            assert!(pose.x >= -SHIFT_CAP, "{slot}: {pose:?}");
+            assert!(pose.x < 0.);
+        }
+        // 圆弧本身在第五行就带出去一百四十多像素，这里压回到二十四以内。
+        assert!(Pose::of(5., 112., 1.).x > -24.01);
+        assert!(Pose::of(5., 112., 1.).x < -23.);
+        assert!(Pose::of(10., 112., 1.).x <= Pose::of(5., 112., 1.).x);
+    }
+
+    #[test]
+    fn flattening_returns_to_a_plain_list() {
+        let pose = Pose::of(2., 112., 0.);
+        assert_eq!(
+            pose,
+            Pose {
+                x: 0.,
+                y: 224.,
+                rot: 0.
+            }
+        );
+        assert!((Emphasis::of(2., 0.).alpha - 0.58).abs() < 0.001);
+    }
+
+    #[test]
+    fn the_focus_line_hands_over_to_its_neighbours_within_a_row() {
+        let focus = Emphasis::of(0., 1.);
+        assert_eq!((focus.grow, focus.alpha), (1., 1.));
+        let near = Emphasis::of(1., 1.);
+        assert_eq!(near.grow, 0.);
+        assert!((near.alpha - 0.58).abs() < 0.001);
+        assert!((Emphasis::of(5., 1.).alpha - 0.28).abs() < 0.001);
+        // 扇形里远处的行更淡，压平的列表里每行一样亮。
+        assert!((Emphasis::of(5., 0.).alpha - 0.58).abs() < 0.001);
+
+        let ratio = 30. / 42.;
+        assert!((scale_at(0., ratio) - 1.).abs() < 0.001);
+        assert!((scale_at(1., ratio) - ratio).abs() < 0.001);
+        // 交接完之后字号不再变，行与行之间就不会突然一跳。
+        assert!((scale_at(HANDOFF, ratio) - ratio).abs() < 0.001);
+        assert!((scale_at(3., ratio) - ratio).abs() < 0.001);
+        // 交接途中一路变小，且正负两侧对称。
+        assert!(scale_at(0.2, ratio) > scale_at(0.4, ratio));
+        assert!(scale_at(0.4, ratio) > scale_at(0.7, ratio));
+        assert_eq!(scale_at(-0.4, ratio), scale_at(0.4, ratio));
+        assert_eq!(Emphasis::of(-2., 1.), Emphasis::of(2., 1.));
+    }
+
+    #[test]
+    fn the_window_holds_enough_rows_for_the_stage() {
+        assert_eq!(window_range(0., 700., 112., 20), 0..7);
+        assert_eq!(window_range(10., 700., 112., 20), 4..17);
+        assert_eq!(window_range(19., 700., 112., 20), 13..20);
+        assert_eq!(window_range(0., 300., 71., 5), 0..5);
+        assert_eq!(window_range(0., 700., 112., 0), 0..0);
+        // 高舞台多留几行，但不越过弧线转过直角之前。
+        assert_eq!(window_range(30., 3000., 112., 100), 16..45);
+    }
+
+    #[test]
+    fn focus_keeps_line_spacing_and_the_stage_share() {
+        assert_eq!(focus_of(600., 42., 30.), 112.);
+        assert_eq!(focus_of(300., 42., 30.), 83.);
+        assert_eq!(focus_of(100., 42., 30.), 83.);
+    }
+
+    #[test]
+    fn the_active_line_follows_its_start_time() {
+        let line = |start: u64, text: &str| LyricsLine {
             start: Duration::from_millis(start),
             end: None,
             text: text.to_owned(),
@@ -925,66 +1203,68 @@ mod tests {
             words: None,
             secondary: Vec::new(),
             voice: music::Voice::Lead,
-        }
-    }
-
-    #[test]
-    fn the_sung_line_rests_at_the_arc_origin() {
-        let pose = Pose::of(0., 112., 1., true, 0.);
-        assert!(pose.x.abs() < 0.001);
-        assert!(pose.y.abs() < 0.001);
-        assert!(pose.rot.abs() < 0.001);
-        assert_eq!(pose.opacity, 1.);
-        assert_eq!(pose.blur, 0.);
-    }
-
-    #[test]
-    fn each_row_turns_six_degrees_along_the_arc() {
-        let pose = Pose::of(1., 112., 1., false, 1.);
-        assert!((pose.y - 112.).abs() < 0.01);
-        assert!((pose.rot - 6.).abs() < 0.001);
-        assert!((pose.x + 5.872).abs() < 0.05);
-        assert_eq!(pose.opacity, 0.75);
-        assert_eq!(pose.blur, 2.);
-        let far = Pose::of(5., 112., 1., false, 5.);
-        assert!((far.rot - 30.).abs() < 0.001);
-        assert!((far.opacity - 0.05).abs() < 0.001);
-        assert_eq!(far.blur, 8.);
-    }
-
-    #[test]
-    fn flattening_returns_to_a_plain_list_and_clears_the_haze() {
-        let pose = Pose::of(2., 112., 0., false, 2.);
-        assert!(pose.rot.abs() < 0.001);
-        assert!(pose.x.abs() < 0.001);
-        assert_eq!(pose.y, 224.);
-        assert_eq!(pose.opacity, 0.4);
-        assert_eq!(pose.blur, 0.);
-    }
-
-    #[test]
-    fn the_window_holds_eleven_lines_around_the_sung_one() {
-        assert_eq!(window_range(0, 20), 0..11);
-        assert_eq!(window_range(5, 20), 0..11);
-        assert_eq!(window_range(6, 20), 1..12);
-        assert_eq!(window_range(19, 20), 9..20);
-        assert_eq!(window_range(2, 5), 0..5);
-        assert_eq!(window_range(0, 0), 0..0);
-    }
-
-    #[test]
-    fn focus_keeps_line_spacing_and_the_stage_share() {
-        assert_eq!(focus_of(42., 30., 600.), 112.);
-        assert_eq!(focus_of(42., 0., 300.), 71.);
-        assert_eq!(focus_of(10., 10., 100.), 43.);
-    }
-
-    #[test]
-    fn the_active_line_follows_its_start_time() {
+        };
         let lines = [line(0, "a"), line(1000, "b"), line(2000, "c")];
         assert_eq!(active_index(&lines, Duration::ZERO), 0);
         assert_eq!(active_index(&lines, Duration::from_millis(1500)), 1);
         assert_eq!(active_index(&lines, Duration::from_millis(9000)), 2);
+    }
+
+    #[test]
+    fn a_line_folded_in_two_takes_the_room_of_two() {
+        let counts = [1., 2., 1., 1.];
+        let rows = |k: usize| counts[k];
+        assert_eq!(distance(0, 0, &rows), 0.);
+        assert_eq!(distance(1, 0, &rows), 1.5);
+        assert_eq!(distance(2, 0, &rows), 3.);
+        assert_eq!(distance(3, 0, &rows), 4.);
+        assert_eq!(distance(0, 2, &rows), -3.);
+        assert_eq!(distance(1, 2, &rows), -1.5);
+        assert_eq!(distance(3, 2, &rows), 1.);
+    }
+
+    #[test]
+    fn slots_run_continuously_through_a_line_change() {
+        // 第二行折成了两段：焦点从它身上经过时，别的行的位置也得连续地挪。
+        let counts = [1., 2., 1., 1.];
+        let slot = |index: usize, display: f32| {
+            let floor = display.floor() as usize;
+            let ceil = (floor + 1).min(counts.len() - 1);
+            let rows = |k: usize| counts[k];
+            let from = distance(index, floor, &rows);
+            let to = distance(index, ceil, &rows);
+            from + (to - from) * (display - floor as f32)
+        };
+        for crossing in 1..counts.len() {
+            for index in 0..counts.len() {
+                let below = slot(index, crossing as f32 - 0.001);
+                let above = slot(index, crossing as f32 + 0.001);
+                assert!((below - above).abs() < 0.01, "{index}: {below} -> {above}");
+            }
+        }
+        assert!((slot(1, 1.)).abs() < 0.001);
+        assert!((slot(0, 1.) + 1.5).abs() < 0.001);
+        // 每一行离焦点越来越远，没有两行叠在一起。
+        let slots = [0, 1, 2, 3].map(|index| slot(index, 0.5));
+        assert!(
+            slots.windows(2).all(|pair| pair[1] - pair[0] >= 0.99),
+            "{slots:?}"
+        );
+    }
+
+    #[test]
+    fn a_turned_row_reaches_up_or_down_by_its_far_end() {
+        let (up, down) = span(30., 400., 0.);
+        assert_eq!((up, down), (30., 30.));
+        // 顺时针转：右端向下探，上缘不变。
+        let (up, down) = span(30., 400., 0.1);
+        let (sin, cos) = 0.1f32.sin_cos();
+        assert!((down - (400. * sin + 30. * cos)).abs() < 0.01);
+        assert!((up - 30. * cos).abs() < 0.01);
+        // 逆时针转：右端向上探。
+        let (up, down) = span(30., 400., -0.1);
+        assert!((up - (400. * sin + 30. * cos)).abs() < 0.01);
+        assert!((down - 30. * cos).abs() < 0.01);
     }
 
     #[test]
@@ -1010,5 +1290,228 @@ mod tests {
             px(70. + 100. * 0.4f32.sin()),
         );
         assert!(rotated.holds(center));
+    }
+
+    #[test]
+    fn a_rotated_block_stays_clear_of_the_left_edge_of_the_stage() {
+        // 左缘至少留 `LEFT_MIN`：弧线的左移加上字身转出去的角都装得下，字不会被切。
+        for slot in 0..=14 {
+            let pose = Pose::of(slot as f32, 112., 1.);
+            let scale = scale_at(slot as f32, 30. / 42.);
+            // 折成两段的字身转出去的角最长；留白里没有墨迹，算左缘时去掉。
+            let half = (2. * 42. * LINE_HEIGHT_RATIO / 2. - PAD_Y) * scale;
+            let leftmost = LEFT_MIN + pose.x - half * pose.rot.sin().abs();
+            assert!(leftmost > 0., "{slot}: {leftmost}");
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    mod pipeline {
+        use super::*;
+        use crate::shared::glyphs::testing;
+
+        /// 排版用的是 DirectWrite，折行宽度才和界面一致，所以先把歌词字体登记进去。
+        fn text_system() -> WindowTextSystem {
+            let text = std::sync::Arc::new(gpui::TextSystem::new(
+                gpui_platform::current_platform(false).text_system(),
+            ));
+            let face = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/fonts/AlimamaDongFangDaKai-Regular.ttf");
+            let bytes = std::fs::read(face).expect("the lyric face");
+            text.add_fonts(vec![std::borrow::Cow::Owned(bytes)])
+                .expect("the lyric face registers");
+            WindowTextSystem::new(text)
+        }
+
+        fn wrapped(text: &str, size: f32, width: f32, limit: usize) -> Vec<String> {
+            let (rows, complete) = wrap(
+                text,
+                size,
+                width,
+                limit,
+                &text_system(),
+                &mut HashMap::new(),
+                &testing::faces(),
+            );
+            assert!(complete || rows.len() == limit, "{text:?}");
+            rows
+        }
+
+        fn fitted(text: &str, cap: f32, width: f32) -> LinePlan {
+            fit_text(
+                text,
+                cap,
+                width,
+                &testing::faces(),
+                &text_system(),
+                &mut HashMap::new(),
+            )
+        }
+
+        #[test]
+        fn wrapping_keeps_every_character_in_order() {
+            let long = "这是一行非常非常长的歌词用来测试换行与裁切是否正常工作的啊";
+            let rows = wrapped(long, 42., 480. - PAD_X * 2., 9);
+            assert_eq!(rows.concat(), long, "{rows:?}");
+            // 每一段都放得进折行宽度，头一段没有把下一行的头一个字也吞进来。
+            assert_eq!(rows[0].chars().count(), 10);
+            assert!(rows.iter().all(|row| row.chars().count() <= 10), "{rows:?}");
+
+            let latin = "ABCDEFG abcdefg 1234567890 这是一行非常非常长的歌词用来测试换行与裁切是否正常工作的啊";
+            let rows = wrapped(latin, 42., 480. - PAD_X * 2., 9);
+            assert!(rows.len() > 2, "{rows:?}");
+            let squeezed = |text: &str| text.replace(' ', "");
+            assert_eq!(squeezed(&rows.concat()), squeezed(latin), "{rows:?}");
+        }
+
+        #[test]
+        fn a_turned_line_builds_one_path_out_of_its_rows() {
+            let pivot = point(px(60.), px(200.));
+            for (text, rot, scale) in [
+                ("你按照轮流发言", 0., 1.),
+                (
+                    "这是一行非常非常长的歌词用来测试换行与裁切是否正常工作的啊",
+                    -0.3,
+                    0.714,
+                ),
+                (
+                    "Hello world foo bar baz qux quux corge grault garply waldo fred plugh",
+                    0.5,
+                    0.9,
+                ),
+            ] {
+                let plan = fitted(text, 42., 520.);
+                let line = PaintLine {
+                    plan: Rc::new(plan),
+                    scale,
+                    pose: Pose {
+                        x: -12.,
+                        y: 96.,
+                        rot,
+                    },
+                    pivot,
+                    color: gpui::white(),
+                    away: 1.,
+                };
+                let path = path_of(&line).expect("the row turns into a path");
+                let _ = path;
+            }
+            // 空行、只有空白的行也能排出来，只是没有笔画。
+            let plan = fitted("   ", 42., 520.);
+            assert!(plan.rows.iter().all(|row| row.is_empty()));
+        }
+
+        #[test]
+        fn an_ordinary_line_keeps_its_size_on_one_row() {
+            let plan = fitted("你按照轮流发言", 42., 520.);
+            assert_eq!(plan.rows.len(), 1);
+            assert_eq!(plan.size, 42.);
+            assert!((plan.right - 290.).abs() < 4., "{:?}", plan.right);
+            assert!(plan.left >= 0.);
+        }
+
+        #[test]
+        fn a_long_line_folds_into_two_rows_and_stays_inside() {
+            let long = "在这一个炎热又无比漫长的夏天夜里我们大家一起走在乡间的小路上哼着歌";
+            let width = 520.;
+            let plan = fitted(long, 42., width);
+            assert_eq!(plan.rows.len(), 2);
+            let available = width - PAD_X * 2.;
+            for row in &plan.rows {
+                assert!(row.right() <= available, "{} > {available}", row.right());
+                assert!(!row.is_empty());
+            }
+        }
+
+        #[test]
+        fn every_row_sits_inside_its_own_box() {
+            let samples = [
+                ("你按照轮流发言", 520.),
+                ("却(是)自己所能做的一切", 520.),
+                ("jgyfing,;!? \"'[]()<>", 520.),
+                (
+                    "这是一行非常非常长的歌词用来测试换行与裁切是否正常工作的啊",
+                    520.,
+                ),
+                (
+                    "ABCDEFG abcdefg 1234567890 这是一行非常非常长的歌词用来测试换行与裁切是否正常工作的啊",
+                    300.,
+                ),
+                ("こんにちは世界 こんにちは世界 こんにちは世界", 240.),
+                ("한국어 가사 한국어 가사 한국어 가사 한국어 가사", 240.),
+                (
+                    "Hello world foo bar baz qux quux corge grault garply waldo fred plugh",
+                    260.,
+                ),
+                (
+                    "ju\u{301}st a line with marks and brackets [{}] <>\"'&",
+                    520.,
+                ),
+                ("", 520.),
+                ("   ", 520.),
+                (
+                    "这是一个特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别长的句子",
+                    200.,
+                ),
+                (
+                    "supercalifragilisticexpialidocious antidisestablishmentarianism pneumonoultramicroscopicsilicovolcanoconiosis",
+                    180.,
+                ),
+            ];
+            for (text, width) in samples {
+                for cap in [42., 30., 22., 13.] {
+                    let plan = fitted(text, cap, width);
+                    assert!(plan.size <= cap.max(MIN_SIZE) + 0.01, "{text:?} @ {cap}");
+                    assert!(!plan.rows.is_empty());
+                    // 缩到下限还排不下，才允许超过两行。
+                    if plan.size > MIN_SIZE {
+                        assert!(plan.rows.len() <= MAX_ROWS, "{text:?} @ {cap}/{width}");
+                    }
+                    for (index, row) in plan.rows.iter().enumerate() {
+                        let baseline = plan.baseline(index);
+                        assert!(
+                            PAD_X + row.left() >= -0.01,
+                            "{text:?} @ {cap}/{width}: row {index} starts at {}",
+                            PAD_X + row.left()
+                        );
+                        assert!(
+                            PAD_X + row.right() <= width + 0.01,
+                            "{text:?} @ {cap}/{width}: row {index} ends at {} + {PAD_X} > {width}",
+                            row.right()
+                        );
+                        assert!(
+                            baseline + row.span()[1] >= -0.01,
+                            "{text:?} @ {cap}: row {index} draws above its box ({})",
+                            baseline + row.span()[1]
+                        );
+                        assert!(
+                            baseline + row.span()[3] <= plan.height() + 0.01,
+                            "{text:?} @ {cap}: row {index} draws below its box ({})",
+                            baseline + row.span()[3]
+                        );
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn a_narrow_stage_keeps_the_focus_line_whole() {
+            // 舞台再窄，当前句也是完整的：折成两行，再不行缩字号，字不越界。
+            let long = "这是一行非常非常长的歌词用来测试换行与裁切是否正常工作的啊";
+            for width in [520., 300., 160.] {
+                let plan = fitted(long, 42., width);
+                if plan.size > MIN_SIZE {
+                    assert!(plan.rows.len() <= MAX_ROWS, "{width}");
+                }
+                assert!(plan.rows.iter().all(|row| !row.is_empty()));
+                assert!(
+                    plan.rows
+                        .iter()
+                        .all(|row| row.right() <= width - PAD_X * 2. + 0.01),
+                    "{width}"
+                );
+                assert!(plan.size >= MIN_SIZE);
+            }
+        }
     }
 }

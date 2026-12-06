@@ -191,6 +191,13 @@ reqwest = { version = "0.13", default-features = false, features = [
 qrcodegen = "1"
 raw-window-handle = "0.6"
 resvg = { version = "0.49", default-features = false }
+# 扇形歌词靠它把整行文字成形并取出字形轮廓，交给 GPUI 的矢量路径渲染；
+# 特性与 gpui 自带的 usvg 保持一致，不额外引入新 crate。
+usvg = { version = "0.49", default-features = false, features = [
+    "text",
+    "system-fonts",
+    "svgz",
+] }
 ring = "0.17"
 roxmltree = "0.21"
 rodio = { version = "0.22", default-features = false, features = [

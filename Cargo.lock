@@ -8266,6 +8266,7 @@ dependencies = [
  "state",
  "ui",
  "unicode-bidi",
+ "usvg",
  "wasm-provider",
  "windows-sys 0.61.2",
 ]
