@@ -1071,10 +1071,6 @@ impl FullscreenView {
                 true => CLOCK_LONG,
                 false => CLOCK_SHORT,
             };
-        let volume_width = (deck * 0.68)
-            .min(px(260.))
-            .max(px(180.))
-            .min(deck);
         let stack = div().flex().flex_col().items_center().gap_3().w_full();
         let stack = match centred {
             // [wisp] 音量改成 transport 下方的常驻水平滑块；左侧的隐形占位只
@@ -1094,15 +1090,13 @@ impl FullscreenView {
                     .child(play_mode(&self.playback, ambient::shown(cx), cx)),
             )
             .child(
-                div().w_full().flex().justify_center().child(
-                    div().w(volume_width).child(inline_volume(
-                        &self.volume,
-                        &self.playback,
-                        ambient::shown(cx),
-                        clock,
-                        cx,
-                    )),
-                ),
+                div().w_full().child(inline_volume(
+                    &self.volume,
+                    &self.playback,
+                    ambient::shown(cx),
+                    clock,
+                    cx,
+                )),
             ),
             false => {
                 let clear = self.corner_width.get() + px(CORNER_GAP) * 2.;
@@ -2161,20 +2155,17 @@ impl FullscreenView {
             .h(snapped(theme.metrics.player_bar, window))
             .flex()
             .items_center()
-            .gap(px(CORNER_GAP))
             .when(hide < 1., |this| {
                 this.child(sunk(div().child(self.output_button(cx)), hide))
-                    .child(sunk(div().child(self.pill(cx)), hide))
             })
     }
 
-    /// The bottom right corner: the leave button, in one row that never moves with the layout.
-    /// The row is centred on a player bar's height, lowered by as much as the chrome player bar
-    /// lowers its own fullscreen button in the layout it has at this width, so that button and
-    /// the leave button share one spot. Like every other control, it follows the controls'
-    /// auto-hide setting. While the player opens the leave button paints above its fade and
-    /// zoom, and while it closes the player bar's button paints there instead. The row occludes,
-    /// so hovering it never reaches whatever sits behind it.
+    /// The bottom right corner: the view pill and the leave button, in one row that never moves
+    /// with the layout. It is centred on a player bar's height, lowered by as much as the chrome
+    /// player bar lowers its own fullscreen button in the layout it has at this width. Both
+    /// follow the controls' auto-hide setting. While the player opens the leave button paints
+    /// above its fade and zoom, and while it closes the player bar's button paints there
+    /// instead. The row occludes, so hovering it never reaches whatever sits behind it.
     fn corner(
         &self,
         hide: f32,
@@ -2227,6 +2218,9 @@ impl FullscreenView {
                         .child(self.sound(cx)),
                     hide,
                 ))
+            })
+            .when(hide < 1., |this| {
+                this.child(sunk(div().child(self.pill(cx)), hide))
             })
             .when(hide < 1., |this| {
                 let leave = Button::new("leave-fullscreen")
