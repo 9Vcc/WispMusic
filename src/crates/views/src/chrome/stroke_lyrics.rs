@@ -31,7 +31,7 @@ const CELL_MIN: f32 = 26.;
 const CELL_MAX: f32 = 46.;
 const COLUMN_HEIGHT_RATIO: f32 = 0.68;
 const STAGE_SAFE_RATIO: f32 = 0.1;
-const INSTANT_CHAR_BUDGET_MS: f64 = 250.;
+const INSTANT_CHAR_BUDGET_MS: f64 = 400.;
 const CATCHUP_INSTANT_MS: f64 = 600.;
 const STROKE_CACHE_LIMIT: usize = 800;
 /// How much a stroke outline widens, in the glyph box's 1024 units: each filled stroke gets an
@@ -479,7 +479,6 @@ struct Scatter {
 struct Char {
     timing: Timing,
     data: Option<Arc<Hanzi>>,
-    no_data: bool,
     fallback_at: Option<Instant>,
     fly: Option<Fly>,
     assembled: bool,
@@ -611,7 +610,6 @@ impl StrokeLyrics {
                     for item in &mut scene.chars {
                         if item.timing.text == ch && item.data.is_none() {
                             item.data = data.clone();
-                            item.no_data = data.is_none();
                         }
                     }
                 }
@@ -664,7 +662,7 @@ impl StrokeLyrics {
                     strokes,
                     end,
                 });
-            } else if char.no_data && char.fallback_at.is_none() {
+            } else if char.fallback_at.is_none() {
                 let at = match scene.instant {
                     true => now,
                     false => now + Duration::from_secs_f64(delay.max(0.) / 1000.),
@@ -709,11 +707,6 @@ impl StrokeLyrics {
             .map(|timing| Char {
                 timing: timing.clone(),
                 data: self.cache.get(&timing.text).cloned().flatten(),
-                no_data: !is_strokable(timing.text)
-                    || self
-                        .cache
-                        .get(&timing.text)
-                        .is_some_and(|data| data.is_none()),
                 fallback_at: None,
                 fly: None,
                 assembled: false,
@@ -797,6 +790,20 @@ impl StrokeLyrics {
             && index != scene.index
         {
             self.pending = Some(index);
+        }
+        // A fast line must not wait behind the outgoing fly or scatter; build it at its own
+        // start so its characters trigger at the right moments.
+        if let Some(next) = self.pending {
+            let fast = lines
+                .get(next)
+                .is_some_and(|line| instant_line(&flatten_line(line)));
+            if fast {
+                self.pending = None;
+                self.switch_at = None;
+                self.out_at = None;
+                self.build(next, &lines, cx);
+                return true;
+            }
         }
         let Some(scene) = self.scene.as_mut() else {
             return false;
@@ -1068,7 +1075,7 @@ impl Render for StrokeLyrics {
                             .items_center()
                             .justify_center()
                             .opacity(fallback_alpha)
-                            .text_size(cell * 0.62)
+                            .text_size(cell * 0.9)
                             .text_color(color)
                             .font(typeface::lyrics())
                             .child(SharedString::from(char.timing.text.to_string()))
@@ -1173,9 +1180,9 @@ mod tests {
 
     #[test]
     fn lrc_timings_are_spread_over_the_line() {
-        let timings = flatten_line(&line(0, Some(1200), "一二三四", None));
+        let timings = flatten_line(&line(0, Some(2000), "一二三四", None));
         assert_eq!(timings.len(), 4);
-        assert_eq!(timings[1].trigger_ms, 300.);
+        assert_eq!(timings[1].trigger_ms, 420.);
         assert!(!instant_line(&timings));
     }
 
