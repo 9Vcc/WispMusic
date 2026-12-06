@@ -1071,6 +1071,10 @@ impl FullscreenView {
                 true => CLOCK_LONG,
                 false => CLOCK_SHORT,
             };
+        let volume_width = (deck * 0.68)
+            .min(px(260.))
+            .max(px(180.))
+            .min(deck);
         let stack = div().flex().flex_col().items_center().gap_3().w_full();
         let stack = match centred {
             // [wisp] 音量改成 transport 下方的常驻水平滑块；左侧的隐形占位只
@@ -1090,13 +1094,15 @@ impl FullscreenView {
                     .child(play_mode(&self.playback, ambient::shown(cx), cx)),
             )
             .child(
-                div().w_full().child(inline_volume(
-                    &self.volume,
-                    &self.playback,
-                    ambient::shown(cx),
-                    clock,
-                    cx,
-                )),
+                div().w_full().flex().justify_center().child(
+                    div().w(volume_width).child(inline_volume(
+                        &self.volume,
+                        &self.playback,
+                        ambient::shown(cx),
+                        clock,
+                        cx,
+                    )),
+                ),
             ),
             false => {
                 let clear = self.corner_width.get() + px(CORNER_GAP) * 2.;
@@ -1977,7 +1983,6 @@ impl FullscreenView {
     fn narrow_bar(
         &self,
         hide: f32,
-        idle: f32,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -2026,9 +2031,9 @@ impl FullscreenView {
         let leave = div()
             .flex_none()
             .relative()
-            .top(px(SINK) * idle)
-            .opacity(1. - idle)
-            .when(idle >= 1., |this| this.invisible())
+            .top(px(SINK) * hide)
+            .opacity(1. - hide)
+            .when(hide >= 1., |this| this.invisible())
             .child(leave);
 
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -2102,14 +2107,9 @@ impl FullscreenView {
             .bottom(Self::narrow_bar_height(window, cx) + px(PILL_LIFT))
             .flex()
             .items_center()
+            .gap_3()
             .px_5()
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .child(sunk(div().flex_none().child(self.output_button(cx)), hide)),
-            )
+            .child(sunk(div().flex_none().child(self.output_button(cx)), hide))
             .child(sunk(div().flex_none().child(self.pill(cx)), hide))
             .child(div().flex_1())
     }
@@ -2145,7 +2145,13 @@ impl FullscreenView {
     ) -> impl IntoElement {
         let theme = *cx.theme();
         let drop = PlayerBar::fullscreen_drop(window, cx);
-        let sunk = |element: Div, by: f32| element.relative().top(px(SINK) * by).opacity(1. - by);
+        let sunk = |element: Div, by: f32| {
+            element
+                .flex_none()
+                .relative()
+                .top(px(SINK) * by)
+                .opacity(1. - by)
+        };
 
         div()
             .id("fullscreen-output-corner")
@@ -2155,25 +2161,23 @@ impl FullscreenView {
             .h(snapped(theme.metrics.player_bar, window))
             .flex()
             .items_center()
+            .gap(px(CORNER_GAP))
             .when(hide < 1., |this| {
                 this.child(sunk(div().child(self.output_button(cx)), hide))
+                    .child(sunk(div().child(self.pill(cx)), hide))
             })
     }
 
-    /// The bottom right corner: the pill that picks what shows beside the cover, and the leave
-    /// button, in one row that never moves with the layout, so a panel coming or going
-    /// leaves the pill under the pointer that switched it. The row is centred on a player bar's
-    /// height, lowered by as much as the chrome player bar lowers its own fullscreen button in
-    /// the layout it has at this width, so that button and the leave button share one spot. The pill sinks and fades
-    /// with the controls. The leave button follows the idle spring instead, so a
-    /// pointer move still brings it back when the controls are set to stay hidden. While the
-    /// player opens the leave button paints above its fade and zoom, and while it closes the
-    /// player bar's button paints there instead. The row occludes, so hovering it never
-    /// reaches whatever sits behind it.
+    /// The bottom right corner: the leave button, in one row that never moves with the layout.
+    /// The row is centred on a player bar's height, lowered by as much as the chrome player bar
+    /// lowers its own fullscreen button in the layout it has at this width, so that button and
+    /// the leave button share one spot. Like every other control, it follows the controls'
+    /// auto-hide setting. While the player opens the leave button paints above its fade and
+    /// zoom, and while it closes the player bar's button paints there instead. The row occludes,
+    /// so hovering it never reaches whatever sits behind it.
     fn corner(
         &self,
         hide: f32,
-        idle: f32,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -2201,7 +2205,7 @@ impl FullscreenView {
             }))
             // The seek bar reads how wide the whole corner is, so only a corner with everything
             // in it says.
-            .when(hide < 1. && idle < 1., |this| {
+            .when(hide < 1., |this| {
                 this.child(
                     canvas(
                         move |bounds, _, _| width.set(bounds.size.width),
@@ -2225,9 +2229,6 @@ impl FullscreenView {
                 ))
             })
             .when(hide < 1., |this| {
-                this.child(sunk(div().child(self.pill(cx)), hide))
-            })
-            .when(idle < 1., |this| {
                 let leave = Button::new("leave-fullscreen")
                     .ghost()
                     .when(frosted, Button::frosted)
@@ -2240,7 +2241,7 @@ impl FullscreenView {
                     ShellSwap::Closing => leave.invisible().into_any_element(),
                     ShellSwap::Settled => leave.into_any_element(),
                 };
-                this.child(sunk(div().child(leave), idle))
+                this.child(sunk(div().child(leave), hide))
             })
     }
 }
@@ -2768,7 +2769,7 @@ impl Render for FullscreenView {
                 this.child(self.strip(hide, true, window, cx))
             })
             .when(narrow, |this| {
-                this.child(self.narrow_bar(hide, idle, window, cx))
+                this.child(self.narrow_bar(hide, window, cx))
             })
             .when(!narrow && !split && self.panel.is_some(), |this| {
                 this.child(self.dock(
@@ -2780,8 +2781,8 @@ impl Render for FullscreenView {
                     cx,
                 ))
             })
-            .when(!narrow && (idle < 1. || hide < 1.), |this| {
-                this.child(self.corner(hide, idle, window, cx))
+            .when(!narrow && hide < 1., |this| {
+                this.child(self.corner(hide, window, cx))
             })
             .when(!narrow, |this| {
                 this.child(self.output_corner(hide, window, cx))
