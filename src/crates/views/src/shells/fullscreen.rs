@@ -15,7 +15,8 @@ use i18n::t;
 use input::{ToggleLyrics, ToggleQueue, ToggleWindowFullscreen, WORKSPACE_CONTEXT};
 use router::{Destination, back, navigate};
 use state::{
-    AppSettings, Cover, FullscreenControlsAutohide, Lyrics, Playback, Queue, SideTab, Wisp,
+    AppSettings, Cover, FullscreenControlsAutohide, Lyrics, LyricEffect, Playback, Queue, SideTab,
+    Wisp,
 };
 use ui::{
     ActiveTheme as _, Artwork, Badge, Button, Flight, Modal, Motion,
@@ -1321,7 +1322,7 @@ impl FullscreenView {
     }
 
     /// [wisp] 歌词页右侧的悬浮工具条：每颗按钮独立的圆形控件（与原版同款），
-    /// 不共用胶囊容器；选择歌词、偏移 ±0.5s、重置。
+    /// 不共用胶囊容器；歌词动效（逐笔、扇形并成一键轮换）、选择歌词、偏移 ±0.5s、重置。
     /// [wisp] 歌词页左上角的收起键，形态对齐 EchoMusic 的歌词页返回键；随控制条一起淡出。
     fn lyric_tools(
         &self,
@@ -1333,8 +1334,7 @@ impl FullscreenView {
         let offset = lyrics.offset_ms();
         let picked = lyrics.picked();
         let has_lyrics = lyrics.current().is_some();
-        let stroke = self.settings.read(cx).stroke_lyrics();
-        let fan = self.settings.read(cx).fan_lyrics();
+        let effect = self.settings.read(cx).lyric_effect();
         let me = cx.entity().downgrade();
 
         // 材质与底部 pill 的 frosted 按钮一致：popover 半透明底 + backdrop 模糊
@@ -1413,49 +1413,26 @@ impl FullscreenView {
                                 .child(SharedString::from(format!("{offset}ms"))),
                         )
                     })
+                    // 歌词动效并成一键轮换：默认 → 逐笔 → 扇形 → 默认。图标跟着当前档位走，
+                    // 开着动效时点上一个白点；提示说的是再点一下会轮到哪一档。
                     .child({
                         let settings = self.settings.clone();
-                        let hint = match stroke {
-                            true => t!("lyric-stroke-disable"),
-                            false => t!("lyric-stroke-enable"),
+                        let icon = match effect {
+                            LyricEffect::Plain => "icons/text-select.svg",
+                            LyricEffect::Stroke => "icons/pencil.svg",
+                            LyricEffect::Fan => "icons/disc-3.svg",
                         };
-                        let button = tool("lyric-tool-stroke", "icons/pencil.svg", hint).on_click(
-                            move |_, _, cx| {
-                                cx.stop_propagation();
-                                settings.update(cx, |settings, cx| {
-                                    settings.set_stroke_lyrics(!stroke, cx)
-                                });
-                            },
-                        );
-                        div().relative().child(button).when(stroke, |this| {
-                            this.child(
-                                div()
-                                    .absolute()
-                                    .right(px(3.))
-                                    .bottom(px(3.))
-                                    .size(px(7.))
-                                    .rounded_full()
-                                    .bg(gpui::white().opacity(0.92))
-                                    .border_1()
-                                    .border_color(gpui::black().opacity(0.5)),
-                            )
-                        })
-                    })
-                    .child({
-                        let settings = self.settings.clone();
-                        let hint = match fan {
-                            true => t!("lyric-fan-disable"),
-                            false => t!("lyric-fan-enable"),
+                        let hint = match effect.next() {
+                            LyricEffect::Stroke => t!("lyric-stroke-enable"),
+                            LyricEffect::Fan => t!("lyric-fan-enable"),
+                            LyricEffect::Plain => t!("lyric-fan-disable"),
                         };
-                        let button = tool("lyric-tool-fan", "icons/disc-3.svg", hint).on_click(
-                            move |_, _, cx| {
+                        let button =
+                            tool("lyric-tool-effect", icon, hint).on_click(move |_, _, cx| {
                                 cx.stop_propagation();
-                                settings.update(cx, |settings, cx| {
-                                    settings.set_fan_lyrics(!fan, cx)
-                                });
-                            },
-                        );
-                        div().relative().child(button).when(fan, |this| {
+                                settings.update(cx, |settings, cx| settings.cycle_lyric_effect(cx));
+                            });
+                        div().relative().child(button).when(effect != LyricEffect::Plain, |this| {
                             this.child(
                                 div()
                                     .absolute()

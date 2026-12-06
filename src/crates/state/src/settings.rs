@@ -115,6 +115,43 @@ impl LyricMotionPreset {
     }
 }
 
+/// 歌词页上那颗动效键的三档，按轮换的先后排。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LyricEffect {
+    #[default]
+    Plain,
+    Stroke,
+    Fan,
+}
+
+impl LyricEffect {
+    /// 再点一下动效键轮到的下一档。
+    pub fn next(self) -> Self {
+        match self {
+            Self::Plain => Self::Stroke,
+            Self::Stroke => Self::Fan,
+            Self::Fan => Self::Plain,
+        }
+    }
+}
+
+/// 两项动效开关合起来的那一档。旧设置里两项同时开着的按逐笔算，和歌词页显示的一致。
+pub fn lyric_effect_of(stroke: bool, fan: bool) -> LyricEffect {
+    match (stroke, fan) {
+        (true, _) => LyricEffect::Stroke,
+        (false, true) => LyricEffect::Fan,
+        (false, false) => LyricEffect::Plain,
+    }
+}
+
+/// 把两项动效开关轮到下一档，交回轮到的档。任何一档下最多只开一项。
+pub fn cycle_lyric_effect(stroke: &mut bool, fan: &mut bool) -> LyricEffect {
+    let next = lyric_effect_of(*stroke, *fan).next();
+    *stroke = next == LyricEffect::Stroke;
+    *fan = next == LyricEffect::Fan;
+    next
+}
+
 /// Which panel the right sidebar shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1480,6 +1517,11 @@ impl AppSettings {
         self.values.fan_lyrics
     }
 
+    /// 当前生效的歌词动效。
+    pub fn lyric_effect(&self) -> LyricEffect {
+        lyric_effect_of(self.values.stroke_lyrics, self.values.fan_lyrics)
+    }
+
     pub fn desktop_lyrics(&self) -> bool {
         self.values.desktop_lyrics
     }
@@ -2317,6 +2359,12 @@ impl AppSettings {
         if fan {
             self.values.stroke_lyrics = false;
         }
+        self.schedule_save(cx);
+    }
+
+    /// 把歌词动效轮到下一档：默认、逐笔、扇形循环。
+    pub fn cycle_lyric_effect(&mut self, cx: &mut Context<Self>) {
+        cycle_lyric_effect(&mut self.values.stroke_lyrics, &mut self.values.fan_lyrics);
         self.schedule_save(cx);
     }
 
@@ -3840,6 +3888,24 @@ mod tests {
     fn a_saved_members_tab_reads_as_the_queue() {
         let tab: SideTab = serde_json::from_str("\"members\"").unwrap();
         assert_eq!(tab, SideTab::Queue);
+    }
+
+    #[test]
+    fn the_lyric_effect_key_rounds_through_its_three_settings() {
+        let (mut stroke, mut fan) = (false, false);
+        assert_eq!(lyric_effect_of(stroke, fan), LyricEffect::Plain);
+        assert_eq!(cycle_lyric_effect(&mut stroke, &mut fan), LyricEffect::Stroke);
+        assert!(stroke && !fan);
+        assert_eq!(lyric_effect_of(stroke, fan), LyricEffect::Stroke);
+        assert_eq!(cycle_lyric_effect(&mut stroke, &mut fan), LyricEffect::Fan);
+        assert!(!stroke && fan);
+        assert_eq!(cycle_lyric_effect(&mut stroke, &mut fan), LyricEffect::Plain);
+        assert!(!stroke && !fan);
+        // 旧设置里两项同时开着的，从逐笔接着往下轮。
+        let (mut stroke, mut fan) = (true, true);
+        assert_eq!(lyric_effect_of(stroke, fan), LyricEffect::Stroke);
+        assert_eq!(cycle_lyric_effect(&mut stroke, &mut fan), LyricEffect::Fan);
+        assert!(!stroke && fan);
     }
 
     #[test]

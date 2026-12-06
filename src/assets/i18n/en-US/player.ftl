@@ -78,7 +78,6 @@ lyrics-instrumental-break = Instrumental break
 # [wisp] 歌词页工具条
 lyric-choose = Choose lyrics
 lyric-stroke-enable = Stroke lyric animation
-lyric-stroke-disable = Back to default lyrics
 lyric-fan-enable = Fan lyric animation
 lyric-fan-disable = Back to default lyrics
 lyric-offset-back = Lyrics back 0.5s
