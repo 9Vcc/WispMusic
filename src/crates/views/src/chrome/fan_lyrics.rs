@@ -39,7 +39,7 @@ use crate::shared::{
     typeface,
 };
 
-const MANUAL_REST: Duration = Duration::from_secs(3);
+const MANUAL_REST: Duration = Duration::from_millis(800);
 const WHEEL_STEP: f32 = 32.;
 const DRAG_START: f32 = 5.;
 const LINE_HEIGHT_RATIO: f32 = 1.35;
@@ -638,7 +638,6 @@ pub(crate) struct FanLyrics {
     reset: Option<Task<()>>,
     drag: Option<Drag>,
     hovered: Option<usize>,
-    inside: bool,
     pointer: Option<Point<Pixels>>,
     wheel_sum: f32,
     wheel_at: Instant,
@@ -688,7 +687,6 @@ impl FanLyrics {
             reset: None,
             drag: None,
             hovered: None,
-            inside: false,
             pointer: None,
             wheel_sum: 0.,
             wheel_at: Instant::now(),
@@ -841,7 +839,7 @@ impl FanLyrics {
                 if this.manual_gen != generation {
                     return;
                 }
-                if this.inside {
+                if this.hovered.is_some() {
                     this.reset = None;
                     return;
                 }
@@ -887,7 +885,6 @@ impl FanLyrics {
             return;
         }
         self.pointer = Some(event.position);
-        self.inside = true;
         self.manual_gen += 1;
         self.reset = None;
         self.drag = Some(Drag {
@@ -1034,14 +1031,7 @@ impl FanLyrics {
             .aria_label(t!("lyrics-title"))
             .cursor_pointer()
             .on_hover(cx.listener(|this, over: &bool, _, cx| {
-                if *over {
-                    this.inside = true;
-                    if this.manual.is_some() {
-                        this.manual_gen += 1;
-                        this.reset = None;
-                    }
-                } else {
-                    this.inside = false;
+                if !*over {
                     this.hovered = None;
                     this.manual_gen += 1;
                     this.reset = None;
@@ -1133,6 +1123,10 @@ impl Render for FanLyrics {
             false => theme.primary,
         };
         let position = self.position(cx);
+        let playing = matches!(
+            self.playback.read(cx).state(),
+            state::PlaybackState::Playing
+        );
         let (following, chosen, lines) = {
             let lyrics = self.lyrics.read(cx);
             let following = lyrics.following().unwrap_or_default().to_owned();
@@ -1233,7 +1227,7 @@ impl Render for FanLyrics {
             self.fan_mix = fan_target;
         }
         if self.manual.is_some()
-            && !self.inside
+            && self.hovered.is_none()
             && self.drag.is_none()
             && self.reset.is_none()
         {
@@ -1300,11 +1294,14 @@ impl Render for FanLyrics {
                 let scale = list_scale + (fan_scale - list_scale) * fan_mix;
                 rows.push((index, plan, scale, list_scale));
             }
+            let mut karaoke_running = false;
             let karaoke_fills = match karaoke_on {
                 true => {
                     let fallback = lines.get(current + 1).map(|next| next.start);
                     match karaoke_ratio(&lines[current], position, fallback) {
-                        Some(ratio) => match rows
+                        Some(ratio) => {
+                            karaoke_running = ratio > 0.0005 && ratio < 0.9995;
+                            match rows
                             .iter()
                             .find(|(index, ..)| *index == current)
                             .map(|(_, plan, ..)| plan.clone())
@@ -1332,12 +1329,16 @@ impl Render for FanLyrics {
                                 fills
                             }
                             None => Vec::new(),
-                        },
-                        None => Vec::new(),
+                        }
                     }
+                    None => Vec::new(),
+                }
                 }
                 false => Vec::new(),
             };
+            if karaoke_running && playing {
+                window.request_animation_frame();
+            }
             // 压平后的列表按每一行自己的高度、以歌词页默认行间距堆叠；显示位置在两行之间
             // 移动时只平移整摞列表，行与行之间不会重叠。
             let heights: Vec<f32> = rows
@@ -1418,7 +1419,8 @@ impl Render for FanLyrics {
                 hits.push(Hit {
                     index,
                     left,
-                    top: center - half,
+                    // 命中是在去掉位移、绕支点反转之后的坐标系里量的，所以顶边不能带 `pose.y`。
+                    top: stage_h / 2. - half,
                     width,
                     height: half * 2.,
                     rot: pose.rot,
@@ -1632,6 +1634,25 @@ mod tests {
         let (up, down) = span(30., 400., -0.1);
         assert!((up - (400. * sin + 30. * cos)).abs() < 0.01);
         assert!((down - 30. * cos).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_translated_row_is_hit_at_its_painted_place() {
+        // 舞台中线 70、行距位移 70：字身画在 120..160，命中要在同一处。
+        let hit = Hit {
+            index: 0,
+            left: 10.,
+            top: 50.,
+            width: 200.,
+            height: 40.,
+            rot: 0.,
+            anchor_x: 10.,
+            anchor_y: 70.,
+            x_comp: 0.,
+            y_comp: 70.,
+        };
+        assert!(hit.holds(point(px(110.), px(140.))));
+        assert!(!hit.holds(point(px(110.), px(70.))));
     }
 
     #[test]
