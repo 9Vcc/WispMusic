@@ -1,4 +1,5 @@
 mod aside;
+mod fan_lyrics;
 pub(crate) mod legacy_frame;
 mod lyrics_effects;
 mod notice;

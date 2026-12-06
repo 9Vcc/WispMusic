@@ -118,6 +118,7 @@ enum Slot {
     BreathingLyrics,
     GapDotsLyrics,
     StrokeLyrics,
+    FanLyrics,
     ParallaxLyrics,
     LyricsMotion,
     Romanized,
@@ -1125,6 +1126,10 @@ impl SettingsView {
                 t!("settings-stroke-lyrics"),
                 t!("settings-stroke-lyrics-detail"),
             ),
+            Slot::FanLyrics => (
+                t!("settings-fan-lyrics"),
+                t!("settings-fan-lyrics-detail"),
+            ),
             Slot::ParallaxLyrics => (
                 t!("settings-parallax-lyrics"),
                 t!("settings-parallax-lyrics-detail"),
@@ -1343,6 +1348,7 @@ impl SettingsView {
             Slot::BreathingLyrics => self.breathing_lyrics_row(cx),
             Slot::GapDotsLyrics => self.gap_dots_lyrics_row(cx),
             Slot::StrokeLyrics => self.stroke_lyrics_row(cx),
+            Slot::FanLyrics => self.fan_lyrics_row(cx),
             Slot::ParallaxLyrics => self.parallax_lyrics_row(cx),
             Slot::LyricsMotion => self.lyrics_motion_row(cx),
             Slot::Font => self.font_row(cx),

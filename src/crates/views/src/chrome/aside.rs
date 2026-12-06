@@ -30,6 +30,7 @@ use ui::{
 use unicode_bidi::{BidiClass, Direction};
 
 use super::lyrics_effects::parallax_offset;
+use super::fan_lyrics::FanLyrics;
 use super::stroke_lyrics::StrokeLyrics;
 use crate::chrome::player_bar::PlayerBar;
 use crate::chrome::{Chrome, section_label};
@@ -332,6 +333,7 @@ pub(crate) struct Aside {
     lyrics: Entity<Lyrics>,
     settings: Entity<AppSettings>,
     stroke: Entity<StrokeLyrics>,
+    fan: Entity<FanLyrics>,
     tab: SideTab,
     motion_preset: LyricMotionPreset,
     spectrum_listener: Option<Listening>,
@@ -471,6 +473,8 @@ impl Aside {
         let settings = Wisp::global(cx).settings.clone();
         let stroke =
             cx.new(|cx| StrokeLyrics::new(lyrics.clone(), playback.clone(), settings.clone(), cx));
+        let fan =
+            cx.new(|cx| FanLyrics::new(lyrics.clone(), playback.clone(), settings.clone(), cx));
         let motion_preset = settings.read(cx).lyrics_motion_preset();
         cx.observe(&settings, |this, settings, cx| {
             if !settings.read(cx).breathing_lyrics() {
@@ -501,6 +505,7 @@ impl Aside {
             lyrics,
             settings,
             stroke,
+            fan,
             tab,
             motion_preset,
             spectrum_listener: None,
@@ -634,6 +639,8 @@ impl Aside {
         self.titled = false;
         self.stroke
             .update(cx, |stroke, cx| stroke.set_titled(false, cx));
+        self.fan
+            .update(cx, |fan, cx| fan.set_titled(false, cx));
     }
 
     /// Whether a track menu is open over the panel, which keeps the fullscreen chrome awake.
@@ -1474,6 +1481,19 @@ impl Aside {
                 .flex_1()
                 .min_h_0()
                 .child(self.stroke.clone())
+                .into_any_element();
+        }
+        if self.tab == SideTab::Lyrics
+            && self.settings.read(cx).fan_lyrics()
+            && self.lyrics.read(cx).current().is_some_and(|hit| {
+                matches!(&hit.lyrics, music::Lyrics::Synced { lines } if !lines.is_empty())
+            })
+        {
+            return div()
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .child(self.fan.clone())
                 .into_any_element();
         }
         if self.settings.read(cx).breathing_lyrics() && self.spectrum_listener.is_none() {

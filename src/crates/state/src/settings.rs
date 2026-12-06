@@ -444,6 +444,8 @@ struct Values {
     gap_dots_lyrics: bool,
     /// 笔画歌词动效：当前句逐字按笔画飞入，句尾散开。
     stroke_lyrics: bool,
+    /// 扇形歌词动效：当前句停在弧线右端，上下邻句沿 6° 展开。
+    fan_lyrics: bool,
     /// 桌面歌词悬浮窗口是否开启。
     desktop_lyrics: bool,
     /// 桌面歌词字号（逻辑像素）。
@@ -791,6 +793,7 @@ impl Default for Values {
             breathing_lyrics: false,
             gap_dots_lyrics: false,
             stroke_lyrics: false,
+            fan_lyrics: false,
             desktop_lyrics: false,
             desktop_lyrics_font_size: 40.,
             desktop_lyrics_vertical: false,
@@ -1471,6 +1474,10 @@ impl AppSettings {
 
     pub fn stroke_lyrics(&self) -> bool {
         self.values.stroke_lyrics
+    }
+
+    pub fn fan_lyrics(&self) -> bool {
+        self.values.fan_lyrics
     }
 
     pub fn desktop_lyrics(&self) -> bool {
@@ -2299,6 +2306,17 @@ impl AppSettings {
 
     pub fn set_stroke_lyrics(&mut self, stroke: bool, cx: &mut Context<Self>) {
         self.values.stroke_lyrics = stroke;
+        if stroke {
+            self.values.fan_lyrics = false;
+        }
+        self.schedule_save(cx);
+    }
+
+    pub fn set_fan_lyrics(&mut self, fan: bool, cx: &mut Context<Self>) {
+        self.values.fan_lyrics = fan;
+        if fan {
+            self.values.stroke_lyrics = false;
+        }
         self.schedule_save(cx);
     }
 
@@ -3834,6 +3852,7 @@ mod tests {
         assert!(!values.breathing_lyrics);
         assert!(!values.gap_dots_lyrics);
         assert!(!values.stroke_lyrics);
+        assert!(!values.fan_lyrics);
         assert!(!values.parallax_lyrics);
         assert_eq!(values.lyrics_motion_preset, LyricMotionPreset::Wisp);
 

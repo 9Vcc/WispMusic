@@ -51,6 +51,7 @@ impl SettingsView {
                     Slot::BreathingLyrics,
                     Slot::GapDotsLyrics,
                     Slot::StrokeLyrics,
+                    Slot::FanLyrics,
                     Slot::ParallaxLyrics,
                     Slot::LyricsMotion,
                 ]),
@@ -811,6 +812,16 @@ impl SettingsView {
             "settings-stroke-lyrics",
             self.settings.read(cx).stroke_lyrics(),
             AppSettings::set_stroke_lyrics,
+            cx,
+        )
+    }
+
+    pub(super) fn fan_lyrics_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        self.lyrics_effect_row(
+            "fan-lyrics",
+            "settings-fan-lyrics",
+            self.settings.read(cx).fan_lyrics(),
+            AppSettings::set_fan_lyrics,
             cx,
         )
     }
