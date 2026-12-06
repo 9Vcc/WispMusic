@@ -34,7 +34,7 @@ use ui::ActiveTheme as _;
 
 use super::aside::{lyric_row_metrics, lyrics_frame_scale};
 use crate::shared::{
-    cover_color, effects,
+    cover_color,
     glyphs::{self, Faces, Outline, Verb},
     quiet, typeface,
 };
@@ -179,11 +179,6 @@ struct Drag {
     start_position: f32,
     position: f32,
     moved: bool,
-}
-
-fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
-    let t = ((value - edge0) / (edge1 - edge0).max(0.001)).clamp(0., 1.);
-    t * t * (3. - 2. * t)
 }
 
 /// 舞台上上下各留几行的位置：按舞台高度算，最少放得下当前句前后各几句，最多到弧线
@@ -1006,7 +1001,6 @@ impl FanLyrics {
         &self,
         cx: &mut Context<Self>,
         paint_lines: Vec<PaintLine>,
-        fade: f32,
     ) -> AnyElement {
         let stage = self.stage.clone();
         let top = match self.titled {
@@ -1074,10 +1068,7 @@ impl FanLyrics {
                 .top(top)
                 .bottom(bottom)
                 .left_0()
-                .right_0()
-                // 上下边缘各化开一条：转出去的行渐隐离场，不会被舞台边界齐刷刷切断。
-                // 特效关着时没有这层，改由每一行按自己的范围提前淡出。
-                .when(effects(), |canvas| canvas.fade_edges(px(fade), px(fade))),
+                .right_0(),
             )
             .into_any_element()
     }
@@ -1240,7 +1231,6 @@ impl Render for FanLyrics {
         }
         let stage_w = stage.size.width.as_f32();
         let stage_h = stage.size.height.as_f32();
-        let fade = (stage_h * 0.14).max(1.);
         let fan_mix = self.fan_mix;
         let current = self.current;
         let mut paint_lines = Vec::new();
@@ -1373,24 +1363,7 @@ impl Render for FanLyrics {
                     fan_angle,
                     fan_arc,
                 );
-                let center = stage_h / 2. + pose.y;
                 let half = plan.height() * scale / 2.;
-                let (up, down) = span(half, plan.width() * scale, pose.rot);
-                // 整块字身都在舞台外面，不用画。
-                if center - up > stage_h || center + down < 0. {
-                    continue;
-                }
-                let mut alpha = match index == current
-                    || (self.manual.is_some() && self.hovered == Some(index))
-                {
-                    true => 1.,
-                    false => alpha_of(slot, fan_mix, fan_opacity),
-                };
-                if !effects() {
-                    alpha *=
-                        smoothstep(0., fade, center - up)
-                            * smoothstep(0., fade, stage_h - center - down);
-                }
                 let blur = match index == current {
                     true => 0.,
                     false => (fan_blur * slot.abs() * fan_mix).min(16.),
@@ -1416,23 +1389,38 @@ impl Render for FanLyrics {
                     (min_x, max_x, min_y, max_y)
                 };
                 let (mut min_x, mut max_x, mut min_y, mut max_y) = aabb(pose.x, pose.y);
-                // 弧线把行带到左/右边界时，把这一行自己推回舞台里，而不是把整行淡掉。
-                // 这样弯曲再大也保留同样的行数，只在极值处把圆弧的横向展开收紧。
-                let shift = match min_x < 0. {
+                // 弧线把行带到舞台边界时，把这一行自己推回舞台里，而不是把整行淡掉或
+                // 减少行数。横向收紧圆弧，纵向把越界的弧度压回上下边缘。
+                let dx = match min_x < 0. {
                     true => -min_x,
                     false => match max_x > stage_w {
                         true => stage_w - max_x,
                         false => 0.,
                     },
                 };
-                if shift != 0. {
-                    pose.x += shift;
+                let dy = match min_y < 0. {
+                    true => -min_y,
+                    false => match max_y > stage_h {
+                        true => stage_h - max_y,
+                        false => 0.,
+                    },
+                };
+                if dx != 0. || dy != 0. {
+                    pose.x += dx;
+                    pose.y += dy;
                     (min_x, max_x, min_y, max_y) = aabb(pose.x, pose.y);
                 }
-                // 上下只留柔化，避免高弯曲时撞出一条硬切边。
-                let edge_y = (stage_h * 0.1).clamp(16., 80.);
-                alpha *= smoothstep(0., edge_y, min_y)
-                    * smoothstep(0., edge_y, stage_h - max_y);
+                let center = stage_h / 2. + pose.y;
+                let (up, down) = span(half, plan.width() * scale, pose.rot);
+                if center - up > stage_h || center + down < 0. {
+                    continue;
+                }
+                let alpha = match index == current
+                    || (self.manual.is_some() && self.hovered == Some(index))
+                {
+                    true => 1.,
+                    false => alpha_of(slot, fan_mix, fan_opacity),
+                };
                 if alpha <= 0.004 {
                     continue;
                 }
@@ -1500,7 +1488,7 @@ impl Render for FanLyrics {
                 cx.notify();
             }
         }
-        self.stage_view(cx, paint_lines, fade)
+        self.stage_view(cx, paint_lines)
     }
 }
 
