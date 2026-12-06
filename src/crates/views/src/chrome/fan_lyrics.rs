@@ -34,6 +34,9 @@ const WHEEL_STEP: f32 = 32.;
 const DRAG_START: f32 = 5.;
 const PAD_Y: f32 = 9.;
 const LINE_HEIGHT_RATIO: f32 = 1.35;
+/// Keep wrapped SVG rows inside the viewBox even when rustybuzz and cosmic-text
+/// disagree by a few pixels on the same face.
+const WRAP_INSET_RATIO: f32 = 0.28;
 const SVG_CACHE_LIMIT: usize = 384;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,6 +66,24 @@ impl Pose {
 fn focus_of(active_height: f32, neighbor_height: f32, stage_height: f32) -> f32 {
     let base = (active_height + neighbor_height.max(48.)) / 2. + 14.;
     base.max((stage_height / 4.2).min(112.)).round().max(1.)
+}
+
+fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
+    let t = ((value - edge0) / (edge1 - edge0).max(0.001)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+fn rotated_vspan(width: f32, height: f32, rot: f32, center_y: f32) -> (f32, f32) {
+    let (sin, cos) = rot.to_radians().sin_cos();
+    let half = height / 2.;
+    let mut top = f32::INFINITY;
+    let mut bottom = f32::NEG_INFINITY;
+    for (x, y) in [(0., -half), (width, -half), (width, half), (0., half)] {
+        let y = x * sin + y * cos + center_y;
+        top = top.min(y);
+        bottom = bottom.max(y);
+    }
+    (top, bottom)
 }
 
 fn window_range(active: usize, len: usize) -> std::ops::Range<usize> {
@@ -267,12 +288,14 @@ impl FanLyrics {
         let line_height = size.as_f32() * LINE_HEIGHT_RATIO;
         let mut run = window.text_style().to_run(text.len());
         run.font = font;
+        let wrap_inset = (size.as_f32() * WRAP_INSET_RATIO).clamp(10., 24.);
+        let wrap_width = (width.as_f32() - wrap_inset).max(1.);
         let rows = text_system
             .shape_text(
                 SharedString::from(text.to_owned()),
                 size,
                 &[run],
-                Some(width),
+                Some(px(wrap_width)),
                 None,
             )
             .map(|lines| {
@@ -578,6 +601,14 @@ impl FanLyrics {
         fade: Pixels,
     ) -> AnyElement {
         let stage = self.stage.clone();
+        let top = match self.titled {
+            true => Pixels::ZERO,
+            false => px(28.),
+        };
+        let bottom = match self.titled {
+            true => Pixels::ZERO,
+            false => px(56.),
+        };
         div()
             .id("fan-lyrics-stage")
             .relative()
@@ -662,7 +693,10 @@ impl FanLyrics {
                     },
                 )
                 .absolute()
-                .size_full(),
+                .top(top)
+                .bottom(bottom)
+                .left_0()
+                .right_0(),
             )
             .into_any_element()
     }
@@ -730,7 +764,7 @@ impl Render for FanLyrics {
             } else if let Some(at) = self.anim_at {
                 let t = (at.elapsed().as_secs_f32() * 1000. / ANIM_MS).min(1.);
                 self.display = self.anim_from
-                    + (self.target as f32 - self.anim_from) * ui::motion::ease_out_cubic(t);
+                    + (self.target as f32 - self.anim_from) * ui::motion::ease_in_out_cubic(t);
                 if t >= 1. {
                     self.display = self.target as f32;
                     self.anim_at = None;
@@ -744,6 +778,7 @@ impl Render for FanLyrics {
         }
         let stage_w = stage.size.width.as_f32();
         let stage_h = stage.size.height.as_f32();
+        let fade = (stage_h * 0.14).max(1.);
         let mut paint_lines = Vec::new();
         let mut hits = Vec::new();
         if len > 0 && stage_w >= 80. && stage_h >= 80. {
@@ -786,13 +821,24 @@ impl Render for FanLyrics {
             for (index, plan) in visible {
                 let active = index == target;
                 let pose = Pose::of(index as f32 - self.display, focus);
+                let (span_top, span_bottom) = rotated_vspan(
+                    width,
+                    plan.height,
+                    pose.rot,
+                    stage_h / 2. + pose.y,
+                );
+                let edge = smoothstep(0., fade, span_top)
+                    * smoothstep(0., fade, stage_h - span_bottom);
+                if edge <= 0.002 {
+                    continue;
+                }
                 let blur = pose.blur.round().clamp(0., 8.) as u8;
                 let (path, svg) = self.svg(&plan, active, blur);
                 let color = match active {
                     true => theme.foreground,
                     false => theme.muted_foreground,
                 }
-                .opacity(pose.opacity);
+                .opacity(pose.opacity * edge);
                 let top = stage_h / 2. - plan.height / 2.;
                 let bounds = Bounds::new(
                     point(stage.origin.x + px(left), stage.origin.y + px(top)),
@@ -818,8 +864,7 @@ impl Render for FanLyrics {
             }
         }
         self.hits = hits;
-        let fade = px((stage_h * 0.14).max(0.));
-        self.stage_view(cx, paint_lines, fade)
+        self.stage_view(cx, paint_lines, px(fade))
     }
 }
 
