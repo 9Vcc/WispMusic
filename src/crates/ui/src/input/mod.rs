@@ -601,6 +601,14 @@ impl Input {
         cx.notify();
     }
 
+    /// Selects everything, for a field opened by clicking its value that expects a fresh
+    /// number rather than an append to the one shown.
+    pub fn select_whole(&mut self, cx: &mut Context<Self>) {
+        self.selected_range = 0..self.content.len();
+        self.selection_reversed = false;
+        cx.notify();
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.focus_handle, cx);
     }

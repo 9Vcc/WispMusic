@@ -6,7 +6,7 @@ use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, AnyView, App, Bounds, ClickEvent, Context, Corners, Entity, FocusHandle,
-    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+    FontWeight, Focusable as _, KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, Render, ScrollEvent, SharedString, SpringConfig, SpringState,
     Task, TextShadow, AnimationExt as _,
 };
@@ -19,7 +19,7 @@ use state::{
     Wisp,
 };
 use ui::{
-    ActiveTheme as _, Artwork, Badge, Button, Flight, Modal, Motion,
+    ActiveTheme as _, Artwork, Badge, Button, Flight, Form, Input, Modal, Motion,
     Motioned as _, Popovers, Popup, Room, Scrollbar, Scroller, Scrubber, ScrubberState, Springs,
     Sprung, TabBar, Tails as _, Text, Tipped as _, Visualizer, Zoom, clock, entering, growing,
     snapped,
@@ -152,6 +152,9 @@ pub struct FullscreenView {
     context_menu: Option<(music::Track, Point<Pixels>)>,
     /// 扇形参数弹窗打开的窗口坐标；只有扇形动效时才有内容。
     fan_panel: Option<Point<Pixels>>,
+    /// 弹窗里正在手输的参数行。
+    fan_edit: Option<usize>,
+    fan_inputs: Vec<Entity<Input>>,
     last_moved: Instant,
     /// Where the pointer was when it last woke the controls, which motion is measured from.
     last_pos: Option<Point<Pixels>>,
@@ -287,6 +290,16 @@ impl FullscreenView {
             track_menu: ItemMenu::new(playlist_scrollbar, cx),
             context_menu: None,
             fan_panel: None,
+            fan_edit: None,
+            fan_inputs: (0..8)
+                .map(|index| {
+                    cx.new(|cx| {
+                        Input::new(format!("fan-param-{index}"), cx)
+                            .compact()
+                            .align_end()
+                    })
+                })
+                .collect(),
             last_moved: Instant::now(),
             last_pos: None,
             inside: true,
@@ -1460,6 +1473,7 @@ impl FullscreenView {
                                             settings.cycle_lyric_effect(cx)
                                         });
                                         this.fan_panel = None;
+                                        this.fan_edit = None;
                                         cx.notify();
                                     })
                                     .ok();
@@ -1472,6 +1486,7 @@ impl FullscreenView {
                                         right_me
                                             .update(cx, |this, cx| {
                                                 this.fan_panel = Some(event.position);
+                                                this.fan_edit = None;
                                                 cx.notify();
                                             })
                                             .ok();
@@ -1574,9 +1589,11 @@ impl FullscreenView {
     /// 时长、使用中标记），右列选中候选的歌词预览；底部应用 / 恢复自动。
     fn fan_tuning_row(
         &self,
+        index: usize,
         id: &'static str,
         title: &'static str,
         value: f32,
+        factor: f32,
         step: f32,
         min: f32,
         max: f32,
@@ -1597,10 +1614,82 @@ impl FullscreenView {
                 .name(i18n::lookup(title, None))
                 .disabled((wanted - value).abs() < step * 0.01)
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    this.fan_edit = None;
                     this.settings
                         .update(cx, |settings, cx| apply(settings, wanted, cx));
                     cx.notify();
                 }))
+        };
+
+        let editing = self.fan_edit == Some(index);
+        let value_control = match editing {
+            true => {
+                let input = self.fan_inputs[index].clone();
+                let form = Form::new(("fan-param-form", index))
+                    .on_submit(
+                        cx.listener(move |this, _, window, cx| {
+                            this.commit_fan_edit(index, factor, window, cx)
+                        }),
+                    )
+                    .on_dismiss(cx.listener(move |this, _, _, cx| {
+                        this.cancel_fan_edit(index, cx)
+                    }))
+                    .child(div().w(px(62.)).child(input));
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(form)
+                    .child(
+                        Button::new(SharedString::from(format!("{id}-commit")))
+                            .ghost()
+                            .small()
+                            .icon("icons/check.svg")
+                            .name(i18n::lookup(title, None))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.commit_fan_edit(index, factor, window, cx)
+                            })),
+                    )
+                    .into_any_element()
+            }
+            false => {
+                let input = self.fan_inputs[index].clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(adjust("down", "icons/minus.svg", -step))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("{id}-value")))
+                            .min_w(px(62.))
+                            .text_center()
+                            .font_features(tabular())
+                            .cursor_pointer()
+                            .text_color(theme.popover_foreground)
+                            .hover(move |this| this.bg(theme.table_hover))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.fan_edit = Some(index);
+                                let raw = value * factor;
+                                let text = match (raw.fract()).abs() < 0.001 {
+                                    true => format!("{}", raw.round() as i32),
+                                    false => format!("{raw}"),
+                                };
+                                input.update(cx, |input, cx| {
+                                    input.set_hint(i18n::lookup(title, None), cx);
+                                    input.set_text(text, cx);
+                                    input.select_whole(cx);
+                                    input.set_invalid(false, cx);
+                                });
+                                let focus = input.read(cx).focus_handle(cx);
+                                ui::focus_after_frame(&focus, window, cx);
+                                cx.notify();
+                            }))
+                            .child(SharedString::from(shown(value))),
+                    )
+                    .child(adjust("up", "icons/plus.svg", step))
+                    .into_any_element()
+            }
         };
 
         div()
@@ -1613,23 +1702,44 @@ impl FullscreenView {
                     .text_color(theme.popover_foreground.opacity(0.82))
                     .child(i18n::lookup(title, None)),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(adjust("down", "icons/minus.svg", -step))
-                    .child(
-                        div()
-                            .min_w(px(58.))
-                            .text_center()
-                            .font_features(tabular())
-                            .text_color(theme.popover_foreground)
-                            .child(SharedString::from(shown(value))),
-                    )
-                    .child(adjust("up", "icons/plus.svg", step)),
-            )
+            .child(value_control)
             .into_any_element()
+    }
+
+    fn commit_fan_edit(
+        &mut self,
+        index: usize,
+        factor: f32,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = self.fan_inputs[index].clone();
+        let text = input.read(cx).text().trim().to_owned();
+        let Ok(raw) = text.parse::<f32>() else {
+            input.update(cx, |input, cx| input.set_invalid(true, cx));
+            cx.notify();
+            return;
+        };
+        let value = raw / factor;
+        self.settings.update(cx, |settings, cx| match index {
+            0 => settings.set_fan_angle_deg(value, cx),
+            1 => settings.set_fan_gap_px(value, cx),
+            2 => settings.set_fan_current_px(value, cx),
+            3 => settings.set_fan_neighbor_px(value, cx),
+            4 => settings.set_fan_arc_scale(value, cx),
+            5 => settings.set_fan_opacity_falloff(value, cx),
+            6 => settings.set_fan_blur_px(value, cx),
+            _ => settings.set_fan_scroll_ms(value, cx),
+        });
+        self.fan_edit = None;
+        input.update(cx, |input, cx| input.set_invalid(false, cx));
+        cx.notify();
+    }
+
+    fn cancel_fan_edit(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.fan_edit = None;
+        self.fan_inputs[index].update(cx, |input, cx| input.set_invalid(false, cx));
+        cx.notify();
     }
 
     /// 扇形动效切换键右键打开的弹窗：与设置页原参数相同，直接改当前播放器的设置。
@@ -1669,6 +1779,7 @@ impl FullscreenView {
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.fan_panel = None;
+                        this.fan_edit = None;
                         cx.notify();
                     })),
             );
@@ -1687,9 +1798,11 @@ impl FullscreenView {
             .text_size(px(12.))
             .child(header)
             .child(self.fan_tuning_row(
+                0,
                 "fan-angle",
                 "settings-fan-angle",
                 angle,
+                1.,
                 1.,
                 state::FAN_ANGLE_MIN,
                 state::FAN_ANGLE_MAX,
@@ -1698,9 +1811,11 @@ impl FullscreenView {
                 cx,
             ))
             .child(self.fan_tuning_row(
+                1,
                 "fan-gap",
                 "settings-fan-gap",
                 gap,
+                1.,
                 4.,
                 state::FAN_GAP_MIN,
                 state::FAN_GAP_MAX,
@@ -1709,9 +1824,11 @@ impl FullscreenView {
                 cx,
             ))
             .child(self.fan_tuning_row(
+                2,
                 "fan-current",
                 "settings-fan-current-size",
                 current,
+                1.,
                 1.,
                 state::FAN_CURRENT_PX_MIN,
                 state::FAN_CURRENT_PX_MAX,
@@ -1720,9 +1837,11 @@ impl FullscreenView {
                 cx,
             ))
             .child(self.fan_tuning_row(
+                3,
                 "fan-neighbor",
                 "settings-fan-neighbor-size",
                 neighbor,
+                1.,
                 1.,
                 state::FAN_NEIGHBOR_PX_MIN,
                 state::FAN_NEIGHBOR_PX_MAX,
@@ -1731,9 +1850,11 @@ impl FullscreenView {
                 cx,
             ))
             .child(self.fan_tuning_row(
+                4,
                 "fan-arc",
                 "settings-fan-arc",
                 arc,
+                100.,
                 0.05,
                 state::FAN_ARC_SCALE_MIN,
                 state::FAN_ARC_SCALE_MAX,
@@ -1742,9 +1863,11 @@ impl FullscreenView {
                 cx,
             ))
             .child(self.fan_tuning_row(
+                5,
                 "fan-opacity",
                 "settings-fan-opacity",
                 opacity,
+                100.,
                 0.01,
                 0.,
                 state::FAN_OPACITY_FALLOFF_MAX,
@@ -1753,9 +1876,11 @@ impl FullscreenView {
                 cx,
             ))
             .child(self.fan_tuning_row(
+                6,
                 "fan-blur",
                 "settings-fan-blur",
                 blur,
+                1.,
                 0.1,
                 0.,
                 state::FAN_BLUR_MAX,
@@ -1767,9 +1892,11 @@ impl FullscreenView {
                 cx,
             ))
             .child(self.fan_tuning_row(
+                7,
                 "fan-scroll",
                 "settings-fan-scroll",
                 scroll,
+                1.,
                 10.,
                 state::FAN_SCROLL_MS_MIN,
                 state::FAN_SCROLL_MS_MAX,
@@ -1808,6 +1935,7 @@ impl FullscreenView {
                             .id("fan-tuning-scrim")
                             .on_any_mouse_down(cx.listener(|this, _, _, cx| {
                                 this.fan_panel = None;
+                                this.fan_edit = None;
                                 cx.notify();
                             })),
                     )

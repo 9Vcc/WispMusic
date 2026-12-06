@@ -36,7 +36,7 @@ use super::aside::{lyric_row_metrics, lyrics_frame_scale};
 use crate::shared::{
     cover_color, effects,
     glyphs::{self, Faces, Outline, Verb},
-    typeface,
+    quiet, typeface,
 };
 
 const MANUAL_REST: Duration = Duration::from_secs(2);
@@ -587,15 +587,16 @@ fn paint_line(line: &PaintLine, window: &mut Window) {
                 continue;
             }
             if let Ok(path) = path_of_row(line, *row, outline) {
-                // 和默认歌词一样，换色边始终是一段柔和的横向渐变；填满后也保留尾端的
-                // 柔边，不会在最后一帧突然整行变成纯色。
+                // 和默认歌词一样：填色前沿先把放大器伸过行尾，柔边因此始终有一个完整宽度；
+// 填满时柔边整体落在字身后面，整行是实的，不会一直停在半透明尾巴。
                 let width = outline.width().max(1.);
                 let fade = (line.plan.size * 1.2 / width).clamp(0.02, 0.8);
-                let stop = fill.clamp(0., 1.);
+                let front = fill.clamp(0., 1.);
+                let reach = front * (1. + fade);
                 let color = linear_gradient(
                     90.,
-                    linear_color_stop(line.karaoke_color, (stop - fade).max(0.)),
-                    linear_color_stop(line.karaoke_color.opacity(0.), (stop + fade).min(1.)),
+                    linear_color_stop(line.karaoke_color, (reach - fade).max(0.)),
+                    linear_color_stop(line.karaoke_color.opacity(0.), reach),
                 );
                 window.paint_path(path, color);
             }
@@ -1117,8 +1118,8 @@ impl Render for FanLyrics {
             )
         };
         let karaoke_tint = match cover_color {
-            true => self.accent.unwrap_or(theme.primary),
-            false => theme.primary,
+            true => self.accent.unwrap_or(theme.foreground),
+            false => theme.foreground,
         };
         let position = self.position(cx);
         let playing = matches!(
@@ -1246,6 +1247,11 @@ impl Render for FanLyrics {
         let mut hits = Vec::new();
         if len > 0 && stage_w >= 80. && stage_h >= 80. {
             let lines = lines.as_ref().unwrap();
+            let current_worded = karaoke_on
+                && lines[current]
+                    .words
+                    .as_ref()
+                    .is_some_and(|words| !words.is_empty());
             let layout_w = ((stage_w / 16.).round() * 16.).max(80.);
             let left = (layout_w * 0.062).clamp(LEFT_MIN, LEFT_MAX);
             let right = (layout_w * 0.033).clamp(26., 52.);
@@ -1299,7 +1305,7 @@ impl Render for FanLyrics {
                 rows.push((index, plan, scale, list_scale));
             }
             let mut karaoke_running = false;
-            let karaoke_fills = match karaoke_on {
+            let karaoke_fills = match karaoke_on && current_worded {
                 true => {
                     let fallback = lines.get(current + 1).map(|next| next.start);
                     match karaoke_ratio(&lines[current], position, fallback) {
@@ -1374,22 +1380,16 @@ impl Render for FanLyrics {
                 if center - up > stage_h || center + down < 0. {
                     continue;
                 }
-                let alpha = match index == current
+                let mut alpha = match index == current
                     || (self.manual.is_some() && self.hovered == Some(index))
                 {
                     true => 1.,
                     false => alpha_of(slot, fan_mix, fan_opacity),
                 };
-                let alpha = match effects() {
-                    true => alpha,
-                    false => {
-                        alpha
-                            * smoothstep(0., fade, center - up)
-                            * smoothstep(0., fade, stage_h - center - down)
-                    }
-                };
-                if alpha <= 0.004 {
-                    continue;
+                if !effects() {
+                    alpha *=
+                        smoothstep(0., fade, center - up)
+                            * smoothstep(0., fade, stage_h - center - down);
                 }
                 let blur = match index == current {
                     true => 0.,
@@ -1412,6 +1412,17 @@ impl Render for FanLyrics {
                     min_y = min_y.min(y);
                     max_y = max_y.max(y);
                 }
+                // 弧线把行带到舞台边缘时，先按行自己的外接框淡出，弯曲再大也不会撞出
+                // 一条硬切边。横向留一点余量，纵向和原有的上下淡出叠加。
+                let edge_x = (stage_w * 0.08).clamp(18., 64.);
+                let edge_y = (stage_h * 0.1).clamp(16., 80.);
+                alpha *= smoothstep(0., edge_x, min_x)
+                    * smoothstep(0., edge_x, stage_w - max_x)
+                    * smoothstep(0., edge_y, min_y)
+                    * smoothstep(0., edge_y, stage_h - max_y);
+                if alpha <= 0.004 {
+                    continue;
+                }
                 let pad = blur + PAD_X;
                 let bounds = Bounds::new(
                     point(stage.origin.x + px(min_x - pad), stage.origin.y + px(min_y - pad)),
@@ -1433,13 +1444,17 @@ impl Render for FanLyrics {
                     x_comp: pose.x,
                     y_comp: pose.y,
                 });
+                let base_color = match index == current && current_worded {
+                    true => quiet(&theme).opacity(alpha),
+                    false => theme.foreground.opacity(alpha),
+                };
                 paint_lines.push(PaintLine {
                     plan,
                     scale,
                     pose,
                     pivot,
                     bounds,
-                    color: theme.foreground.opacity(alpha),
+                    color: base_color,
                     blur: px(blur),
                     karaoke: match index == current {
                         true => karaoke_fills.clone(),
