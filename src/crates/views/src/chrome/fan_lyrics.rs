@@ -14,7 +14,7 @@ use std::{
 use gpui::prelude::*;
 use gpui::{
     accesskit::Role, canvas, div, point, px, radians, AnyElement, App, Bounds, ClickEvent, Context,
-    FocusHandle, FontWeight, Hsla, IntoElement, LayerFilter, MouseButton, MouseDownEvent,
+    FocusHandle, Hsla, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Render, ScaledPixels, ScrollEvent, SharedString, Size,
     Styled, Task, TransformationMatrix, Window,
 };
@@ -28,7 +28,7 @@ use crate::shared::typeface;
 
 const MAX_LINES: usize = 11;
 const MANUAL_REST: Duration = Duration::from_secs(3);
-const SCROLL_DURATION: Duration = Duration::from_millis(440);
+const SCROLL_OMEGA: f32 = 12.;
 const WHEEL_STEP: f32 = 32.;
 const DRAG_START: f32 = 5.;
 const PAD_Y: f32 = 9.;
@@ -36,7 +36,8 @@ const LINE_HEIGHT_RATIO: f32 = 1.35;
 /// Keep wrapped SVG rows inside the viewBox even when rustybuzz and cosmic-text
 /// disagree by a few pixels on the same face.
 const WRAP_INSET_RATIO: f32 = 0.28;
-const SVG_CACHE_LIMIT: usize = 384;
+const SVG_CACHE_LIMIT: usize = 2048;
+const PLAN_CACHE_LIMIT: usize = 512;
 const ROW_ANGLE_RAD: f32 = 6. * std::f32::consts::PI / 180.;
 const FAN_OPACITY_FALLOFF: f32 = 0.25;
 const LIST_OPACITY: f32 = 0.4;
@@ -52,7 +53,7 @@ struct Pose {
 }
 
 impl Pose {
-    fn of(slot: f32, focus: f32, fan_mix: f32, active: bool) -> Self {
+    fn of(slot: f32, focus: f32, fan_mix: f32, active: bool, blur_slot: f32) -> Self {
         let theta = (slot * ROW_ANGLE_RAD).clamp(-1.5625, 1.5625);
         let radius = focus / ROW_ANGLE_RAD.sin();
         let arc_x = -radius * (1. - theta.cos()) * fan_mix;
@@ -68,7 +69,7 @@ impl Pose {
         };
         let fan_blur = match active {
             true => 0.,
-            false => (FAN_BLUR_PER_ROW * slot.abs()).min(8.),
+            false => (FAN_BLUR_PER_ROW * blur_slot.abs()).min(8.),
         };
         Self {
             x: arc_x,
@@ -182,10 +183,8 @@ pub(crate) struct FanLyrics {
     current: usize,
     target: usize,
     display: f32,
-    scroll_from: f32,
-    scroll_to: f32,
-    scroll_at: Instant,
-    scrolling: bool,
+    velocity: f32,
+    anim_at: Option<Instant>,
     fan_mix: f32,
     fan_at: Instant,
     manual: Option<usize>,
@@ -226,10 +225,8 @@ impl FanLyrics {
             current: 0,
             target: 0,
             display: 0.,
-            scroll_from: 0.,
-            scroll_to: 0.,
-            scroll_at: Instant::now(),
-            scrolling: false,
+            velocity: 0.,
+            anim_at: None,
             fan_mix: 1.,
             fan_at: Instant::now(),
             manual: None,
@@ -276,12 +273,10 @@ impl FanLyrics {
         text: &str,
         size: Pixels,
         width: Pixels,
-        active: bool,
         window: &mut Window,
     ) -> Rc<LinePlan> {
         let key = format!(
-            "{}:{:08x}:{:08x}:{}",
-            active,
+            "{:08x}:{:08x}:{}",
             size.as_f32().to_bits(),
             width.as_f32().to_bits(),
             text
@@ -289,15 +284,10 @@ impl FanLyrics {
         if let Some(plan) = self.plans.get(&key) {
             return plan.clone();
         }
-        if self.plans.len() >= SVG_CACHE_LIMIT {
+        if self.plans.len() >= PLAN_CACHE_LIMIT {
             self.plans.clear();
         }
-        let mut font = typeface::lyrics();
-        font.family = SharedString::from(typeface::UI_FONT);
-        font.weight = match active {
-            true => FontWeight::BOLD,
-            false => FontWeight::MEDIUM,
-        };
+        let font = typeface::lyrics();
         let text_system = window.text_system();
         let font_id = text_system.resolve_font(&font);
         let ascent = text_system.ascent(font_id, size).as_f32();
@@ -337,14 +327,13 @@ impl FanLyrics {
         plan
     }
 
-    fn svg(&mut self, plan: &LinePlan, active: bool, blur: u8) -> (SharedString, SharedString) {
+    fn svg(&mut self, plan: &LinePlan, blur: u8) -> (SharedString, SharedString) {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         use std::hash::{Hash, Hasher};
-        "fan-lyric-v1".hash(&mut hasher);
+        "fan-lyric-v2".hash(&mut hasher);
         plan.text.hash(&mut hasher);
         plan.size.to_bits().hash(&mut hasher);
         plan.width.to_bits().hash(&mut hasher);
-        active.hash(&mut hasher);
         blur.hash(&mut hasher);
         let key = hasher.finish();
         let path = SharedString::from(format!("fan-lyric/{key:016x}.svg"));
@@ -357,16 +346,12 @@ impl FanLyrics {
         let baseline = PAD_Y
             + (plan.line_height - plan.ascent - plan.descent).max(0.) / 2.
             + plan.ascent;
-        let weight = match active {
-            true => "700",
-            false => "500",
-        };
         let mut text = String::new();
         for (index, row) in plan.rows.iter().enumerate() {
             let y = baseline + index as f32 * plan.line_height;
             text.push_str(&format!(
-                r##"<text x="0" y="{y:.2}" font-family="{}" font-size="{:.2}" font-weight="{weight}" fill="#fff" xml:space="preserve">{}</text>"##,
-                typeface::UI_FONT,
+                r##"<text x="0" y="{y:.2}" font-family="'{}'" font-size="{:.2}" font-weight="400" fill="#fff" xml:space="preserve">{}</text>"##,
+                typeface::LYRICS_FONT,
                 plan.size,
                 escape_xml(row)
             ));
@@ -562,7 +547,8 @@ impl FanLyrics {
         let Some(drag) = self.drag.take() else {
             return;
         };
-        self.scrolling = false;
+        self.velocity = 0.;
+        self.anim_at = None;
         if drag.moved {
             self.suppress_click = Some(Instant::now() + Duration::from_millis(100));
         }
@@ -627,7 +613,6 @@ impl FanLyrics {
         &self,
         cx: &mut Context<Self>,
         paint_lines: Vec<PaintLine>,
-        fade: Pixels,
     ) -> AnyElement {
         let stage = self.stage.clone();
         let top = match self.titled {
@@ -681,44 +666,38 @@ impl FanLyrics {
                             window.request_animation_frame();
                         }
                     },
-                    move |bounds, _, window, cx| {
+                    move |_bounds, _, window, cx| {
                         if paint_lines.is_empty() {
                             return;
                         }
-                        let filter = LayerFilter {
-                            fade_top: Some(fade),
-                            fade_bottom: Some(fade),
-                            ..LayerFilter::default()
-                        };
-                        window.with_filter(bounds, filter, px(0.), |window| {
-                            let factor = window.scale_factor();
-                            for line in &paint_lines {
-                                let pivot = point(
-                                    line.bounds.origin.x,
-                                    line.bounds.origin.y + line.bounds.size.height / 2.,
-                                )
-                                .scale(factor);
-                                let offset = point(
-                                    ScaledPixels(line.pose.x * factor),
-                                    ScaledPixels(line.pose.y * factor),
-                                );
-                                // Measured on this renderer: a positive matrix angle turns clockwise on
-                                // screen, so the source's per-row angle needs no flip.
-                                let transformation = TransformationMatrix::unit()
-                                    .translate(offset)
-                                    .translate(pivot)
-                                    .rotate(radians(line.pose.rot))
-                                    .translate(pivot.map(|at| ScaledPixels(-at.0)));
-                                let _ = window.paint_svg(
-                                    line.bounds,
-                                    line.path.clone(),
-                                    Some(line.svg.as_bytes()),
-                                    transformation,
-                                    line.color,
-                                    cx,
-                                );
-                            }
-                        });
+                        let factor = window.scale_factor();
+                        for line in &paint_lines {
+                            let pivot = point(
+                                line.bounds.origin.x,
+                                line.bounds.origin.y + line.bounds.size.height / 2.,
+                            )
+                            .scale(factor);
+                            let offset = point(
+                                ScaledPixels(line.pose.x * factor),
+                                ScaledPixels(line.pose.y * factor),
+                            );
+                            // Measured on this renderer: a positive matrix angle turns clockwise on
+                            // screen, so the source's per-row degrees need no flip — only the
+                            // unit conversion the matrix expects.
+                            let transformation = TransformationMatrix::unit()
+                                .translate(offset)
+                                .translate(pivot)
+                                .rotate(radians(line.pose.rot.to_radians()))
+                                .translate(pivot.map(|at| ScaledPixels(-at.0)));
+                            let _ = window.paint_svg(
+                                line.bounds,
+                                line.path.clone(),
+                                Some(line.svg.as_bytes()),
+                                transformation,
+                                line.color,
+                                cx,
+                            );
+                        }
                     },
                 )
                 .absolute()
@@ -736,8 +715,6 @@ impl Render for FanLyrics {
         let stage = self.stage.get();
         if stage.size != self.stage_size {
             self.stage_size = stage.size;
-            self.plans.clear();
-            self.svgs.clear();
         }
         self.scale = self.current_scale(window, cx);
         let theme = *cx.theme();
@@ -772,7 +749,8 @@ impl Render for FanLyrics {
             self.manual = None;
             self.manual_gen += 1;
             self.reset = None;
-            self.scrolling = false;
+            self.velocity = 0.;
+            self.anim_at = None;
             self.fan_mix = 1.;
             self.fan_at = Instant::now();
             self.drag = None;
@@ -780,9 +758,6 @@ impl Render for FanLyrics {
             self.current = auto;
             self.target = auto;
             self.display = auto as f32;
-            self.scroll_from = self.display;
-            self.scroll_to = self.display;
-            self.scroll_at = Instant::now();
         }
         if len > 0 {
             let auto = active_index(lines.as_ref().unwrap(), position);
@@ -793,35 +768,35 @@ impl Render for FanLyrics {
             let now = Instant::now();
             if cx.reduce_motion() {
                 self.display = target;
-                self.scrolling = false;
-            } else {
-                if !self.scrolling || self.scroll_to != target {
-                    self.scroll_from = self.display;
-                    self.scroll_to = target;
-                    self.scroll_at = now;
-                    self.scrolling = true;
-                }
-                if self.scrolling {
-                    let t = (now.duration_since(self.scroll_at).as_secs_f32()
-                        / SCROLL_DURATION.as_secs_f32())
-                    .clamp(0., 1.);
-                    let eased = match t < 0.5 {
-                        true => 4. * t * t * t,
-                        false => 1. - (-2. * t + 2.).powi(3) / 2.,
-                    };
-                    self.display = self.scroll_from + (self.scroll_to - self.scroll_from) * eased;
-                    if t >= 1. {
-                        self.display = self.scroll_to;
-                        self.scrolling = false;
-                    } else {
-                        window.request_animation_frame();
+                self.velocity = 0.;
+                self.anim_at = None;
+            } else if (self.display - target).abs() > 0.001 || self.velocity.abs() > 0.001 {
+                let last = self.anim_at.replace(now).unwrap_or(now);
+                let dt = now.duration_since(last).as_secs_f32().clamp(0., 0.05);
+                if dt > 0. {
+                    let displacement = self.display - target;
+                    let coefficient = self.velocity + SCROLL_OMEGA * displacement;
+                    let decay = (-SCROLL_OMEGA * dt).exp();
+                    let next = target + (displacement + coefficient * dt) * decay;
+                    self.velocity = (self.velocity - SCROLL_OMEGA * coefficient * dt) * decay;
+                    self.display = next;
+                    if (next - target).abs() < 0.002 && self.velocity.abs() < 0.002 {
+                        self.display = target;
+                        self.velocity = 0.;
+                        self.anim_at = None;
                     }
                 }
+                window.request_animation_frame();
+            } else {
+                self.display = target;
+                self.velocity = 0.;
+                self.anim_at = None;
             }
         }
         if let Some(drag) = self.drag.as_ref().filter(|drag| drag.moved) {
             self.display = drag.position;
-            self.scrolling = false;
+            self.velocity = 0.;
+            self.anim_at = None;
         }
         let fan_target = match self.manual.is_some() {
             true => 0.,
@@ -847,45 +822,37 @@ impl Render for FanLyrics {
         let mut hits = Vec::new();
         if len > 0 && stage_w >= 80. && stage_h >= 80. {
             let lines = lines.as_ref().unwrap();
-            let left = (stage_w * 0.062).clamp(28., 72.);
-            let right = (stage_w * 0.033).clamp(26., 52.);
-            let width = (stage_w - left - right).max(48.);
-            let viewport_w = window.viewport_size().width.as_f32();
+            let layout_w = ((stage_w / 16.).round() * 16.).max(80.);
+            let left = (layout_w * 0.062).clamp(28., 72.);
+            let right = (layout_w * 0.033).clamp(26., 52.);
+            let width = (layout_w - left - right).max(48.);
+            let viewport_w = ((window.viewport_size().width.as_f32() / 16.).round() * 16.).max(80.);
             let (current_base, neighbor_base) = match self.titled {
                 true => (
-                    (stage_w * 0.095).clamp(22., 42.),
-                    (stage_w * 0.075).clamp(18., 30.),
+                    (layout_w * 0.095).clamp(22., 42.),
+                    (layout_w * 0.075).clamp(18., 30.),
                 ),
                 false => (
                     (viewport_w * 0.031).clamp(34., 42.),
                     (viewport_w * 0.022).clamp(26., 30.),
                 ),
             };
-            let current_size = (current_base * self.scale).clamp(12., 84.);
-            let neighbor_size = (neighbor_base * self.scale).clamp(10., 62.);
+            let current_size = (((current_base * self.scale) / 0.5).round() * 0.5).clamp(12., 84.);
+            let neighbor_size =
+                (((neighbor_base * self.scale) / 0.5).round() * 0.5).clamp(10., 62.);
             let target = self.target.min(len - 1);
             let current = self.current.min(len - 1);
             let range = window_range(target, len);
-            let active_plan = self.plan(
-                &lines[current].text,
-                px(current_size),
-                px(width),
-                true,
-                window,
-            );
+            let active_plan = self.plan(&lines[current].text, px(current_size), px(width), window);
             let mut visible = Vec::with_capacity(range.len());
             let mut neighbor_height: f32 = 0.;
             for index in range {
                 let active = index == current;
                 let plan = match active {
                     true => active_plan.clone(),
-                    false => self.plan(
-                        &lines[index].text,
-                        px(neighbor_size),
-                        px(width),
-                        false,
-                        window,
-                    ),
+                    false => {
+                        self.plan(&lines[index].text, px(neighbor_size), px(width), window)
+                    }
                 };
                 if !active {
                     neighbor_height = neighbor_height.max(plan.height);
@@ -901,6 +868,7 @@ impl Render for FanLyrics {
                     focus,
                     self.fan_mix,
                     active,
+                    index as f32 - self.target as f32,
                 );
                 let top = stage_h / 2. - plan.height / 2.;
                 let anchor_x = left;
@@ -911,8 +879,8 @@ impl Render for FanLyrics {
                 if edge <= 0.002 {
                     continue;
                 }
-                let blur = pose.blur.round().clamp(0., 8.) as u8;
-                let (path, svg) = self.svg(&plan, active, blur);
+                let blur = ((pose.blur / 2.).round().clamp(0., 4.) * 2.) as u8;
+                let (path, svg) = self.svg(&plan, blur);
                 let color = theme.foreground.opacity(pose.opacity * edge);
                 let bounds = Bounds::new(
                     point(stage.origin.x + px(left), stage.origin.y + px(top)),
@@ -940,7 +908,7 @@ impl Render for FanLyrics {
             }
         }
         self.hits = hits;
-        self.stage_view(cx, paint_lines, px(fade))
+        self.stage_view(cx, paint_lines)
     }
 }
 
@@ -962,7 +930,7 @@ mod tests {
 
     #[test]
     fn the_sung_line_rests_at_the_arc_origin() {
-        let pose = Pose::of(0., 112., 1., true);
+        let pose = Pose::of(0., 112., 1., true, 0.);
         assert!(pose.x.abs() < 0.001);
         assert!(pose.y.abs() < 0.001);
         assert!(pose.rot.abs() < 0.001);
@@ -972,13 +940,13 @@ mod tests {
 
     #[test]
     fn each_row_turns_six_degrees_along_the_arc() {
-        let pose = Pose::of(1., 112., 1., false);
+        let pose = Pose::of(1., 112., 1., false, 1.);
         assert!((pose.y - 112.).abs() < 0.01);
         assert!((pose.rot - 6.).abs() < 0.001);
         assert!((pose.x + 5.872).abs() < 0.05);
         assert_eq!(pose.opacity, 0.75);
         assert_eq!(pose.blur, 2.);
-        let far = Pose::of(5., 112., 1., false);
+        let far = Pose::of(5., 112., 1., false, 5.);
         assert!((far.rot - 30.).abs() < 0.001);
         assert!((far.opacity - 0.05).abs() < 0.001);
         assert_eq!(far.blur, 8.);
@@ -986,7 +954,7 @@ mod tests {
 
     #[test]
     fn flattening_returns_to_a_plain_list_and_clears_the_haze() {
-        let pose = Pose::of(2., 112., 0., false);
+        let pose = Pose::of(2., 112., 0., false, 2.);
         assert!(pose.rot.abs() < 0.001);
         assert!(pose.x.abs() < 0.001);
         assert_eq!(pose.y, 224.);
