@@ -1365,7 +1365,7 @@ impl Render for FanLyrics {
             let pivot = point(stage.origin.x + px(left), stage.origin.y + px(stage_h / 2.));
             for (position, (index, plan, scale, _)) in rows.into_iter().enumerate() {
                 let slot = index as f32 - display;
-                let pose = Pose::of(
+                let mut pose = Pose::of(
                     slot,
                     focus,
                     centers[position] - anchor,
@@ -1397,28 +1397,41 @@ impl Render for FanLyrics {
                 };
                 let (sin, cos) = pose.rot.sin_cos();
                 let width_scaled = width * scale;
-                let (mut min_x, mut max_x, mut min_y, mut max_y) =
-                    (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
-                for (corner_x, corner_y) in [
-                    (0., -half),
-                    (width_scaled, -half),
-                    (width_scaled, half),
-                    (0., half),
-                ] {
-                    let x = left + pose.x + corner_x * cos - corner_y * sin;
-                    let y = stage_h / 2. + pose.y + corner_x * sin + corner_y * cos;
-                    min_x = min_x.min(x);
-                    max_x = max_x.max(x);
-                    min_y = min_y.min(y);
-                    max_y = max_y.max(y);
+                let aabb = |pose_x: f32, pose_y: f32| {
+                    let (mut min_x, mut max_x, mut min_y, mut max_y) =
+                        (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+                    for (corner_x, corner_y) in [
+                        (0., -half),
+                        (width_scaled, -half),
+                        (width_scaled, half),
+                        (0., half),
+                    ] {
+                        let x = left + pose_x + corner_x * cos - corner_y * sin;
+                        let y = stage_h / 2. + pose_y + corner_x * sin + corner_y * cos;
+                        min_x = min_x.min(x);
+                        max_x = max_x.max(x);
+                        min_y = min_y.min(y);
+                        max_y = max_y.max(y);
+                    }
+                    (min_x, max_x, min_y, max_y)
+                };
+                let (mut min_x, mut max_x, mut min_y, mut max_y) = aabb(pose.x, pose.y);
+                // 弧线把行带到左/右边界时，把这一行自己推回舞台里，而不是把整行淡掉。
+                // 这样弯曲再大也保留同样的行数，只在极值处把圆弧的横向展开收紧。
+                let shift = match min_x < 0. {
+                    true => -min_x,
+                    false => match max_x > stage_w {
+                        true => stage_w - max_x,
+                        false => 0.,
+                    },
+                };
+                if shift != 0. {
+                    pose.x += shift;
+                    (min_x, max_x, min_y, max_y) = aabb(pose.x, pose.y);
                 }
-                // 弧线把行带到舞台边缘时，先按行自己的外接框淡出，弯曲再大也不会撞出
-                // 一条硬切边。横向留一点余量，纵向和原有的上下淡出叠加。
-                let edge_x = (stage_w * 0.08).clamp(18., 64.);
+                // 上下只留柔化，避免高弯曲时撞出一条硬切边。
                 let edge_y = (stage_h * 0.1).clamp(16., 80.);
-                alpha *= smoothstep(0., edge_x, min_x)
-                    * smoothstep(0., edge_x, stage_w - max_x)
-                    * smoothstep(0., edge_y, min_y)
+                alpha *= smoothstep(0., edge_y, min_y)
                     * smoothstep(0., edge_y, stage_h - max_y);
                 if alpha <= 0.004 {
                     continue;
