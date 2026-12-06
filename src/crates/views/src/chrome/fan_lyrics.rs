@@ -53,6 +53,8 @@ const MAX_ARC: f32 = 1.5625;
 /// 歌词离舞台左缘至少这么远：装得下弧线的左移和旋转扫出的角。
 const LEFT_MIN: f32 = 60.;
 const LEFT_MAX: f32 = 72.;
+/// 全屏扇形把画布向左多铺一条，边界落在画出来的墨迹和模糊尾巴之外。
+const LEFT_BLEED_SLACK: f32 = 64.;
 const PLAN_CACHE_LIMIT: usize = 512;
 const OUTLINE_CACHE_LIMIT: usize = 1024;
 
@@ -619,6 +621,8 @@ pub(crate) struct FanLyrics {
     settings: gpui::Entity<AppSettings>,
     focus: FocusHandle,
     stage: Rc<Cell<Bounds<Pixels>>>,
+    /// 画布向左多铺出去的像素：弧线把远行带出列宽时，硬裁边界落在可见处之外。
+    bleed: f32,
     titled: bool,
     scale: f32,
     lines: Option<std::sync::Arc<[LyricsLine]>>,
@@ -668,6 +672,7 @@ impl FanLyrics {
             settings,
             focus: cx.focus_handle(),
             stage: Rc::new(Cell::new(Bounds::default())),
+            bleed: 0.,
             titled: true,
             scale: 1.,
             lines: None,
@@ -897,7 +902,7 @@ impl FanLyrics {
         if event.pressed_button != Some(MouseButton::Left) {
             let stage = self.stage.get();
             let local = point(
-                event.position.x - stage.origin.x,
+                event.position.x - stage.origin.x - px(self.bleed),
                 event.position.y - stage.origin.y,
             );
             let hovered = self
@@ -995,7 +1000,10 @@ impl FanLyrics {
             ClickEvent::Keyboard(_) => return,
         };
         let stage = self.stage.get();
-        let local = point(position.x - stage.origin.x, position.y - stage.origin.y);
+        let local = point(
+            position.x - stage.origin.x - px(self.bleed),
+            position.y - stage.origin.y,
+        );
         let hit = self.hits.iter().rev().copied().find(|hit| hit.holds(local));
         if let Some(hit) = hit {
             self.seek(hit.index, cx);
@@ -1007,6 +1015,7 @@ impl FanLyrics {
         cx: &mut Context<Self>,
         paint_lines: Vec<PaintLine>,
         fade: f32,
+        bleed: f32,
     ) -> AnyElement {
         let stage = self.stage.clone();
         let top = match self.titled {
@@ -1021,7 +1030,8 @@ impl FanLyrics {
             .id("fan-lyrics-stage")
             .relative()
             .size_full()
-            .overflow_hidden()
+            // 全屏时画布向左探出列宽，裁切交给探出后的画布边界；侧栏仍收紧在列里。
+            .when(self.titled, |this| this.overflow_hidden())
             .track_focus(&self.focus)
             .tab_stop(true)
             .role(Role::ListBox)
@@ -1073,7 +1083,7 @@ impl FanLyrics {
                 .absolute()
                 .top(top)
                 .bottom(bottom)
-                .left_0()
+                .left(px(-bleed))
                 .right_0()
                 // 上下边缘各化开一条：转出去的行渐隐离场，不会被舞台边界齐刷刷切断。
                 // 特效关着时没有这层，改由每一行按自己的范围提前淡出。
@@ -1238,13 +1248,15 @@ impl Render for FanLyrics {
         {
             self.spawn_manual_reset(cx);
         }
-        let stage_w = stage.size.width.as_f32();
+        let origin = point(stage.origin.x + px(self.bleed), stage.origin.y);
+        let stage_w = (stage.size.width.as_f32() - self.bleed).max(0.);
         let stage_h = stage.size.height.as_f32();
         let fade = (stage_h * 0.14).max(1.);
         let fan_mix = self.fan_mix;
         let current = self.current;
         let mut paint_lines = Vec::new();
         let mut hits = Vec::new();
+        let mut leftmost: f32 = 0.;
         if len > 0 && stage_w >= 80. && stage_h >= 80. {
             let lines = lines.as_ref().unwrap();
             let current_worded = karaoke_on
@@ -1362,7 +1374,7 @@ impl Render for FanLyrics {
             let (centers, anchor) =
                 list_offsets(&heights, base_pos, ceil_pos, display - base as f32, list_gap);
             self.focus_px = spacing;
-            let pivot = point(stage.origin.x + px(left), stage.origin.y + px(stage_h / 2.));
+            let pivot = point(origin.x + px(left), origin.y + px(stage_h / 2.));
             for (position, (index, plan, scale, _)) in rows.into_iter().enumerate() {
                 let slot = index as f32 - display;
                 let pose = Pose::of(
@@ -1419,8 +1431,9 @@ impl Render for FanLyrics {
                     max_y = max_y.max(y);
                 }
                 let pad = blur + PAD_X;
+                leftmost = leftmost.min(min_x - pad);
                 let bounds = Bounds::new(
-                    point(stage.origin.x + px(min_x - pad), stage.origin.y + px(min_y - pad)),
+                    point(origin.x + px(min_x - pad), origin.y + px(min_y - pad)),
                     Size::new(
                         px((max_x - min_x) + pad * 2.),
                         px((max_y - min_y) + pad * 2.),
@@ -1463,14 +1476,18 @@ impl Render for FanLyrics {
         // 远的行先画，正在唱的那一行留在最上面。
         paint_lines.sort_by(|a, b| b.away.total_cmp(&a.away));
         self.hits = hits;
+        // 弧线扫出列宽的行把画布向左铺开，边界落在所有画出来的墨迹之外，硬切就看不见。
+        self.bleed = match self.titled {
+            true => 0.,
+            false => (-leftmost + LEFT_BLEED_SLACK)
+                .max(0.)
+                .min(window.viewport_size().width.as_f32()),
+        };
         // 列表滚动后，指针没动也可能换了一行：按新位置重算悬浮，下一帧提亮。
         if self.manual.is_some()
             && let Some(pointer) = self.pointer
         {
-            let local = point(
-                pointer.x - stage.origin.x,
-                pointer.y - stage.origin.y,
-            );
+            let local = point(pointer.x - origin.x, pointer.y - origin.y);
             let hovered = self
                 .hits
                 .iter()
@@ -1482,7 +1499,7 @@ impl Render for FanLyrics {
                 cx.notify();
             }
         }
-        self.stage_view(cx, paint_lines, fade)
+        self.stage_view(cx, paint_lines, fade, self.bleed)
     }
 }
 
