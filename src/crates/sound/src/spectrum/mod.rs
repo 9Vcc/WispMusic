@@ -1,4 +1,4 @@
-//! What is playing, analysed for drawing. `Spectrum` is the visualizer's 64 bands per channel of
+//! What is playing, analysed for drawing. `Spectrum` is the visualizer's 128 bands per channel of
 //! what reaches the device. `analyzer` reads the music on its way into the equalizer, finely
 //! enough to draw behind its response. `feed` carries a stage's samples to either.
 
@@ -18,7 +18,7 @@ pub use analyzer::{Analyzer, Level, Watch};
 mod analyzer;
 mod feed;
 
-const N_BANDS: usize = 64;
+const N_BANDS: usize = 128;
 const FFT_SIZE: usize = 2048;
 /// In samples of whatever the tap hears, so a stereo source gets four windows of slack: a
 /// device fills its whole buffer in one go after a stall and anything past this is dropped.
