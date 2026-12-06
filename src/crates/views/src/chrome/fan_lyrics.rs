@@ -34,7 +34,7 @@ use ui::ActiveTheme as _;
 
 use super::aside::{lyric_row_metrics, lyrics_frame_scale};
 use crate::shared::{
-    effects,
+    cover_color, effects,
     glyphs::{self, Faces, Outline, Verb},
     typeface,
 };
@@ -99,6 +99,8 @@ struct LinePlan {
     /// 实际字号，缩过就比上限小。
     size: f32,
     rows: Vec<Rc<Outline>>,
+    /// 每一段排出来的原文，逐字填色用它切前缀。
+    row_text: Vec<String>,
     /// 字身最左与最右的墨迹。
     left: f32,
     right: f32,
@@ -138,6 +140,9 @@ struct PaintLine {
     bounds: Bounds<Pixels>,
     color: Hsla,
     blur: Pixels,
+    /// 逐字填色的前缀轮廓，行号与轮廓。
+    karaoke: Vec<(usize, Rc<Outline>)>,
+    karaoke_color: Hsla,
     /// 离焦点多远，远的先画。
     away: f32,
 }
@@ -205,6 +210,56 @@ fn active_index(lines: &[LyricsLine], position: Duration) -> usize {
         .partition_point(|line| line.start <= position)
         .saturating_sub(1)
         .min(lines.len() - 1)
+}
+
+/// 当前句逐字填到哪：有逐字时间就按字权重累计，没有就按整句时间线性走。
+fn karaoke_ratio(
+    line: &LyricsLine,
+    position: Duration,
+    fallback_end: Option<Duration>,
+) -> Option<f32> {
+    if let Some(words) = line.words.as_deref().filter(|words| !words.is_empty()) {
+        let mut total = 0.;
+        let mut sung = 0.;
+        let mut timed = false;
+        for word in words {
+            let count = word
+                .text
+                .chars()
+                .filter(|letter| !letter.is_whitespace())
+                .count() as f32;
+            if count == 0. {
+                continue;
+            }
+            total += count;
+            let start = word.start.max(line.start);
+            let end = word.end.max(start);
+            if end > start {
+                timed = true;
+                let ratio = (position.saturating_sub(start).as_secs_f32()
+                    / (end - start).as_secs_f32())
+                .clamp(0., 1.);
+                sung += count * ratio;
+            } else if position >= start {
+                sung += count;
+            }
+        }
+        if timed && total > 0. {
+            return Some((sung / total).clamp(0., 1.));
+        }
+    }
+    let end = line.sung_end().or(line.end).or(fallback_end)?;
+    if end <= line.start {
+        return Some(match position >= line.start {
+            true => 1.,
+            false => 0.,
+        });
+    }
+    Some(
+        (position.saturating_sub(line.start).as_secs_f32()
+            / (end - line.start).as_secs_f32())
+        .clamp(0., 1.),
+    )
 }
 
 /// 压平列表里每一行相对 `base_pos` 的中心；相邻两行各让半个字身，再加默认行间距。
@@ -354,6 +409,7 @@ fn fit_text(
     let available = (width - PAD_X * 2.).max(24.);
     let mut size = cap.max(MIN_SIZE);
     let mut rows = Vec::new();
+    let mut row_text = Vec::new();
     for _ in 0..40 {
         let unlimited = size <= MIN_SIZE;
         let limit = match unlimited {
@@ -365,6 +421,7 @@ fn fit_text(
             .iter()
             .map(|row| outline_of(outlines, row, size, faces))
             .collect();
+        row_text = wrapped;
         let widest = rows.iter().map(|row| row.right()).fold(0., f32::max);
         if unlimited || (complete && widest <= available) {
             break;
@@ -394,6 +451,7 @@ fn fit_text(
     LinePlan {
         size,
         rows,
+        row_text,
         left,
         right,
         line_height: size * LINE_HEIGHT_RATIO,
@@ -451,26 +509,57 @@ fn path_of(line: &PaintLine) -> anyhow::Result<gpui::Path> {
     builder.build()
 }
 
+/// 同一行里某一段的前缀轮廓，按整行的位置画，用于逐字填色。
+fn path_of_row(line: &PaintLine, row: usize, outline: &Outline) -> anyhow::Result<gpui::Path> {
+    let plan = &line.plan;
+    let Some(_) = plan.rows.get(row) else {
+        anyhow::bail!("the karaoke row is out of range");
+    };
+    let (sin, cos) = line.pose.rot.sin_cos();
+    let half = plan.height() / 2.;
+    let map = |x: f32, y: f32| {
+        let x = x * line.scale;
+        let y = y * line.scale;
+        line.pivot
+            + point(
+                px(x * cos - y * sin + line.pose.x),
+                px(x * sin + y * cos + line.pose.y),
+            )
+    };
+    let mut builder = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+        fill_rule: FillRule::NonZero,
+    }));
+    trace(&mut builder, outline, plan.baseline(row) - half, &map);
+    builder.build()
+}
+
 /// 画一行。整行没有笔画的（空行、只有空白的行）不画。
 fn paint_line(line: &PaintLine, window: &mut Window) {
     if line.plan.rows.iter().all(|row| row.is_empty()) {
         return;
     }
+    let paint = |window: &mut Window| {
+        if let Ok(path) = path_of(line) {
+            window.paint_path(path, line.color);
+        }
+        for (row, outline) in &line.karaoke {
+            if outline.is_empty() {
+                continue;
+            }
+            if let Ok(path) = path_of_row(line, *row, outline) {
+                window.paint_path(path, line.karaoke_color);
+            }
+        }
+    };
     if line.blur > px(0.05) {
         let filter = LayerFilter {
             blur: Some(line.blur),
             ..LayerFilter::default()
         };
-        window.with_filter(line.bounds, filter, px(0.), |window| {
-            if let Ok(path) = path_of(line) {
-                window.paint_path(path, line.color);
-            }
-        });
+        window.with_filter(line.bounds, filter, px(0.), paint);
         return;
     }
-    if let Ok(path) = path_of(line) {
-        window.paint_path(path, line.color);
-    }
+    paint(window);
 }
 
 pub(crate) struct FanLyrics {
@@ -486,10 +575,8 @@ pub(crate) struct FanLyrics {
     current: usize,
     target: usize,
     display: f32,
-    scroll_from: f32,
-    scroll_to: f32,
-    scroll_at: Instant,
-    scrolling: bool,
+    velocity: f32,
+    anim_at: Option<Instant>,
     fan_mix: f32,
     fan_at: Instant,
     manual: Option<usize>,
@@ -505,6 +592,10 @@ pub(crate) struct FanLyrics {
     outlines: HashMap<(String, u32), Rc<Outline>>,
     /// 排版时用的那一轮字体；系统字体到位后换一轮，排过的行全部重来。
     generation: u64,
+    cover: Option<String>,
+    accent_dark: Option<bool>,
+    accent: Option<Hsla>,
+    accent_task: Option<Task<()>>,
 }
 
 impl FanLyrics {
@@ -531,10 +622,8 @@ impl FanLyrics {
             current: 0,
             target: 0,
             display: 0.,
-            scroll_from: 0.,
-            scroll_to: 0.,
-            scroll_at: Instant::now(),
-            scrolling: false,
+            velocity: 0.,
+            anim_at: None,
             fan_mix: 1.,
             fan_at: Instant::now(),
             manual: None,
@@ -549,6 +638,10 @@ impl FanLyrics {
             plans: HashMap::new(),
             outlines: HashMap::new(),
             generation: 0,
+            cover: None,
+            accent_dark: None,
+            accent: None,
+            accent_task: None,
         }
     }
 
@@ -574,6 +667,47 @@ impl FanLyrics {
             0 => position,
             ms if ms > 0 => position + Duration::from_millis(ms as u64),
             _ => position.saturating_sub(Duration::from_millis((-offset) as u64)),
+        }
+    }
+
+    /// 逐字填色的封面主色；开关关掉时播放器不取样，改用主题强调色。
+    fn sync_accent(&mut self, cx: &mut Context<Self>) {
+        let on = self.settings.read(cx).lyrics_cover_color();
+        let cover = on
+            .then(|| {
+                self.playback
+                    .read(cx)
+                    .shown_track(cx)
+                    .and_then(|track| track.cover)
+            })
+            .flatten();
+        let dark = cx.theme().background.l < 0.5;
+        if self.cover == cover && self.accent_dark == Some(dark) {
+            return;
+        }
+        self.cover = cover.clone();
+        self.accent_dark = Some(dark);
+        match cover {
+            Some(url) => {
+                let sampled = ui::palette(SharedString::from(url.clone()), cx);
+                self.accent_task = Some(cx.spawn(async move |this, cx| {
+                    let palette = sampled.await;
+                    let accent = palette
+                        .primary
+                        .and_then(|colour| cover_color::accent(colour, dark));
+                    this.update(cx, |this, cx| {
+                        if this.cover.as_deref() == Some(url.as_str()) {
+                            this.accent = accent;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                }));
+            }
+            None => {
+                self.accent_task = None;
+                self.accent = None;
+            }
         }
     }
 
@@ -730,7 +864,8 @@ impl FanLyrics {
         let Some(drag) = self.drag.take() else {
             return;
         };
-        self.scrolling = false;
+        self.velocity = 0.;
+        self.anim_at = None;
         if drag.moved {
             self.suppress_click = Some(Instant::now() + Duration::from_millis(100));
         }
@@ -863,8 +998,20 @@ impl Render for FanLyrics {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let stage = self.stage.get();
         self.scale = self.current_scale(window, cx);
+        self.sync_accent(cx);
         let theme = *cx.theme();
-        let (fan_angle, fan_gap, fan_current, fan_neighbor, fan_arc, fan_opacity, fan_blur, fan_scroll) = {
+        let (
+            fan_angle,
+            fan_gap,
+            fan_current,
+            fan_neighbor,
+            fan_arc,
+            fan_opacity,
+            fan_blur,
+            fan_scroll,
+            karaoke_on,
+            cover_color,
+        ) = {
             let settings = self.settings.read(cx);
             (
                 settings.fan_angle_deg().to_radians(),
@@ -875,7 +1022,13 @@ impl Render for FanLyrics {
                 settings.fan_opacity_falloff(),
                 settings.fan_blur_px(),
                 settings.fan_scroll_ms(),
+                settings.karaoke_lyrics(),
+                settings.lyrics_cover_color(),
             )
+        };
+        let karaoke_tint = match cover_color {
+            true => self.accent.unwrap_or(theme.primary),
+            false => theme.primary,
         };
         let position = self.position(cx);
         let (following, chosen, lines) = {
@@ -906,7 +1059,8 @@ impl Render for FanLyrics {
             self.manual = None;
             self.manual_gen += 1;
             self.reset = None;
-            self.scrolling = false;
+            self.velocity = 0.;
+            self.anim_at = None;
             self.fan_mix = 1.;
             self.fan_at = Instant::now();
             self.drag = None;
@@ -916,9 +1070,6 @@ impl Render for FanLyrics {
             self.current = auto;
             self.target = auto;
             self.display = auto as f32;
-            self.scroll_from = self.display;
-            self.scroll_to = self.display;
-            self.scroll_at = Instant::now();
         }
         if len > 0 {
             let auto = active_index(lines.as_ref().unwrap(), position);
@@ -929,35 +1080,37 @@ impl Render for FanLyrics {
             let now = Instant::now();
             if cx.reduce_motion() {
                 self.display = target;
-                self.scrolling = false;
-            } else {
-                if !self.scrolling || self.scroll_to != target {
-                    self.scroll_from = self.display;
-                    self.scroll_to = target;
-                    self.scroll_at = now;
-                    self.scrolling = true;
-                }
-                if self.scrolling {
+                self.velocity = 0.;
+                self.anim_at = None;
+            } else if (self.display - target).abs() > 0.001 || self.velocity.abs() > 0.001 {
+                let last = self.anim_at.replace(now).unwrap_or(now);
+                let dt = now.duration_since(last).as_secs_f32().clamp(0., 0.032);
+                if dt > 0. {
+                    // 轻微欠阻尼的弹簧：保留滚轮连续输入的速度，停手时只有一点回弹。
                     let duration = (fan_scroll / 1000.).max(0.05);
-                    let t = (now.duration_since(self.scroll_at).as_secs_f32() / duration)
-                        .clamp(0., 1.);
-                    let eased = match t < 0.5 {
-                        true => 4. * t * t * t,
-                        false => 1. - (-2. * t + 2.).powi(3) / 2.,
-                    };
-                    self.display = self.scroll_from + (self.scroll_to - self.scroll_from) * eased;
-                    if t >= 1. {
-                        self.display = self.scroll_to;
-                        self.scrolling = false;
-                    } else {
-                        window.request_animation_frame();
+                    let omega = 4. / duration;
+                    let damping = 1.8;
+                    let acceleration = (target - self.display) * omega * omega
+                        - damping * omega * self.velocity;
+                    self.velocity += acceleration * dt;
+                    self.display += self.velocity * dt;
+                    if (self.display - target).abs() < 0.002 && self.velocity.abs() < 0.02 {
+                        self.display = target;
+                        self.velocity = 0.;
+                        self.anim_at = None;
                     }
                 }
+                window.request_animation_frame();
+            } else {
+                self.display = target;
+                self.velocity = 0.;
+                self.anim_at = None;
             }
         }
         if let Some(drag) = self.drag.as_ref().filter(|drag| drag.moved) {
             self.display = drag.position;
-            self.scrolling = false;
+            self.velocity = 0.;
+            self.anim_at = None;
         }
         let fan_target = match self.manual.is_some() {
             true => 0.,
@@ -1040,6 +1193,53 @@ impl Render for FanLyrics {
                 let scale = list_scale + (fan_scale - list_scale) * fan_mix;
                 rows.push((index, plan, scale, list_scale));
             }
+            let karaoke_overlays = match karaoke_on {
+                true => {
+                    let fallback = lines.get(current + 1).map(|next| next.start);
+                    match karaoke_ratio(&lines[current], position, fallback) {
+                        Some(ratio) => match rows
+                            .iter()
+                            .find(|(index, ..)| *index == current)
+                            .map(|(_, plan, ..)| plan.clone())
+                        {
+                            Some(plan) => {
+                                let total: usize =
+                                    plan.row_text.iter().map(|row| row.chars().count()).sum();
+                                let mut remaining = (total as f32 * ratio).ceil() as usize;
+                                let mut overlays = Vec::new();
+                                for (row, text) in plan.row_text.iter().enumerate() {
+                                    if remaining == 0 {
+                                        break;
+                                    }
+                                    let count = text.chars().count();
+                                    let take = remaining.min(count);
+                                    remaining -= take;
+                                    if take == 0 {
+                                        continue;
+                                    }
+                                    let prefix: String = text.chars().take(take).collect();
+                                    if prefix.trim().is_empty() {
+                                        continue;
+                                    }
+                                    overlays.push((
+                                        row,
+                                        outline_of(
+                                            &mut self.outlines,
+                                            &prefix,
+                                            plan.size,
+                                            &faces,
+                                        ),
+                                    ));
+                                }
+                                overlays
+                            }
+                            None => Vec::new(),
+                        },
+                        None => Vec::new(),
+                    }
+                }
+                false => Vec::new(),
+            };
             // 压平后的列表按每一行自己的高度、以歌词页默认行间距堆叠；显示位置在两行之间
             // 移动时只平移整摞列表，行与行之间不会重叠。
             let heights: Vec<f32> = rows
@@ -1071,7 +1271,7 @@ impl Render for FanLyrics {
                 if center - up > stage_h || center + down < 0. {
                     continue;
                 }
-                let alpha = match index == current {
+                let alpha = match index == current || self.manual == Some(index) {
                     true => 1.,
                     false => alpha_of(slot, fan_mix, fan_opacity),
                 };
@@ -1135,6 +1335,11 @@ impl Render for FanLyrics {
                     bounds,
                     color: theme.foreground.opacity(alpha),
                     blur: px(blur),
+                    karaoke: match index == current {
+                        true => karaoke_overlays.clone(),
+                        false => Vec::new(),
+                    },
+                    karaoke_color: karaoke_tint.opacity(alpha),
                     away: slot.abs(),
                 });
             }
@@ -1223,6 +1428,33 @@ mod tests {
         assert_eq!(window_range(0., 700., 112., 0), 0..0);
         // 高舞台多留几行，但不越过弧线转过直角之前。
         assert_eq!(window_range(30., 3000., 112., 100), 16..45);
+    }
+
+    #[test]
+    fn karaoke_progress_follows_the_word_times() {
+        let word = |start, end, text: &str| music::LyricsWord {
+            start: Duration::from_millis(start),
+            end: Duration::from_millis(end),
+            text: text.to_owned(),
+            real_timed: true,
+        };
+        let line = LyricsLine {
+            start: Duration::from_millis(1000),
+            end: Some(Duration::from_millis(3000)),
+            text: "你好".to_owned(),
+            romanized: None,
+            words: Some(vec![word(1000, 2000, "你"), word(2000, 3000, "好")]),
+            secondary: Vec::new(),
+            voice: music::Voice::Lead,
+        };
+        assert_eq!(karaoke_ratio(&line, Duration::from_millis(1000), None), Some(0.));
+        assert!((karaoke_ratio(&line, Duration::from_millis(1500), None).unwrap() - 0.25).abs() < 0.001);
+        assert!((karaoke_ratio(&line, Duration::from_millis(2000), None).unwrap() - 0.5).abs() < 0.001);
+        assert!((karaoke_ratio(&line, Duration::from_millis(2500), None).unwrap() - 0.75).abs() < 0.001);
+        assert_eq!(karaoke_ratio(&line, Duration::from_millis(3000), None), Some(1.));
+        // 没有逐字时间时退到整句进度。
+        let plain = LyricsLine { words: None, ..line };
+        assert!((karaoke_ratio(&plain, Duration::from_millis(2000), None).unwrap() - 0.5).abs() < 0.001);
     }
 
     #[test]
@@ -1394,6 +1626,8 @@ mod tests {
                     bounds: Bounds::default(),
                     color: gpui::white(),
                     blur: px(0.),
+                    karaoke: Vec::new(),
+                    karaoke_color: gpui::white(),
                     away: 1.,
                 };
                 let path = path_of(&line).expect("the row turns into a path");
