@@ -1065,6 +1065,12 @@ impl FullscreenView {
     ) -> impl IntoElement {
         let theme = *cx.theme();
         let centred = room.fits(Room::Wide);
+        let (_, total) = self.playback.read(cx).shown_time(cx);
+        let clock = theme.text(Text::Tiny)
+            * match total.as_secs() >= 3600 {
+                true => CLOCK_LONG,
+                false => CLOCK_SHORT,
+            };
         let stack = div().flex().flex_col().items_center().gap_3().w_full();
         let stack = match centred {
             // [wisp] 音量改成 transport 下方的常驻水平滑块；左侧的隐形占位只
@@ -1088,6 +1094,7 @@ impl FullscreenView {
                     &self.volume,
                     &self.playback,
                     ambient::shown(cx),
+                    clock,
                     cx,
                 )),
             ),

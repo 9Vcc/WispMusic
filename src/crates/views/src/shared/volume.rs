@@ -95,6 +95,7 @@ pub(crate) fn inline_volume<V: VolumeHost>(
     volume: &RisingVolume,
     playback: &Entity<Playback>,
     frosted: bool,
+    trailing: Pixels,
     cx: &mut Context<V>,
 ) -> impl IntoElement + use<V> {
     let theme = *cx.theme();
@@ -145,6 +146,7 @@ pub(crate) fn inline_volume<V: VolumeHost>(
                     })),
             ),
         )
+        .child(div().flex_none().w(trailing))
 }
 
 /// The mute button with a vertical slider that rises over it on hover, for a place with no room
