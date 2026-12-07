@@ -145,6 +145,8 @@ pub struct FullscreenView {
     over_pill: bool,
     over_transport: bool,
     over_leave: bool,
+    /// 指针停在歌词页右侧哪个工具键上，空闲计时据此继续唤醒。
+    over_lyric_tool: Option<&'static str>,
     large: Option<SharedString>,
     full: Option<SharedString>,
     revision: usize,
@@ -286,6 +288,7 @@ impl FullscreenView {
             over_pill: false,
             over_transport: false,
             over_leave: false,
+            over_lyric_tool: None,
             large: None,
             full: None,
             revision: 0,
@@ -499,6 +502,7 @@ impl FullscreenView {
             || self.over_pill
             || self.over_transport
             || self.over_leave
+            || self.over_lyric_tool.is_some()
             || self.over_seek.is_some()
             || self.scrollbar_held(cx)
             || self.speed.read(cx).open();
@@ -518,6 +522,7 @@ impl FullscreenView {
         self.over_pill = false;
         self.over_transport = false;
         self.over_leave = false;
+        self.over_lyric_tool = None;
         self.over_seek = None;
     }
 
@@ -1405,7 +1410,17 @@ impl FullscreenView {
                                 .text_color(gpui::white()),
                         ),
                 )
-                .tip_label(hint, Perch::Trailing);
+                .tip_label(hint, Perch::Trailing)
+                // 停在工具键上不算空闲：空闲计时到期时继续保持歌词页控件和光标。
+                // 用键名而不是布尔值，从一个键挪到邻键时不会被先到的“离开”清掉。
+                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                    if *over {
+                        this.over_lyric_tool = Some(id);
+                    } else if this.over_lyric_tool == Some(id) {
+                        this.over_lyric_tool = None;
+                    }
+                    cx.notify();
+                }));
             growing(button, &key, LYRIC_TOOL_GROW, window, cx)
         };
 
