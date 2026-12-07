@@ -145,6 +145,7 @@ cover-view = View cover
 cover-zoom-in = Zoom in
 cover-zoom-out = Zoom out
 cover-zoom-fit = Fit to window
+cover-copy-address = Copy image address
 
 playlist-delete-title = Delete playlist
 playlist-again-title = Add it again?

@@ -150,6 +150,7 @@ playlist-create-shelf = 保存到
 cover-zoom-in = 放大
 cover-zoom-out = 缩小
 cover-zoom-fit = 适应窗口
+cover-copy-address = 复制图片地址
 tray-quit = 退出 Wisp
 tray-artist-none = 未播放
 tray-mode-sequential = 顺序播放
