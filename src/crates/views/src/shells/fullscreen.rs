@@ -22,7 +22,7 @@ use ui::{
     ActiveTheme as _, Artwork, Badge, Button, Fading as _, Flight, Form, Input, Linger, Modal,
     Motion, Motioned as _, Popovers, Popup, Rising as _, Room, Scrollbar, Scroller, Scrubber,
     ScrubberState, Springs, Sprung, TabBar, Tails as _, Text, Tipped as _, Visualizer, Zoom,
-    clock, entering, growing, snapped,
+    clock, entering, growing_with, snapped,
 };
 use ui::{Perch, tabular};
 
@@ -1410,18 +1410,25 @@ impl FullscreenView {
                                 .text_color(gpui::white()),
                         ),
                 )
-                .tip_label(hint, Perch::Trailing)
-                // 停在工具键上不算空闲：空闲计时到期时继续保持歌词页控件和光标。
-                // 用键名而不是布尔值，从一个键挪到邻键时不会被先到的“离开”清掉。
-                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                .tip_label(hint, Perch::Trailing);
+            // 停在工具键上不算空闲：空闲计时到期时继续保持歌词页控件和光标。
+            // 用键名而不是布尔值，从一个键挪到邻键时不会被先到的“离开”清掉。
+            // 放大已经占用了这个元素的悬浮监听器，所以从它这里一起接出去。
+            growing_with(
+                button,
+                &key,
+                LYRIC_TOOL_GROW,
+                cx.listener(move |this, over: &bool, _, cx| {
                     if *over {
                         this.over_lyric_tool = Some(id);
                     } else if this.over_lyric_tool == Some(id) {
                         this.over_lyric_tool = None;
                     }
                     cx.notify();
-                }));
-            growing(button, &key, LYRIC_TOOL_GROW, window, cx)
+                }),
+                window,
+                cx,
+            )
         };
 
         div()

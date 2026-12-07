@@ -897,6 +897,22 @@ pub fn growing<E: InteractiveElement + StatefulInteractiveElement + Styled + Par
     window: &mut Window,
     cx: &mut App,
 ) -> E {
+    growing_with(element, id, depth, |_, _, _| {}, window, cx)
+}
+
+/// [`growing`] 加上一个同一监听器里的悬浮回调。一个元素只允许挂一个 `on_hover`，需要
+/// 在放大之外再反应悬浮的调用方从这里接，别再对同一个元素调 `on_hover`。
+pub fn growing_with<
+    E: InteractiveElement + StatefulInteractiveElement + Styled + ParentElement,
+    F: Fn(&bool, &mut Window, &mut App) + 'static,
+>(
+    element: E,
+    id: &ElementId,
+    depth: f32,
+    on_hover: F,
+    window: &mut Window,
+    cx: &mut App,
+) -> E {
     let key = ElementId::NamedChild(Arc::new(id.clone()), "grow".into());
     let state = window.use_keyed_state(key, cx, |_, _| GrowState {
         hovered: false,
@@ -917,7 +933,8 @@ pub fn growing<E: InteractiveElement + StatefulInteractiveElement + Styled + Par
     // 元素上还挂着 tooltip 的 hover 监听器，事件里直接驱动帧会在 debug 下
     // 触发 gpui 的「只能在渲染阶段调用」断言（栈落在 tooltip attach 上）。
     // notify 后的下一帧会由 Sprung::follow 自己请求动画帧。
-    element.on_hover(move |hovered, _window, cx| {
+    let on_hover = Rc::new(on_hover);
+    element.on_hover(move |hovered, window, cx| {
         state.update(cx, |state, cx| {
             if state.hovered == *hovered {
                 return;
@@ -925,6 +942,7 @@ pub fn growing<E: InteractiveElement + StatefulInteractiveElement + Styled + Par
             state.hovered = *hovered;
             cx.notify();
         });
+        on_hover(hovered, window, cx);
     })
 }
 
