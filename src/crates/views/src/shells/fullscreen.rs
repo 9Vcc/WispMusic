@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, AnyView, App, Bounds, ClickEvent, Context, Corners, Entity, FocusHandle,
     FontWeight, Focusable as _, KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, Render, ScrollEvent, SharedString, SpringConfig, SpringState,
-    Task, TextShadow, AnimationExt as _,
+    Subscription, Task, TextShadow, AnimationExt as _,
 };
 use gpui::{Div, ElementId, Window, anchored, canvas, deferred, div, phi, point, px, svg};
 use i18n::t;
@@ -19,10 +19,10 @@ use state::{
     Wisp,
 };
 use ui::{
-    ActiveTheme as _, Artwork, Badge, Button, Flight, Form, Input, Modal, Motion,
-    Motioned as _, Popovers, Popup, Room, Scrollbar, Scroller, Scrubber, ScrubberState, Springs,
-    Sprung, TabBar, Tails as _, Text, Tipped as _, Visualizer, Zoom, clock, entering, growing,
-    snapped,
+    ActiveTheme as _, Artwork, Badge, Button, Fading as _, Flight, Form, Input, Linger, Modal,
+    Motion, Motioned as _, Popovers, Popup, Rising as _, Room, Scrollbar, Scroller, Scrubber,
+    ScrubberState, Springs, Sprung, TabBar, Tails as _, Text, Tipped as _, Visualizer, Zoom,
+    clock, entering, growing, snapped,
 };
 use ui::{Perch, tabular};
 
@@ -154,6 +154,8 @@ pub struct FullscreenView {
     fan_panel: Option<Point<Pixels>>,
     /// 弹窗里正在手输的参数行。
     fan_edit: Option<usize>,
+    /// 手输框失焦就落定当前行，换行输入时替换订阅。
+    fan_blur: Option<Subscription>,
     fan_inputs: Vec<Entity<Input>>,
     last_moved: Instant,
     /// Where the pointer was when it last woke the controls, which motion is measured from.
@@ -291,6 +293,7 @@ impl FullscreenView {
             context_menu: None,
             fan_panel: None,
             fan_edit: None,
+            fan_blur: None,
             fan_inputs: (0..8)
                 .map(|index| {
                     cx.new(|cx| {
@@ -1683,6 +1686,19 @@ impl FullscreenView {
                                 });
                                 let focus = input.read(cx).focus_handle(cx);
                                 ui::focus_after_frame(&focus, window, cx);
+                                // 失焦不再留一个没有光标的输入框：合法数值按 Enter 落定，
+                                // 非法输入退回步进值。
+                                this.fan_blur = Some(cx.on_blur(&focus, window, move |this, window, cx| {
+                                    if this.fan_edit != Some(index) {
+                                        return;
+                                    }
+                                    let input = this.fan_inputs[index].clone();
+                                    if input.read(cx).text().trim().parse::<f32>().is_ok() {
+                                        this.commit_fan_edit(index, factor, window, cx);
+                                    } else {
+                                        this.cancel_fan_edit(index, cx);
+                                    }
+                                }));
                                 cx.notify();
                             }))
                             .child(SharedString::from(shown(value))),
@@ -1743,7 +1759,7 @@ impl FullscreenView {
     }
 
     /// 扇形动效切换键右键打开的弹窗：与设置页原参数相同，直接改当前播放器的设置。
-    fn fan_tuning(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn fan_tuning(&self, cx: &mut Context<Self>) -> Div {
         let theme = *cx.theme();
         let (angle, gap, current, neighbor, arc, opacity, blur, scroll) = {
             let settings = self.settings.read(cx);
@@ -1793,9 +1809,11 @@ impl FullscreenView {
             .rounded(theme.radius)
             .border_1()
             .border_color(theme.border)
-            .bg(theme.popover)
+            // 和菜单同一个玻璃面：模糊开着时半透明并磨砂背后的内容，关掉就落回实色。
+            .bg(ui::popover_fill(cx))
             .shadow_lg()
             .text_size(px(12.))
+            .text_color(theme.popover_foreground)
             .child(header)
             .child(self.fan_tuning_row(
                 0,
@@ -1904,7 +1922,6 @@ impl FullscreenView {
                 AppSettings::set_fan_scroll_ms,
                 cx,
             ))
-            .into_any_element()
     }
 
     fn fan_tuning_panel(
@@ -1920,7 +1937,22 @@ impl FullscreenView {
         let x = (at.x - width - px(18.))
             .clamp(gap, (viewport.width - width - gap).max(gap));
         let y = (at.y - height / 2.).clamp(gap, (viewport.height - height - gap).max(gap));
+        let theme = *cx.theme();
         let panel = self.fan_tuning(cx);
+        // 升起是滤镜，滤镜里收不到背后磨砂；磨砂因此做面板下面的同级层，和菜单一样。
+        let surface = div()
+            .relative()
+            .when(ui::blurring(cx), |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(theme.radius)
+                        .backdrop_blur(ui::GLASS_BLUR)
+                        .fading("fan-tuning-frost"),
+                )
+            })
+            .child(panel.rising("fan-tuning-rise"));
 
         deferred(
             anchored().position(Point::default()).child(
@@ -1945,7 +1977,8 @@ impl FullscreenView {
                             .left(x)
                             .top(y)
                             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                            .child(panel),
+                            // 失焦收起时按入场同一条曲线淡出缩小，而不是瞬间消失。
+                            .child(Linger::new("fan-tuning-linger", surface)),
                     ),
             ),
         )
