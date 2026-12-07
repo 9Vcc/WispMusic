@@ -177,12 +177,6 @@ pub trait TableSource: 'static {
         false
     }
 
-    /// Whether every row stands as tall as a stacked one, even when no column folded under the
-    /// title, so a row that names more under its title fits like its neighbours.
-    fn tall(&self) -> bool {
-        false
-    }
-
     fn context_menu(&self, _rows: &[usize], _visible: &[Self::Field], _cx: &App) -> Option<Menu> {
         None
     }
@@ -278,6 +272,12 @@ pub trait TableSource: 'static {
         false
     }
 
+/// Whether every row stands as tall as a stacked one at these `metrics`, even when no column
+    /// folded under the title, so a row that names more under its title fits like its neighbours.
+    fn tall(&self, _metrics: &Metrics) -> bool {
+        false
+    }
+
     /// The skeleton rows to draw while the source has no rows yet, so the page keeps the
     /// height it is about to have. A loading source fills the viewport by default, and `None`
     /// leaves the table empty while it waits.
@@ -355,6 +355,9 @@ pub struct TableDelegate<S: TableSource> {
     layout: Layout,
     heads: Vec<Pixels>,
     measured: Option<(i18n::Language, Pixels, SharedString)>,
+    /// Whether the columns were laid out for rows with room for a second line, so a change of
+    /// row height lays them out again.
+    stacks: bool,
     selected: Option<usize>,
     anchor: Option<usize>,
     marked: HashSet<usize>,
@@ -390,6 +393,7 @@ impl<S: TableSource> TableDelegate<S> {
             layout: Layout::default(),
             heads,
             measured: None,
+            stacks: cx.theme().metrics.stacks,
             selected: None,
             anchor: None,
             marked: HashSet::new(),
@@ -406,6 +410,11 @@ impl<S: TableSource> TableDelegate<S> {
     }
 
     fn measure(&mut self, window: &Window, cx: &App) {
+        let stacks = cx.theme().metrics.stacks;
+        if self.stacks != stacks {
+            self.stacks = stacks;
+            self.relayout(cx);
+        }
         let stamp = (
             i18n::language(),
             window.rem_size(),
@@ -643,7 +652,7 @@ impl<S: TableSource> TableDelegate<S> {
     /// How tall a row stands, a little taller once a column folded under the title or the source
     /// asks for tall rows.
     fn row_height(&self, metrics: Metrics) -> Pixels {
-        match self.stacked() || self.source.tall() {
+        match self.stacked() || self.source.tall(&metrics) {
             true => metrics.table_stack,
             false => metrics.table_row,
         }
@@ -722,7 +731,7 @@ impl<S: TableSource> TableDelegate<S> {
             .map(|spec| Toggle {
                 key: spec.key,
                 label: spec.label(),
-                visible: !self.layout.hides(spec),
+                visible: !self.layout.hides(spec, cx.theme().metrics.stacks),
             })
             .collect()
     }
@@ -1608,7 +1617,7 @@ impl<S: TableSource> TableState<S> {
             return;
         };
         let mut layout = self.delegate.layout.clone();
-        layout.toggle(spec);
+        layout.toggle(spec, cx.theme().metrics.stacks);
         self.delegate.set_layout(layout, cx);
         cx.emit(TableEvent::LayoutChanged);
         cx.notify();

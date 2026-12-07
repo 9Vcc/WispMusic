@@ -21,7 +21,7 @@ use state::{
     ArtistDetail, Detail, History, Library, LibraryPart, Origin, Playback, Reorder, Shelf, Wisp,
 };
 use ui::{
-    Button, Cell, ColumnSpec, Menu, Pending, Pin, ROW_GROUP, RowMoves, Scrollbar, Sort,
+    Button, Cell, ColumnSpec, Menu, Metrics, Pending, Pin, ROW_GROUP, RowMoves, Scrollbar, Sort,
     TableSource, TableState, Text,
 };
 
@@ -915,9 +915,11 @@ impl TableSource for TrackSource {
     }
 
     /// A track list keeps one row height whether or not its artists sit under the titles, so
-    /// turning the artist column on or narrowing the window never resizes the rows.
-    fn tall(&self) -> bool {
-        true
+    /// turning the artist column on or narrowing the window never resizes the rows. Compact rows
+    /// keep the artists in their column and stand one line tall, except on an album page, which
+    /// has no artist column and names a guest artist under the title.
+    fn tall(&self, metrics: &Metrics) -> bool {
+        metrics.stacks || self.album.is_some()
     }
 
     fn context_menu(&self, rows: &[usize], visible: &[TrackField], cx: &App) -> Option<Menu> {
