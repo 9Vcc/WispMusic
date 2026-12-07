@@ -1655,6 +1655,10 @@ fn audio_loop<F: Fetch>(
     let mut announce: Option<TransitionAnnounce> = None;
     let mut playing = false;
     let mut reported_at = Instant::now();
+    // The position and how many reports in a row have repeated it, for the stall warning.
+    let mut last_reported = Duration::ZERO;
+    let mut still_reports = 0u32;
+    let mut stall_reported = false;
     // The job found behind a run of seeks, which goes next.
     let mut stashed: Option<Job<F>> = None;
 
@@ -1737,10 +1741,32 @@ fn audio_loop<F: Fetch>(
             && let Some(mark) = heard.get()
         {
             reported_at = Instant::now();
+            let at = mark.at(&cue, speed_control.applied());
+            if at == last_reported {
+                still_reports += 1;
+            } else {
+                last_reported = at;
+                still_reports = 0;
+                stall_reported = false;
+            }
+            if still_reports == 3 && !stall_reported {
+                stall_reported = true;
+                let queued = cue.queued();
+                log::warn!(
+                    "playback: the position has sat at {at:?} for {still_reports} reports; played={}, queued={queued:?}, written={written}, playing={playing}, idle={idle}, full={}, cleared={}, current={}, armed={}, running={}, announce={}",
+                    cue.played(),
+                    paced.full(),
+                    cue.cleared(),
+                    current.is_some(),
+                    armed.is_some(),
+                    running.is_some(),
+                    announce.is_some(),
+                );
+            }
             events
                 .send(PlaybackEvent::Position {
                     id: Some(mark.id.clone()),
-                    at: mark.at(&cue, speed_control.applied()),
+                    at,
                 })
                 .ok();
         }
@@ -1753,6 +1779,7 @@ fn audio_loop<F: Fetch>(
                     at,
                     playing: start,
                 } => {
+                    log::info!("playback: playing {id} at {at:?} (playing={start}, {written} samples queued)");
                     queued = None;
                     joining = None;
                     armed = None;
@@ -2122,7 +2149,10 @@ fn audio_loop<F: Fetch>(
         if let (Some(arm), Some(held)) = (armed.take(), current.as_mut()) {
             let speed = speed_control.applied();
             let now = held.position(paced.rate(), speed).as_secs_f64();
-            if now + 0.001 < arm.plan.a_cut_secs {
+            // 还没到切点：plan 留着，本帧继续按切点限帧解码。此处若也 continue，解码会
+            // 当场停住，位置永远到不了切点，整段播放就此无声。
+            let cut = now + 0.001 >= arm.plan.a_cut_secs;
+            if !cut {
                 armed = Some(arm);
             } else if arm.plan.is_gapless() {
                 // 无缝切点由解码器直接对拼，不进混音器：A 已经排到切点的尾巴留在
@@ -2220,7 +2250,9 @@ fn audio_loop<F: Fetch>(
                     }
                 }
             }
-            continue;
+            if cut {
+                continue;
+            }
         }
 
         let Some(held) = &mut current else { continue };
