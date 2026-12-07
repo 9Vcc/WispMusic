@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Result, anyhow};
 use gpui::http_client::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, COOKIE, RANGE};
-use gpui::http_client::http::{HeaderValue, Method};
+use gpui::http_client::http::{HeaderMap, HeaderValue, Method};
 use gpui::http_client::{AsyncBody, HttpClient, Inner, Request, Response, Url};
 use sha2::{Digest, Sha256};
 use tokio::runtime::Handle;
@@ -110,30 +110,23 @@ impl HttpClient for Client {
                     return Ok::<_, anyhow::Error>((reqwest::StatusCode::OK, bytes.into()));
                 }
 
-                let mut outgoing = client.request(parts.method, &uri).headers(parts.headers);
-
-                if let Some(body) = body {
-                    outgoing = outgoing.body(body);
-                }
-
-                let incoming = outgoing.send().await.map_err(reqwest::Error::without_url)?;
-                let status = incoming.status();
-                let is_image = incoming
-                    .headers()
-                    .get(CONTENT_TYPE)
-                    .and_then(|value| value.to_str().ok())
-                    .is_some_and(|value| value.to_ascii_lowercase().starts_with("image/"));
-                let private = incoming
-                    .headers()
-                    .get(CACHE_CONTROL)
-                    .and_then(|value| value.to_str().ok())
-                    .is_some_and(|value| {
-                        value.split(',').map(str::trim).any(|value| {
-                            value.eq_ignore_ascii_case("no-store")
-                                || value.eq_ignore_ascii_case("private")
-                        })
-                    });
-                let bytes = incoming.bytes().await?;
+                let again = matches!(parts.method, Method::GET | Method::HEAD).then(|| body.clone());
+                let (status, is_image, private, bytes) = match exchange(
+                    &client,
+                    &parts.method,
+                    &uri,
+                    &parts.headers,
+                    body,
+                )
+                .await
+                {
+                    Err(error) if again.is_some() && dropped(&error) => {
+                        log::debug!("artwork: sending again after a dropped connection: {error}");
+                        exchange(&client, &parts.method, &uri, &parts.headers, again.flatten())
+                            .await?
+                    }
+                    answer => answer?,
+                };
                 if cacheable
                     && status == reqwest::StatusCode::OK
                     && is_image
@@ -155,6 +148,47 @@ impl HttpClient for Client {
                 .body(AsyncBody::from(bytes))?)
         })
     }
+}
+
+/// Sends a request once and reads its whole answer: the status, whether it is an image the disk
+/// cache may keep (the server did not mark it private or not to be stored), and the bytes.
+async fn exchange(
+    client: &reqwest::Client,
+    method: &Method,
+    uri: &str,
+    headers: &HeaderMap,
+    body: Option<Vec<u8>>,
+) -> reqwest::Result<(reqwest::StatusCode, bool, bool, Vec<u8>)> {
+    let mut outgoing = client.request(method.clone(), uri).headers(headers.clone());
+    if let Some(body) = body {
+        outgoing = outgoing.body(body);
+    }
+    let incoming = outgoing.send().await.map_err(reqwest::Error::without_url)?;
+    let status = incoming.status();
+    let is_image = incoming
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.to_ascii_lowercase().starts_with("image/"));
+    let private = incoming
+        .headers()
+        .get(CACHE_CONTROL)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .any(|value| value.eq_ignore_ascii_case("no-store") || value.eq_ignore_ascii_case("private"))
+        });
+    let bytes = incoming.bytes().await.map_err(reqwest::Error::without_url)?;
+    Ok((status, is_image, private, bytes.to_vec()))
+}
+
+/// Whether a request failed because its connection went away rather than because the server
+/// answered or the request ran out of time, so sending it again may succeed. Reqwest reports a
+/// body cut off after the headers as a decode error.
+fn dropped(error: &reqwest::Error) -> bool {
+    (error.is_request() || error.is_body() || error.is_decode()) && !error.is_timeout()
 }
 
 fn with_cache<T>(
