@@ -225,6 +225,8 @@ enum Job<F: Fetch> {
     /// Move within the track being decoded. The bytes are already arriving, so this is local.
     Seek(Duration),
     Gain(f32),
+    /// Wake the output if it stopped drawing sound that is already queued.
+    Wake,
 }
 
 struct Handle {
@@ -682,6 +684,13 @@ async fn engine_loop<F: Fetch>(
     let mut transition_next: Option<(String, F::Loaded)> = None;
     let mut transition_settings = config.transition.sanitized();
     let (prepared, mut preparations) = unbounded_channel::<PreparedTransition>();
+    // The output can stop drawing queued sound without failing (a device that paused on an
+    // underrun, say). The audio thread only writes while the queue has room, so nothing would
+    // move the sound on until a manual play; this beat watches the queue the state can see.
+    let mut beat = tokio::time::interval(Duration::from_secs(1));
+    beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_played = 0u64;
+    let mut stalling = 0u32;
 
     loop {
         tokio::select! {
@@ -1009,6 +1018,26 @@ async fn engine_loop<F: Fetch>(
                         }
                     }
                 }
+            }
+            _ = beat.tick(), if wanted => {
+                let played = cue.played();
+                let queued = cue.queued();
+                if current.is_some() && played == last_played && !queued.is_zero() {
+                    stalling += 1;
+                    if stalling >= 2 {
+                        // Ask again every couple of seconds, but only say so once the wait is
+                        // long enough to matter, so a stuck device cannot bury the log.
+                        if stalling == 2 || stalling % 10 == 0 {
+                            log::warn!(
+                                "playback: the output has drawn no sound for {stalling}s with {queued:?} queued; waking it"
+                            );
+                        }
+                        jobs.send(Job::Wake).ok();
+                    }
+                } else {
+                    stalling = 0;
+                }
+                last_played = played;
             }
             heard = written.recv() => {
                 if heard.is_none() {
@@ -1962,6 +1991,11 @@ fn audio_loop<F: Fetch>(
                     cue.arm();
                 }
                 Job::Gain(level) => paced.set_volume(level),
+                Job::Wake => {
+                    if playing && paced.play().is_err() {
+                        return;
+                    }
+                }
             }
             continue;
         }
@@ -2038,6 +2072,9 @@ fn audio_loop<F: Fetch>(
                 let mut b = arm.source;
                 b.offset = boundary;
                 let next = arm.next;
+                log::info!(
+                    "playback: gapless splice {ended} → {next} at {now:.2}s ({boundary} samples queued)"
+                );
                 let mark = Mark {
                     id: next.clone(),
                     channels: CHANNELS as u16,
