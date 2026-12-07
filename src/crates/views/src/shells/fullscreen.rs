@@ -435,8 +435,12 @@ impl FullscreenView {
     }
 
     fn hover(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !hovered(window) {
+        let dragging = cx.has_active_drag();
+        if !hovered(window) && !dragging {
             return;
+        }
+        if dragging && !self.awake {
+            cx.show_cursor();
         }
         let pad = cx.theme().metrics.pad;
         let seek = self.seek.hovered(event.position, pad);
@@ -451,7 +455,7 @@ impl FullscreenView {
         let travel = self
             .last_pos
             .map_or(f64::INFINITY, |last| (event.position - last).magnitude());
-        if travel < WAKE_TRAVEL {
+        if travel < WAKE_TRAVEL && !dragging {
             if !self.awake {
                 cx.hide_cursor();
             }
@@ -496,7 +500,9 @@ impl FullscreenView {
     /// Whether anything under the pointer should hold the chrome awake. A hover flag only counts
     /// while the pointer is over the window: one set when it left stays set, and a stale flag
     /// would keep the controls up for good. A track menu drawn over the view holds it too, since
-    /// the pointer over it never reaches the view and the cursor would hide under it.
+    /// the pointer over it never reaches the view and the cursor would hide under it. A drag holds
+    /// it as well, since one reports no hover at all and the queue it may land on has to stay
+    /// reachable.
     fn busy(&self, cx: &App) -> bool {
         let parked = self.volume.parked()
             || self.over_pill
@@ -510,6 +516,7 @@ impl FullscreenView {
             || self.volume.held
             || self.pending.is_some()
             || self.context_menu.is_some()
+            || cx.has_active_drag()
             || self.fan_panel.is_some()
             || CardMenu::open(cx)
             || (self.panel.is_some() && self.aside.read(cx).menu_open())
@@ -529,8 +536,9 @@ impl FullscreenView {
     /// Follows the pointer in and out of the window, once a frame. A hover flag clears on an
     /// event the pointer has to be present for, so the ones still set when it left the window are
     /// dropped here instead. Crossing the window edge repaints on its own, so this is never late.
+    /// A drag reports no hover to check, so it holds the pointer here while one goes on.
     fn watch(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let inside = hovered(window) && !self.left;
+        let inside = (hovered(window) && !self.left) || cx.has_active_drag();
         if inside == self.inside {
             return;
         }
