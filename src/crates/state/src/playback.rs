@@ -2624,7 +2624,7 @@ impl Playback {
         self.failures = 0;
         self.timeout_retries = 0;
         self.throttles = 0;
-        log::debug!(
+        log::info!(
             "playback: transitioned from {from} to {to} at {at:?} over {overlap:?}"
         );
         cx.emit(PlaybackEvent::EndedPlayback);

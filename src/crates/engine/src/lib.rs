@@ -1603,6 +1603,19 @@ fn audio_loop<F: Fetch>(
             other => other,
         });
 
+        // A join whose boundary lands past what the output can still play would hold the
+        // track's end for good. Once the queue is empty whatever was queued has been heard,
+        // so the join lands there instead of waiting for a sample that will never come.
+        if let Some(join) = joining.as_mut()
+            && cue.played() < join.at
+            && cue.queued().is_zero()
+        {
+            log::warn!(
+                "playback: the join to {:?} was past its queued audio; landing it now",
+                join.next.as_ref().map(|(id, _)| id)
+            );
+            join.at = cue.played();
+        }
         if let Some(join) = &joining
             && cue.played() >= join.at
         {
@@ -1954,7 +1967,19 @@ fn audio_loop<F: Fetch>(
         }
 
         // The mixed audio was written before it could be heard, so the state learns of the new
-        // track only once the output has played up to the boundary.
+        // track only once the output has played up to the boundary. A boundary past everything
+        // queued can never be heard; once the queue is empty, announce where the sound stands
+        // so the state moves on instead of holding the old track at the cut for good.
+        if let Some(due) = announce.as_mut()
+            && cue.played() < due.boundary
+            && cue.queued().is_zero()
+        {
+            log::warn!(
+                "playback: the transition to {} was past its queued audio; announcing now",
+                due.to
+            );
+            due.boundary = cue.played();
+        }
         if announce
             .as_ref()
             .is_some_and(|due| cue.played() >= due.boundary)
@@ -2005,6 +2030,31 @@ fn audio_loop<F: Fetch>(
             let now = held.position(paced.rate(), speed).as_secs_f64();
             if now + 0.001 < arm.plan.a_cut_secs {
                 armed = Some(arm);
+            } else if arm.plan.is_gapless() {
+                // 无缝切点由解码器直接对拼，不进混音器：A 已经排到切点的尾巴留在
+                // 输出队列里，从下一个写入样本起直接接 B，切点外不再有交叠。
+                let ended = held.id.clone();
+                let boundary = written;
+                let mut b = arm.source;
+                b.offset = boundary;
+                let next = arm.next;
+                let mark = Mark {
+                    id: next.clone(),
+                    channels: CHANNELS as u16,
+                    rate: paced.rate(),
+                    base: b.base,
+                    offset: boundary,
+                };
+                announce = Some(TransitionAnnounce {
+                    from: ended,
+                    to: next,
+                    at: b.base,
+                    overlap: Duration::ZERO,
+                    boundary,
+                    mark,
+                });
+                current = Some(b);
+                queued = None;
             } else {
                 let mut plan = arm.plan.clone();
                 rebase(&mut plan, now);
