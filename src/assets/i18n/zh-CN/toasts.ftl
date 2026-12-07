@@ -194,3 +194,4 @@ toast-checkin-unsupported = 当前服务不支持签到
 toast-checkin-done = 签到完成（{ $name }）
 toast-checkin-empty = 今日暂无可领取奖励（{ $name }）
 toast-checkin-failed = 签到失败：{ $name }
+toast-autostart-failed = 无法更改开机启动设置

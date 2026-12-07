@@ -1,4 +1,5 @@
 mod artist;
+mod autostart;
 mod catalog;
 mod climax;
 mod control;
@@ -41,6 +42,7 @@ mod wake;
 mod window_shape;
 
 pub use artist::{ArtistDetail, ArtistDetailEvent};
+pub use autostart::Autostart;
 pub use climax::Climax;
 pub use control::Control;
 pub use cover::Cover;
@@ -229,6 +231,7 @@ pub struct Wisp {
     pub scan: Entity<Scan>,
     pub scrobbling: Entity<Scrobbling>,
     pub settings: Entity<AppSettings>,
+    pub autostart: Entity<Autostart>,
     pub signal: Entity<Signal>,
     pub updates: Entity<Updates>,
     pub wake: Entity<Wake>,
@@ -259,6 +262,7 @@ pub fn init(
         settings.report_broken(cx);
         settings
     });
+    let autostart = cx.new(|cx| Autostart::new(settings.clone(), io.clone(), cx));
     let plugins_dir = plugins_dir;
     let session = cx.new(|cx| {
         Session::new(
@@ -381,6 +385,7 @@ pub fn init(
 
     cx.set_global(Wisp {
         session,
+        autostart,
         control,
         cover,
         climax,

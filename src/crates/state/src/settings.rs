@@ -553,6 +553,8 @@ struct Values {
     startup: String,
     /// [wisp] 首启是否播放应用标记动画。
     startup_animation: bool,
+    /// Whether Wisp starts by itself when the user logs in, kept in step with the system's entry.
+    launch_at_login: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     local_folders: Vec<PathBuf>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -894,6 +896,7 @@ impl Default for Values {
             font: system_font(),
             startup: DEFAULT_STARTUP.to_owned(),
             startup_animation: true,
+            launch_at_login: false,
             local_folders: Vec::new(),
             hidden_nav: Vec::new(),
             silenced_requirements: Vec::new(),
@@ -1839,6 +1842,18 @@ impl AppSettings {
 
     pub fn startup_animation(&self) -> bool {
         self.values.startup_animation
+    }
+
+    /// Whether Wisp starts by itself when the user logs in, kept in step with the system's entry
+    /// by `Autostart`.
+    pub fn launch_at_login(&self) -> bool {
+        self.values.launch_at_login
+    }
+
+    /// Whether the values come from a `settings.json` Wisp can save to. It is false while the
+    /// file cannot be read or does not parse, when defaults stand in for what the user chose.
+    pub fn writable(&self) -> bool {
+        self.writable
     }
     pub fn theme(&self) -> &str {
         &self.values.appearance.theme
@@ -2960,6 +2975,11 @@ impl AppSettings {
 
     pub fn set_startup_animation(&mut self, on: bool, cx: &mut Context<Self>) {
         self.values.startup_animation = on;
+        self.schedule_save(cx);
+    }
+
+    pub fn set_launch_at_login(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.values.launch_at_login = on;
         self.schedule_save(cx);
     }
 

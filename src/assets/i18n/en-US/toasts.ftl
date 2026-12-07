@@ -193,3 +193,4 @@ toast-checkin-unsupported = This service has no daily check-in
 toast-checkin-done = Check-in complete ({ $name })
 toast-checkin-empty = Nothing to claim today ({ $name })
 toast-checkin-failed = Check-in failed: { $name }
+toast-autostart-failed = Could not change whether Wisp opens at login

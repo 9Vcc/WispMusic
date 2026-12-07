@@ -19,6 +19,7 @@ impl SettingsView {
             Group::new("settings-group-startup", "icons/house.svg").rows([
                 Slot::Startup,
                 Slot::StartupAnimation,
+                Slot::LaunchAtLogin,
                 Slot::Entries,
                 Slot::Language,
             ]),
@@ -93,6 +94,21 @@ impl SettingsView {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.settings
                         .update(cx, |settings, cx| settings.set_startup_animation(!on, cx));
+                }))
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn launch_at_login_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.settings.read(cx).launch_at_login();
+
+        self.row(
+            t!("settings-launch-at-login"),
+            Switch::new("launch-at-login", on)
+                .name(t!("settings-launch-at-login"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.settings
+                        .update(cx, |settings, cx| settings.set_launch_at_login(!on, cx));
                 }))
                 .into_any_element(),
         )

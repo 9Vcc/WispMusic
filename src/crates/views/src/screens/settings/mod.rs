@@ -163,6 +163,7 @@ enum Slot {
     KeybindsReset,
     Startup,
     StartupAnimation,
+    LaunchAtLogin,
     Entries,
     Language,
     Tray,
@@ -970,6 +971,10 @@ impl SettingsView {
                 t!("settings-startup-animation"),
                 t!("settings-startup-animation-detail"),
             ),
+            Slot::LaunchAtLogin => (
+                t!("settings-launch-at-login"),
+                t!("settings-launch-at-login-detail"),
+            ),
             Slot::Entries => (t!("settings-entries"), t!("settings-entries-detail")),
             Slot::RowSize => (t!("settings-row-size"), t!("settings-row-size-detail")),
             Slot::Language => (t!("settings-language"), t!("settings-language-detail")),
@@ -1292,6 +1297,7 @@ impl SettingsView {
         match slot {
             Slot::Startup => self.startup_row(cx),
             Slot::StartupAnimation => self.startup_animation_row(cx),
+            Slot::LaunchAtLogin => self.launch_at_login_row(cx),
             Slot::Entries => self.entries_row(cx),
             Slot::RowSize => self.row_size_row(cx),
             Slot::Language => self.language_row(cx),
