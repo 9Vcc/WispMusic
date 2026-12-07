@@ -501,6 +501,19 @@ impl MusicApi for LocalClient {
         self.store.remove(playlist_id, &[track_id])
     }
 
+    /// Many tracks leave in one write, each read through the moves the last scan found.
+    async fn remove_tracks_from_playlist(
+        &self,
+        playlist_id: &str,
+        track_ids: &[String],
+    ) -> Result<()> {
+        let current: Vec<String> = track_ids
+            .iter()
+            .map(|id| self.scanned.read().unwrap().current_id(id))
+            .collect();
+        self.store.remove(playlist_id, &current)
+    }
+
     /// Counts the moves in the tracks the library still holds, so a stored track whose file has
     /// gone keeps its place among the others.
     async fn reorder_playlist(

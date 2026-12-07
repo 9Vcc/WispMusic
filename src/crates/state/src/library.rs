@@ -2907,12 +2907,9 @@ impl Library {
                 invalidated: vec![playlist_id.clone()],
             },
             move |client| async move {
-                for track_id in &track_ids {
-                    client
-                        .remove_track_from_playlist(&playlist_id, track_id)
-                        .await?;
-                }
-                Ok(())
+                client
+                    .remove_tracks_from_playlist(&playlist_id, &track_ids)
+                    .await
             },
             move |this, (), cx| {
                 this.raise_rows(&emptied, name, rows, cx);

@@ -322,6 +322,21 @@ pub trait MusicApi: Send + Sync {
     }
     async fn remove_track_from_playlist(&self, playlist_id: &str, track_id: &str) -> Result<()>;
 
+    /// Removes tracks from a playlist, every copy of a named track going with it. A provider
+    /// that takes many at once does it in one write. The default removes them one by one and
+    /// stops at the first that fails, leaving the ones before it out.
+    async fn remove_tracks_from_playlist(
+        &self,
+        playlist_id: &str,
+        track_ids: &[String],
+    ) -> Result<()> {
+        for track_id in track_ids {
+            self.remove_track_from_playlist(playlist_id, track_id)
+                .await?;
+        }
+        Ok(())
+    }
+
     /// Puts the playlist's tracks in the order `wanted`, the tracks `playlist` answers in a new
     /// order. `seen` is the id of every track the listener saw before they moved any, in order,
     /// and a provider whose listing is no longer exactly that refuses, rather than land a track
