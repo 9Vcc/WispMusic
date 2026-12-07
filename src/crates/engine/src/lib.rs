@@ -209,11 +209,14 @@ enum Job<F: Fetch> {
         id: String,
         loaded: F::Loaded,
     },
-    /// Open this track at its cue and hold it until the outgoing track reaches the cut.
+    /// Hold this track, already opened at its cue by the analysis worker, until the outgoing
+    /// track reaches the cut.
     ArmTransition {
         id: String,
         loaded: F::Loaded,
         plan: TransitionPlan,
+        source: Decoded,
+        base: Duration,
     },
     /// Drop the track lined up behind the current one, so it ends with nothing after it.
     Unqueue,
@@ -373,6 +376,9 @@ struct PreparedTransition {
     from: String,
     to: String,
     plan: Option<TransitionPlan>,
+    /// The incoming deck, opened by the worker at the plan's cue. A provider read can wait
+    /// on the network, which the audio thread must never do.
+    source: Option<(Decoded, Duration)>,
 }
 
 /// The windows the cue selection reads from each track, in seconds. A timed fade needs no
@@ -983,7 +989,14 @@ async fn engine_loop<F: Fetch>(
                 ahead = Some((id, loaded));
             }
             prepared_transition = preparations.recv() => {
-                let Some(PreparedTransition { epoch: at, from, to, plan }) = prepared_transition else {
+                let Some(PreparedTransition {
+                    epoch: at,
+                    from,
+                    to,
+                    plan,
+                    source,
+                }) = prepared_transition
+                else {
                     break;
                 };
                 if at != epoch
@@ -1002,11 +1015,28 @@ async fn engine_loop<F: Fetch>(
                 transition_requested = false;
                 preload_context = None;
                 match plan {
-                    Some(plan) => {
+                    Some(plan) if source.is_some() => {
+                        let (source, base) = source.unwrap_or_else(|| unreachable!());
+                        log::info!(
+                            "playback: armed the transition to {id} at {:.2}s",
+                            plan.a_cut_secs
+                        );
                         transition_next = Some((id.clone(), loaded.clone()));
-                        jobs.send(Job::ArmTransition { id, loaded, plan }).ok();
+                        jobs.send(Job::ArmTransition {
+                            id,
+                            loaded,
+                            plan,
+                            source,
+                            base,
+                        })
+                        .ok();
                     }
-                    None => {
+                    plan => {
+                        if plan.is_some() {
+                            log::warn!(
+                                "playback: cannot open {id} for its transition; joining at the end"
+                            );
+                        }
                         segued = Some(id.clone());
                         let held = (id, loaded);
                         match inflight.is_some() {
@@ -1250,8 +1280,8 @@ fn prepare<F: Fetch>(
     let prepared = prepared.clone();
     let answer = (from.clone(), to.clone());
     tokio::spawn(async move {
-        let plan = tokio::task::spawn_blocking(move || {
-            prepared_transition(
+        let (plan, source) = tokio::task::spawn_blocking(move || {
+            let plan = prepared_transition(
                 fetch.as_ref(),
                 &from,
                 &a_loaded,
@@ -1261,12 +1291,19 @@ fn prepare<F: Fetch>(
                 b_duration,
                 settings,
                 speed,
-            )
+            );
+            // Open the incoming deck here, on the worker, where a ranged read may wait on the
+            // network; the audio thread only receives a source that is already open.
+            let source = plan.as_ref().and_then(|plan| {
+                let at = Duration::from_secs_f64(plan.b_start_secs.max(0.0));
+                fetch.open_near(&to, &b_loaded, at)
+            });
+            (plan, source)
         })
         .await
         .unwrap_or_else(|error| {
             log::warn!("playback: transition analysis ended: {error}");
-            None
+            (None, None)
         });
         prepared
             .send(PreparedTransition {
@@ -1274,6 +1311,7 @@ fn prepare<F: Fetch>(
                 from: answer.0,
                 to: answer.1,
                 plan,
+                source,
             })
             .ok();
     });
@@ -1319,6 +1357,24 @@ impl<F: Fetch> Playing<F> {
         events: &UnboundedSender<PlaybackEvent>,
     ) -> Option<Self> {
         let (source, base) = fetch.open_near(id, &loaded, at)?;
+        Some(Self::from_decoded(
+            fetch, id, loaded, source, base, offset, out_rate, normalise, events,
+        ))
+    }
+
+    /// The same deck over a source another thread already opened.
+    #[allow(clippy::too_many_arguments)]
+    fn from_decoded(
+        fetch: &F,
+        id: &str,
+        loaded: F::Loaded,
+        source: Decoded,
+        base: Duration,
+        offset: u64,
+        out_rate: u32,
+        normalise: bool,
+        events: &UnboundedSender<PlaybackEvent>,
+    ) -> Self {
         let gain = normalisation(normalise, fetch.loudness(&loaded));
         let (channels, rate) = (source.channels(), source.sample_rate());
         let track = TrackSignal {
@@ -1336,14 +1392,14 @@ impl<F: Fetch> Playing<F> {
                 track,
             })
             .ok();
-        Some(Self {
+        Self {
             id: id.to_owned(),
             loaded,
             deck: Deck::new(source, gain, out_rate),
             base,
             offset,
             decoded_frames: 0,
-        })
+        }
     }
 
     /// How far into the track the deck has read, in track time. `speed` is how many track
@@ -1767,56 +1823,60 @@ fn audio_loop<F: Fetch>(
                 Job::Queue { id, loaded } => queued = Some((id, loaded)),
                 // A transition decided too late for its cue follows the same rule: the track
                 // starts from its beginning behind the end already queued.
-                Job::ArmTransition { id, loaded, .. }
-                    if joining
-                        .as_ref()
-                        .is_some_and(|join| current.is_none() && join.next.is_none()) =>
+                Job::ArmTransition {
+                    id,
+                    loaded,
+                    source,
+                    base,
+                    ..
+                } if joining
+                    .as_ref()
+                    .is_some_and(|join| current.is_none() && join.next.is_none()) =>
                 {
                     let duration = fetch.length(&loaded);
-                    current = Playing::open(
+                    current = Some(Playing::from_decoded(
                         fetch.as_ref(),
                         &id,
                         loaded,
-                        Duration::ZERO,
+                        source,
+                        base,
                         written,
                         paced.rate(),
                         normalise,
                         &events,
-                    );
-                    if current.is_some()
-                        && let Some(join) = joining.as_mut()
-                    {
+                    ));
+                    if let Some(join) = joining.as_mut() {
                         join.next = Some((id, duration));
                     }
                 }
-                Job::ArmTransition { id, loaded, plan } => {
+                Job::ArmTransition {
+                    id,
+                    loaded,
+                    plan,
+                    source,
+                    base,
+                } => {
                     if current.as_ref().is_some_and(|held| held.id == id) {
                         continue;
                     }
-                    let fallback = loaded.clone();
-                    match Playing::open(
+                    let source = Playing::from_decoded(
                         fetch.as_ref(),
                         &id,
                         loaded,
-                        Duration::from_secs_f64(plan.b_start_secs.max(0.0)),
+                        source,
+                        base,
                         0,
                         paced.rate(),
                         normalise,
                         &events,
-                    ) {
-                        Some(source) => {
-                            armed = Some(ArmedTransition {
-                                plan,
-                                next: id,
-                                source,
-                                preroll: VecDeque::new(),
-                            });
-                        }
-                        None => {
-                            log::warn!("playback: cannot open {id} for its transition");
-                            queued = Some((id, fallback));
-                        }
-                    }
+                    );
+                    log::info!("playback: armed the transition to {id}");
+                    armed = Some(ArmedTransition {
+                        plan,
+                        next: id,
+                        source,
+                        preroll: VecDeque::new(),
+                    });
                 }
                 Job::Unqueue => {
                     queued = None;
