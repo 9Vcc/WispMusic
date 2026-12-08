@@ -34,6 +34,9 @@ pub struct Lyrics {
     settled: bool,
     revision: u64,
     following: Option<String>,
+    /// Which lookup the answers being fetched belong to. A setting that sends the lyrics back
+    /// to the sources starts a newer lookup, so an older one can never overwrite it.
+    lookup: u64,
     /// The answers looked at most recently, newest first.
     recent: VecDeque<(String, Found)>,
     store: Sheets,
@@ -57,6 +60,9 @@ pub struct Lyrics {
     task: Option<Task<()>>,
     ahead: Option<Task<()>>,
     ahead_of: Option<String>,
+    /// The lookup `ahead` belongs to. An answer read ahead under older settings is not taken
+    /// for one under the settings now.
+    ahead_lookup: Option<u64>,
     save: Option<Task<()>>,
     /// Moves the old lyrics.json into the cache database, once.
     _migration: Task<()>,
@@ -102,11 +108,10 @@ impl Lyrics {
             this.enabled_providers = enabled.to_vec();
             this.priority = priority;
             this.worded_first = worded_first;
-            this.task = None;
             this.ahead = None;
             this.ahead_of = None;
-            this.forget(cx);
-            this.follow(cx);
+            this.ahead_lookup = None;
+            this.refresh(cx);
         })
         .detach();
         let enabled = settings.read(cx).lyrics_enabled();
@@ -126,6 +131,7 @@ impl Lyrics {
             settled: false,
             revision: 0,
             following: None,
+            lookup: 0,
             recent: VecDeque::new(),
             store,
             unsaved: Vec::new(),
@@ -142,6 +148,7 @@ impl Lyrics {
             task: None,
             ahead: None,
             ahead_of: None,
+            ahead_lookup: None,
             save: None,
             _migration: migration,
         }
@@ -367,15 +374,58 @@ impl Lyrics {
         if !self.reads_file(&id, cx)
             && let Some(found) = self.recall(&id)
             && found.usable(&query, &self.enabled_providers)
-            && self
+        {
+            let covered = self
                 .asked(&id, cx)
                 .iter()
-                .all(|provider| found.covers(provider))
-        {
+                .all(|provider| found.covers(provider));
             self.show(&found, &query, cx);
+            if covered {
+                return;
+            }
+            // A source that has not answered yet, such as one that failed last time, is
+            // asked again behind the held answer, which stays up unless that source beats it.
+            self.hold(id.clone(), found);
+            self.ahead = None;
+            self.ahead_of = None;
+            self.ahead_lookup = None;
+            self.settled = false;
+            self.task = Some(self.fetch(id, track, cx));
             return;
         }
         self.load(id, track, cx);
+    }
+
+    /// Reads the lyrics again under the settings as they are now, keeping the sheet on screen
+    /// while the sources are asked anew. Only the answer that ranks first can replace it.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.enabled {
+            return self.forget(cx);
+        }
+        let shown = self.playback.read(cx).shown_track(cx);
+        let Some(track) = shown.as_ref() else {
+            return self.forget(cx);
+        };
+        let Some(id) = track.id.as_deref() else {
+            return self.forget(cx);
+        };
+        if self.following.as_deref() != Some(id) {
+            return self.follow(cx);
+        }
+        // What is held answers first, ranked by the order now chosen, and every source that
+        // has not answered is asked behind it.
+        if let Some(found) = self.recall(id) {
+            let query = self.query(track, id, cx);
+            if found.usable(&query, &self.enabled_providers) {
+                self.show(&found, &query, cx);
+                self.hold(id.to_owned(), found);
+            }
+        }
+        self.ahead = None;
+        self.ahead_of = None;
+        self.ahead_lookup = None;
+        self.settled = false;
+        self.task = Some(self.fetch(id.to_owned(), track.clone(), cx));
     }
 
     /// Puts what `found` holds from the enabled sources on screen as the settled answer.
@@ -398,6 +448,7 @@ impl Lyrics {
         let instrumental = lyrics::instrumental(query, &hits);
         self.task = None;
         self.settled = true;
+        let before = self.current().map(|hit| hit.lyrics.clone());
         self.hits = ordered(query, hits, &priority, worded_first);
         if let Some(source) = fixed
             && let Some(index) = self.hits.iter().position(|hit| hit.source == source)
@@ -406,6 +457,9 @@ impl Lyrics {
             self.picked = true;
         }
         self.state = state_for(&self.hits, instrumental);
+        if before.as_ref() != self.current().map(|hit| &hit.lyrics) {
+            self.revision = self.revision.wrapping_add(1);
+        }
         cx.notify();
         self.prefetch(cx);
     }
@@ -491,14 +545,16 @@ impl Lyrics {
         music::is_local_id(id) && self.settings.read(cx).lyrics_provider_enabled(LOCAL)
     }
 
-    /// Ends a lookup's bookkeeping; true when it was for the track on screen.
-    fn finished(&mut self, id: &str) -> bool {
-        let current = self.following.as_deref() == Some(id);
+    /// Ends a lookup's bookkeeping; true when it was for the track on screen and is still the
+    /// newest lookup.
+    fn finished(&mut self, id: &str, lookup: u64) -> bool {
+        let current = self.following.as_deref() == Some(id) && self.lookup == lookup;
         if current {
             self.task = None;
         }
-        if self.ahead_of.as_deref() == Some(id) {
+        if self.ahead_of.as_deref() == Some(id) && self.ahead_lookup == Some(lookup) {
             self.ahead_of = None;
+            self.ahead_lookup = None;
         }
         current
     }
@@ -524,10 +580,16 @@ impl Lyrics {
         self.state = LyricsState::Loading;
         cx.notify();
 
-        if self.ahead_of.as_deref() == Some(id.as_str()) && self.ahead.is_some() {
-            self.task = self.ahead.take();
+        if self.ahead_of.as_deref() == Some(id.as_str()) {
+            if self.ahead.is_some() && self.ahead_lookup == Some(self.lookup) {
+                self.task = self.ahead.take();
+                self.ahead_of = None;
+                self.ahead_lookup = None;
+                return;
+            }
+            self.ahead = None;
             self.ahead_of = None;
-            return;
+            self.ahead_lookup = None;
         }
         self.task = Some(self.fetch(id, track, cx));
     }
@@ -549,6 +611,7 @@ impl Lyrics {
         let id = id.to_owned();
         self.ahead_of = Some(id.clone());
         self.ahead = Some(self.fetch(id, track, cx));
+        self.ahead_lookup = Some(self.lookup);
     }
 
     /// Looks a track up: in memory, then in the cache database, then with the providers. Only
@@ -574,6 +637,8 @@ impl Lyrics {
         let stored = remembered.is_none().then(|| self.stored(&id, cx));
         let query = self.query(&track, &id, cx);
         let io = self.io.clone();
+        self.lookup = self.lookup.wrapping_add(1);
+        let lookup = self.lookup;
         cx.spawn(async move |this, cx| {
             let cached = match stored {
                 Some(stored) => stored.await,
@@ -595,7 +660,7 @@ impl Lyrics {
                 .collect();
             if providers.is_empty() {
                 this.update(cx, |this, cx| {
-                    if this.finished(&id) {
+                    if this.finished(&id, lookup) {
                         log::debug!("lyrics: showing the stored answer");
                         this.show(&cached, &query, cx);
                     }
@@ -644,7 +709,7 @@ impl Lyrics {
                 });
                 let anchor = displayed.clone();
                 this.update(cx, |this, cx| {
-                    if this.following.as_deref() != Some(id.as_str()) {
+                    if this.following.as_deref() != Some(id.as_str()) || this.lookup != lookup {
                         return;
                     }
                     this.paint(ranked, anchor.as_ref(), waiting, cx);
@@ -655,7 +720,7 @@ impl Lyrics {
             let answered = join(worker).await;
 
             this.update(cx, |this, cx| {
-                let current = this.finished(&id);
+                let current = this.finished(&id, lookup);
                 match answered {
                     Ok(answered) => {
                         crate::Network::reached(cx);
