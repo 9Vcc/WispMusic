@@ -224,16 +224,18 @@ fn infer_from_stem(stem: &str) -> (Option<String>, Option<String>) {
             if right.chars().all(|c| c.is_ascii_digit()) {
                 return (Some(left.to_owned()), None);
             }
-            let title = numbered(left).unwrap_or_else(|| left.to_owned());
+            let title = numbered(left).map_or_else(|| left.to_owned(), |(_, title)| title);
             return (Some(title), Some(right.to_owned()));
         }
     }
     numbered(stem)
-        .map(|title| (Some(title), None))
+        .map(|(_, title)| (Some(title), None))
         .unwrap_or((None, None))
 }
 
-fn numbered(stem: &str) -> Option<String> {
+/// Splits a leading track number of up to three digits off a file name, as in `11 - Title` or
+/// `03. Title`, and answers the number and the title after it.
+fn numbered(stem: &str) -> Option<(u32, String)> {
     let stem = stem.trim();
     for sep in [".", " - ", " \u{2013} ", " \u{2014} ", " \u{ff0d} "] {
         if let Some((digits, rest)) = stem.split_once(sep)
@@ -243,7 +245,7 @@ fn numbered(stem: &str) -> Option<String> {
         {
             let rest = rest.trim();
             if !rest.is_empty() {
-                return Some(rest.to_owned());
+                return Some((digits.parse().ok()?, rest.to_owned()));
             }
         }
     }
@@ -544,6 +546,7 @@ pub fn track_from_file(
                 .filter(|n| *n > 0)
         })
         .or_else(|| lenient.as_ref().and_then(|l| l.track_number))
+        .or_else(|| numbered(&file_stem(path)).map(|(number, _)| number))
         .unwrap_or(0);
 
     let disc_number = tag
@@ -974,6 +977,28 @@ mod tests {
         let (title, artist) = infer_from_stem("Bohemian Rhapsody - 01");
         assert_eq!(title.as_deref(), Some("Bohemian Rhapsody"));
         assert_eq!(artist, None);
+    }
+
+    #[test]
+    fn a_file_without_a_track_tag_takes_its_number_from_its_name() {
+        let dir = scratch("wisp-track-number-from-name");
+        let tagged = |name: &str, comments: &[&str]| {
+            let path = dir.join(name);
+            crate::tags::tests::flac(&path, comments);
+            track_from_file(&path, None, None, &dir).unwrap().track
+        };
+
+        let untagged = tagged(
+            "11 - Ain't She Sweet (Remastered).flac",
+            &["TITLE=Ain't She Sweet (Remastered)", "ALBUM=Anthology 1"],
+        );
+        assert_eq!(untagged.track_number, 11);
+
+        let tagged = tagged(
+            "11 - Free As A Bird.flac",
+            &["TITLE=Free As A Bird", "TRACKNUMBER=2"],
+        );
+        assert_eq!(tagged.track_number, 2);
     }
 
     #[test]
