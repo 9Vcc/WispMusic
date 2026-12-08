@@ -22,6 +22,8 @@ const KUGOU_MID: &str = "1234567890";
 const KUGOU_RF: &str = "B9EDA08A64250DEFFBCADDEE00F8F25F";
 const KUGOU_SIGNATURE_SALT: &str = "LnT6xpN3khm36zse0QzvmgTZ3waWdRSA";
 const KUGOU_PAGE_SIZE: usize = 100;
+const QQ_MUSICU: &str = "https://u.y.qq.com/cgi-bin/musicu.fcg";
+const QQ_SHARE_PAGE_SIZE: usize = 30;
 
 #[derive(Deserialize)]
 struct NeteaseTrack {
@@ -371,6 +373,45 @@ fn netease_track(track: NeteaseTrack) -> ExternalTrack {
 }
 
 async fn qq_music(client: &Client, url: &Url) -> Result<ExternalPlaylist> {
+    let id = match qq_playlist_id(url) {
+        Some(id) => id,
+        None => qq_short_link_id(client, url).await?,
+    };
+    match qq_fcg_playlist(client, &id).await {
+        Ok(playlist) if !playlist.tracks.is_empty() => Ok(playlist),
+        Ok(_) => qq_share_playlist(client, &id).await,
+        Err(error) => {
+            log::info!("QQ Music playlist {id} via fcg failed: {error:#}; trying the share API");
+            qq_share_playlist(client, &id).await
+        }
+    }
+}
+
+fn qq_playlist_id(url: &Url) -> Option<String> {
+    query(url, "id")
+        .or_else(|| query(url, "disstid"))
+        .or_else(|| {
+            url.path_segments()?
+                .position(|part| part == "playlist")
+                .and_then(|index| url.path_segments()?.nth(index + 1))
+                .map(str::to_owned)
+        })
+        .and_then(numeric_id)
+}
+
+async fn qq_short_link_id(client: &Client, url: &Url) -> Result<String> {
+    let response = client
+        .get(url.clone())
+        .send()
+        .await
+        .context("cannot open the QQ Music share link")?;
+    if !response.status().is_success() {
+        bail!("QQ Music share link returned {}", response.status());
+    }
+    qq_playlist_id(response.url()).context("cannot find QQ Music playlist ID")
+}
+
+async fn qq_fcg_playlist(client: &Client, id: &str) -> Result<ExternalPlaylist> {
     #[derive(Deserialize)]
     struct Response {
         cdlist: Vec<Cd>,
@@ -393,20 +434,10 @@ async fn qq_music(client: &Client, url: &Url) -> Result<ExternalPlaylist> {
     struct Artist {
         name: Option<String>,
     }
-    let id = query(url, "id")
-        .or_else(|| query(url, "disstid"))
-        .or_else(|| {
-            url.path_segments()?
-                .position(|part| part == "playlist")
-                .and_then(|index| url.path_segments()?.nth(index + 1))
-                .map(str::to_owned)
-        })
-        .and_then(numeric_id)
-        .context("cannot find QQ Music playlist ID")?;
     let mut api = Url::parse("https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg")?;
     api.query_pairs_mut()
         .append_pair("type", "1")
-        .append_pair("disstid", &id)
+        .append_pair("disstid", id)
         .append_pair("format", "json")
         .append_pair("utf8", "1")
         .append_pair("outCharset", "utf-8");
@@ -444,6 +475,109 @@ async fn qq_music(client: &Client, url: &Url) -> Result<ExternalPlaylist> {
     Ok(ExternalPlaylist {
         name: cd.dissname.unwrap_or_default(),
         tracks,
+    })
+}
+
+async fn qq_share_playlist(client: &Client, id: &str) -> Result<ExternalPlaylist> {
+    let disstid: u64 = id.parse().context("invalid QQ Music playlist ID")?;
+    let mut name = String::new();
+    let mut tracks = Vec::new();
+    let mut offset = 0usize;
+    while offset < MAX_TRACKS {
+        let data = serde_json::json!({
+            "comm": { "cv": 130_005 },
+            "req_1": {
+                "module": "music.srfDissInfo.aiDissInfo",
+                "method": "uniform_get_Dissinfo",
+                "param": {
+                    "disstid": disstid,
+                    "tag": 1,
+                    "userinfo": 1,
+                    "song_begin": offset,
+                    "song_num": QQ_SHARE_PAGE_SIZE,
+                    "orderlist": 1
+                }
+            }
+        });
+        let mut api = Url::parse(QQ_MUSICU)?;
+        api.query_pairs_mut().append_pair("data", &data.to_string());
+        let body: Value = get_json(
+            client,
+            api,
+            "https://i2.y.qq.com/n3/other/pages/details/playlist.html",
+        )
+        .await
+        .context("cannot read the QQ Music playlist")?;
+        let info = body
+            .pointer("/req_1/data")
+            .context("QQ Music playlist is unavailable or private")?;
+        if offset == 0 {
+            name = info
+                .pointer("/dirinfo/title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+        }
+        let songs = info
+            .get("songlist")
+            .and_then(Value::as_array)
+            .context("QQ Music returned an unexpected playlist body")?;
+        if songs.is_empty() {
+            break;
+        }
+        let count = songs.len();
+        tracks.extend(songs.iter().filter_map(qq_share_track));
+        offset += count;
+        let total = info
+            .pointer("/dirinfo/songnum")
+            .and_then(Value::as_u64)
+            .unwrap_or(MAX_TRACKS as u64);
+        if count < QQ_SHARE_PAGE_SIZE || offset as u64 >= total || tracks.len() >= MAX_TRACKS {
+            break;
+        }
+    }
+    tracks.truncate(MAX_TRACKS);
+    Ok(ExternalPlaylist { name, tracks })
+}
+
+fn qq_share_track(song: &Value) -> Option<ExternalTrack> {
+    let title = song
+        .get("name")
+        .or_else(|| song.get("title"))
+        .and_then(Value::as_str)
+        .map(str::trim)?;
+    if title.is_empty() {
+        return None;
+    }
+    Some(ExternalTrack {
+        external_id: None,
+        title: title.to_owned(),
+        artist: song
+            .get("singer")
+            .and_then(Value::as_array)
+            .map(|singers| {
+                singers
+                    .iter()
+                    .filter_map(|singer| singer.get("name").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|artist| !artist.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+            })
+            .unwrap_or_default(),
+        album: song
+            .pointer("/album/name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned(),
+        cover: None,
+        duration: song
+            .get("interval")
+            .and_then(Value::as_u64)
+            .filter(|seconds| *seconds > 0)
+            .map(|seconds| seconds as u32),
     })
 }
 
@@ -1016,6 +1150,47 @@ mod tests {
     }
 
     #[test]
+    fn extracts_qq_playlist_ids() {
+        for input in [
+            "https://y.qq.com/n/ryqq/playlist/9502021883",
+            "https://i.y.qq.com/n2/m/share/details/taoge.html?ADTAG=pc_v17&channelId=10036163&id=9502021883&openinqqmusic=1",
+            "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&disstid=9502021883",
+        ] {
+            let url = playlist_url(input).unwrap();
+            assert_eq!(qq_playlist_id(&url).as_deref(), Some("9502021883"), "{input}");
+        }
+        let short = playlist_url("https://c6.y.qq.com/base/fcgi-bin/u?__=u6cuMW82q83H").unwrap();
+        assert_eq!(qq_playlist_id(&short), None);
+    }
+
+    #[test]
+    fn parses_qq_share_tracks() {
+        let value: Value = serde_json::from_str(
+            r#"{"req_1":{"code":0,"data":{"dirinfo":{"title":" 示例歌单 ","songnum":2},"songlist":[{"mid":"00440EEN4H4teM","name":"99","title":"99","interval":282,"singer":[{"name":"TizzyT"}],"album":{"name":"99"}},{"name":"晴天","interval":269,"singer":[{"name":"周杰伦"},{"name":"杨瑞代"}],"album":{"name":"叶惠美"}}]}}}"#,
+        )
+        .unwrap();
+        let info = value.pointer("/req_1/data").unwrap();
+        assert_eq!(
+            info.pointer("/dirinfo/title").and_then(Value::as_str),
+            Some(" 示例歌单 ")
+        );
+        let tracks: Vec<ExternalTrack> = info
+            .get("songlist")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(qq_share_track)
+            .collect();
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].title, "99");
+        assert_eq!(tracks[0].artist, "TizzyT");
+        assert_eq!(tracks[0].album, "99");
+        assert_eq!(tracks[0].duration, Some(282));
+        assert_eq!(tracks[1].artist, "周杰伦 / 杨瑞代");
+        assert_eq!(tracks[1].album, "叶惠美");
+    }
+
+    #[test]
     fn recognizes_echo_music_share_links() {
         let url = playlist_url(
             "久 给你分享了歌单「Test」，快去看看\nhttps://hoowhoami.github.io/EchoMusic/share/?type=playlist&id=collection_3_262869873_3_0",
@@ -1176,6 +1351,17 @@ mod tests {
         assert_eq!(playlist.name, "热歌榜");
         assert!(playlist.tracks.len() > 10);
         assert!(!playlist.tracks[0].title.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires network access"]
+    async fn resolves_live_qq_share_link() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let playlist = resolve("https://c6.y.qq.com/base/fcgi-bin/u?__=u6cuMW82q83H")
+            .await
+            .unwrap();
+        assert!(!playlist.name.is_empty());
+        assert!(playlist.tracks.len() > 30);
     }
 
     #[tokio::test]
