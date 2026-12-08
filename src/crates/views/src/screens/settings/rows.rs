@@ -1,4 +1,3 @@
-use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::accesskit::{Role, Toggled};
@@ -11,7 +10,6 @@ use ui::{ActiveTheme as _, Button, OptionCard, Perch, Room, TabBar, Tipped as _}
 use super::SettingsView;
 
 /// What a segmented control does with the option picked in it.
-type Pick<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
 
 /// How strongly a chip that is on fills with the accent, under the pointer and at rest, and
 /// how strongly its border takes it.
@@ -38,13 +36,13 @@ pub(crate) struct Row {
 }
 
 impl Row {
-    pub(crate) fn new(title: SharedString, control: AnyElement) -> Self {
+    pub(crate) fn new(title: SharedString, control: impl IntoElement) -> Self {
         Self {
             title,
             detail: None,
             warning: None,
             status: None,
-            control,
+            control: control.into_any_element(),
             disabled: false,
             yielding: false,
         }
@@ -243,24 +241,7 @@ pub(super) fn segmented<T: Copy + PartialEq + 'static>(
     chosen: T,
     pick: impl Fn(&T, &mut Window, &mut App) + 'static,
 ) -> TabBar {
-    let pick: Pick<T> = Rc::new(pick);
-
-    TabBar::new(id)
-        .flex_none()
-        .items(
-            options
-                .into_iter()
-                .enumerate()
-                .map(|(index, (option, label))| {
-                    let pick = pick.clone();
-                    Button::new((id, index))
-                        .label(label)
-                        .small()
-                        .ghost()
-                        .selected(option == chosen)
-                        .on_click(move |_, window, cx| pick(&option, window, cx))
-                }),
-        )
+    TabBar::segmented(id, options, chosen, pick)
 }
 
 /// One setting that turns on and off, drawn as a chip: its icon and short `label` in a bordered
