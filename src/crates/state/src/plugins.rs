@@ -11,7 +11,7 @@ use semver::Version;
 use wasm_provider::{Catalog, PluginHealth};
 use wisp_plugin_pack::{VerifyOptions, load as load_package};
 
-use crate::{Outcome, Toasts};
+use crate::{Io, Outcome, Toasts};
 
 pub enum PluginsEvent {
     Changed {
@@ -331,37 +331,48 @@ impl Plugins {
             .timeout(Duration::from_secs(20))
             .build()
             .expect("the plugin update client builds");
-        cx.spawn(async move |this, cx| {
-            let mut packages = Vec::new();
-            let mut failed = false;
-            for (url, installed) in by_url {
-                match fetch_updates(&http, &url, &installed).await {
-                    Ok(mut downloaded) => packages.append(&mut downloaded),
-                    Err(error) => {
-                        failed = true;
-                        log::warn!("plugins: cannot check {url}: {error:#}");
+        Io::global(cx)
+            .load(
+                async move {
+                    let mut packages = Vec::new();
+                    let mut failed = false;
+                    for (url, installed) in by_url {
+                        match fetch_updates(&http, &url, &installed).await {
+                            Ok(mut downloaded) => packages.append(&mut downloaded),
+                            Err(error) => {
+                                failed = true;
+                                log::warn!("plugins: cannot check {url}: {error:#}");
+                            }
+                        }
                     }
-                }
-            }
-            this.update(cx, |this, cx| {
-                this.checking = false;
-                match (packages.is_empty(), failed) {
-                    (false, _) => {
-                        log::info!("plugins: installing {} update(s)", packages.len());
-                        this.install_many_async(packages, cx);
+                    Ok((packages, failed))
+                },
+                move |this, result, cx| {
+                    this.checking = false;
+                    let (packages, failed) = match result {
+                        Ok((packages, failed)) => (packages, failed),
+                        Err(error) => {
+                            log::warn!("plugins: update check lost its worker: {error:#}");
+                            (Vec::new(), true)
+                        }
+                    };
+                    match (packages.is_empty(), failed) {
+                        (false, _) => {
+                            log::info!("plugins: installing {} update(s)", packages.len());
+                            this.install_many_async(packages, cx);
+                        }
+                        (true, false) if user => {
+                            Toasts::show(Outcome::Done, "toast-plugin-up-to-date", cx)
+                        }
+                        (true, true) if user => {
+                            Toasts::show(Outcome::Failed, "toast-plugin-update-failed", cx)
+                        }
+                        _ => {}
                     }
-                    (true, false) if user => {
-                        Toasts::show(Outcome::Done, "toast-plugin-up-to-date", cx)
-                    }
-                    (true, true) if user => {
-                        Toasts::show(Outcome::Failed, "toast-plugin-update-failed", cx)
-                    }
-                    _ => {}
-                }
-            })
-            .ok();
-        })
-        .detach();
+                },
+                cx,
+            )
+            .detach();
     }
 }
 
