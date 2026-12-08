@@ -288,11 +288,17 @@ struct UpdateEntry {
 const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
 /// How large an update index may grow before it is refused.
 const MAX_INDEX_BYTES: u64 = 2 * 1024 * 1024;
+/// The index consulted for plugins whose manifest predates `update` addresses, so an install
+/// from before the self-update era still gets carried into it. Entries apply by slug, so a
+/// foreign plugin without an address of its own simply finds nothing here.
+const DEFAULT_UPDATE_INDEX: &str =
+    "https://cnb.cool/MR9vcc/wisp-plugins/-/git/raw/main/plugins.json";
 
 impl Plugins {
-    /// Checks every installed plugin's update address and installs the newer releases, each
-    /// after its digest matches the index. `user` says the listener asked, so a run that finds
-    /// nothing to do or fails says so; the startup run stays quiet.
+    /// Checks every installed plugin's update address, or the default index for one that has
+    /// none, and installs the newer releases, each after its digest matches the index. `user`
+    /// says the listener asked, so a run that finds nothing to do or fails says so; the startup
+    /// run stays quiet.
     pub fn check_updates_async(&mut self, user: bool, cx: &mut Context<Self>) {
         if self.checking {
             return;
@@ -300,9 +306,10 @@ impl Plugins {
         // One fetch per address, since a shared index serves several plugins.
         let mut by_url: HashMap<String, Vec<(String, Version)>> = HashMap::new();
         for plugin in self.catalog.installed() {
-            let Some(url) = plugin.update.clone() else {
-                continue;
-            };
+            let url = plugin
+                .update
+                .clone()
+                .unwrap_or_else(|| DEFAULT_UPDATE_INDEX.to_owned());
             let Ok(version) = Version::parse(&plugin.version) else {
                 log::warn!("plugins: {} has no semantic version", plugin.slug);
                 continue;
