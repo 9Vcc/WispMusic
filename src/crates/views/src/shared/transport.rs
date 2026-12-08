@@ -149,7 +149,8 @@ pub(crate) fn climax(
         .ghost()
         .when(frosted, Button::frosted)
         .when(!big, Button::small)
-        .when(big, |this| this.icon_size(px(20.)))
+        // A filled flame reads heavier than the strokes beside it, so it sits a step smaller.
+        .when(big, |this| this.icon_size(px(18.)))
         .icon("icons/flame.svg")
         .tooltip_above("player-climax")
         .disabled(!enabled)
