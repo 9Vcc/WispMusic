@@ -10,6 +10,10 @@ update.json 的 `notes` 字段；匹配不到时回落「未发布」段落，�
 
 ## 未发布
 
+### 新增
+
+- 把 banner.jpg、banner.jpeg、banner.png 或 banner.webp 放进本地歌手的文件夹，歌手页就用它作横幅
+
 ### 修复
 
 - 本地歌曲没有音轨号标签时，从文件名开头的数字取曲目号

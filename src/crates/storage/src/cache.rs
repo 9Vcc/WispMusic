@@ -23,7 +23,8 @@ const SCHEMA: &str = "
         parent TEXT NOT NULL,
         mtime INTEGER NOT NULL,
         cover TEXT,
-        portrait TEXT
+        portrait TEXT,
+        banner TEXT
     );
     CREATE TABLE IF NOT EXISTS lyrics (
         key TEXT PRIMARY KEY,
@@ -149,6 +150,25 @@ impl Cache {
     /// A connection with every cache table in place. The local scan index reaches for this
     /// directly, the way local playlists do with [`crate::Database`].
     pub fn open(&self) -> Result<rusqlite::Connection> {
-        crate::connect(&self.path, SCHEMA, &self.ready, "the cache")
+        crate::connect(&self.path, SCHEMA, Some(migrate), &self.ready, "the cache")
     }
+}
+
+/// Adds the banner column to an older folder index and drops its rows so the next scan lists
+/// every folder once to pick up existing artist banners.
+fn migrate(connection: &rusqlite::Connection) -> Result<()> {
+    let has_banner: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('local_dirs') WHERE name = 'banner')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_banner {
+        connection.execute_batch(
+            "BEGIN;
+             ALTER TABLE local_dirs ADD COLUMN banner TEXT;
+             DELETE FROM local_dirs;
+             COMMIT;",
+        )?;
+    }
+    Ok(())
 }

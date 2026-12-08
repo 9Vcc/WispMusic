@@ -279,7 +279,7 @@ impl MusicApi for LocalClient {
         Ok(Artist {
             name: artist.name,
             cover_large: artist.cover,
-            banner: None,
+            banner: scanned.banners.get(artist_id).cloned(),
             biography: None,
             monthly_listeners: None,
             followers: None,
@@ -1001,6 +1001,7 @@ mod tests {
             tracks,
             albums: vec![],
             portraits: HashMap::new(),
+            banners: HashMap::new(),
             artists: vec![],
             moved: vec![],
             issues: vec![],
@@ -1055,6 +1056,7 @@ mod tests {
             tracks,
             albums: vec![],
             portraits: HashMap::new(),
+            banners: HashMap::new(),
             artists: vec![],
             moved: vec![],
             issues: vec![],
@@ -1133,6 +1135,7 @@ mod tests {
                 .collect(),
             albums: vec![],
             portraits: HashMap::new(),
+            banners: HashMap::new(),
             artists: vec![],
             moved: vec![],
             issues: vec![],
@@ -1175,6 +1178,10 @@ mod tests {
                 album("e", "Epsilon", 2019),
             ],
             portraits: HashMap::new(),
+            banners: HashMap::from([(
+                "artist".to_owned(),
+                "file:///music/Artist/banner.jpg".to_owned(),
+            )]),
             artists: vec![SavedArtist {
                 id: "artist".to_owned(),
                 name: "Artist".to_owned(),
@@ -1190,6 +1197,10 @@ mod tests {
         };
 
         let page = client.artist("artist").await.unwrap();
+        assert_eq!(
+            page.banner.as_deref(),
+            Some("file:///music/Artist/banner.jpg")
+        );
         // the same year keeps name order, and an album without a year goes last
         assert_eq!(
             names(&page.albums),

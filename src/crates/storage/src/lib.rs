@@ -91,15 +91,16 @@ impl Database {
     }
 
     pub fn open(&self) -> Result<Connection> {
-        connect(&self.path, SCHEMA, &self.ready, "app state")
+        connect(&self.path, SCHEMA, None, &self.ready, "app state")
     }
 }
 
-/// Opens `path`, applying `schema` the first time this process opens it. `what` names the
-/// database in the errors a caller sees.
+/// Opens `path`, applying `schema` the first time this process opens it and then `migrate` on
+/// the same first open. `what` names the database in the errors a caller sees.
 pub(crate) fn connect(
     path: &Path,
     schema: &str,
+    migrate: Option<fn(&Connection) -> Result<()>>,
     ready: &Mutex<bool>,
     what: &str,
 ) -> Result<Connection> {
@@ -118,6 +119,9 @@ pub(crate) fn connect(
         connection
             .execute_batch(schema)
             .with_context(|| format!("cannot prepare {what}"))?;
+        if let Some(migrate) = migrate {
+            migrate(&connection).with_context(|| format!("cannot migrate {what}"))?;
+        }
         *ready = true;
     }
     Ok(connection)
