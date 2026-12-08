@@ -41,7 +41,6 @@ use crate::shared::tracks::{
     PlaybackStatus, TrackField, TrackSource, TrackTable as _, Tracks, playback_status,
     playlist_columns,
 };
-use crate::shared::cells;
 
 const PINNED: [&str; 3] = ["cover", "title", "name"];
 
@@ -422,7 +421,7 @@ impl DetailView {
 
         let mut strip = HeroMetaStrip::new();
         if let Some(artist) = artist {
-            strip = strip.item(cells::artist_links(
+            strip = strip.item(crate::shared::artist_links::artist_links(
                 "detail-artist",
                 artist_refs,
                 artist,

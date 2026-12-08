@@ -979,12 +979,12 @@ impl TableSource for TrackSource {
             TrackField::AddedAt => cells::credited(
                 &cell,
                 track.added_by.as_deref(),
-                cells::stamp(self.provider.added_at(track, cx)),
+                crate::shared::format::stamp(self.provider.added_at(track, cx)),
                 detail,
             ),
             TrackField::LikedAt => cells::TextCell::dimmed(
                 &cell,
-                cells::stamp(self.liked_at(track, cx)),
+                crate::shared::format::stamp(self.liked_at(track, cx)),
                 detail,
             )
             .into_any_element(),
@@ -994,13 +994,13 @@ impl TableSource for TrackSource {
             },
             TrackField::PlayedAt => cells::TextCell::dimmed(
                 &cell,
-                cells::relative_stamp(track.added_at),
+                crate::shared::format::relative_stamp(track.added_at),
                 detail,
             )
             .into_any_element(),
             TrackField::Plays => cells::TextCell::dimmed(
                 &cell,
-                track.playcount.map(cells::count).unwrap_or_default(),
+                track.playcount.map(crate::shared::format::count).unwrap_or_default(),
                 detail,
             )
             .into_any_element(),

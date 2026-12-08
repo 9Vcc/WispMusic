@@ -278,7 +278,7 @@ impl TableSource for PlaylistSource {
                 }
             },
             PlaylistField::Modified => {
-                cells::TextCell::dimmed(&cell, cells::stamp(playlist.modified_at), muted)
+                cells::TextCell::dimmed(&cell, crate::shared::format::stamp(playlist.modified_at), muted)
                     .into_any_element()
             }
             PlaylistField::Index => cells::blank(&cell),

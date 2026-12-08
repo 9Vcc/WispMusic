@@ -874,7 +874,7 @@ impl FullscreenView {
             .when_some(track, |this, track| {
                 this.child(
                     div().flex().w_full().min_w_0().justify_center().child(
-                        shared::cells::artist_links(
+                        crate::shared::artist_links::artist_links(
                             "fullscreen-artists",
                             track.artist_refs.clone(),
                             track.artists.clone(),
@@ -983,7 +983,7 @@ impl FullscreenView {
                     )
                     .when_some(track, |this, track| {
                         this.child(
-                            shared::cells::artist_links(
+                            crate::shared::artist_links::artist_links(
                                 "strip-artists",
                                 track.artist_refs.clone(),
                                 track.artists.clone(),

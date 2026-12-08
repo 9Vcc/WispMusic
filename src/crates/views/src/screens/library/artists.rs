@@ -286,12 +286,12 @@ impl TableSource for ArtistSource {
                 .local(self.marks_local(cx) && Shelf::of(&artist.id).local())
                 .into_any_element(),
             ArtistField::AddedAt => {
-                cells::TextCell::dimmed(&cell, cells::stamp(artist.added_at), muted)
+                cells::TextCell::dimmed(&cell, crate::shared::format::stamp(artist.added_at), muted)
                     .into_any_element()
             }
             ArtistField::LikedAt => cells::TextCell::dimmed(
                 &cell,
-                cells::stamp(self.liked_at(artist, cx)),
+                crate::shared::format::stamp(self.liked_at(artist, cx)),
                 muted,
             )
             .into_any_element(),

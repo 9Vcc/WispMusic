@@ -19,8 +19,7 @@ use ui::{
 };
 
 use crate::chrome::Chrome;
-pub(crate) use crate::shared::artist_links::{artist_links, linked};
-pub(crate) use crate::shared::format::{count, relative_stamp, stamp};
+use crate::shared::artist_links::artist_links;
 use crate::shared::menus::{CardMenu, Item};
 
 const PLAY: &str = "icons/play.svg";

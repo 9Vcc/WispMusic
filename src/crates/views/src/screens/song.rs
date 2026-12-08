@@ -14,7 +14,6 @@ use ui::{
 };
 
 use crate::shared::about::{AboutArtist, about_modal};
-use crate::shared::cells;
 use crate::shared::cover_viewer::CoverViewer;
 use crate::shared::hero::{
     HeroMetaStrip, HeroPlayButton, PageHero, copyright_notice, release_date_label,
@@ -147,7 +146,7 @@ impl SongView {
             .map(|album| release_date_label(&album.release_date))
             .filter(|release| !release.is_empty());
 
-        let mut meta = HeroMetaStrip::new().item(cells::artist_links(
+        let mut meta = HeroMetaStrip::new().item(crate::shared::artist_links::artist_links(
             "song-artists",
             track.artist_refs.clone(),
             track.artists.clone(),
@@ -287,7 +286,7 @@ impl SongView {
             .detail
             .read(cx)
             .playcount()
-            .map(cells::count)
+            .map(crate::shared::format::count)
             .unwrap_or_else(|| t!("common-not-available"));
         let facts = [
             (

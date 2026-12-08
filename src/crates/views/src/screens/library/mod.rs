@@ -38,7 +38,7 @@ use crate::shared::tracks::{
     PlaybackStatus, SONGS_COLUMNS, TrackField, TrackSource, TrackTable as _, Tracks,
     playback_status,
 };
-use crate::shared::{cards, cells, local, trouble};
+use crate::shared::{cards, local, trouble};
 use albums::{AlbumField, AlbumSource};
 use artists::{ArtistField, ArtistSource};
 use playlists::{PlaylistField, PlaylistSource};
@@ -1065,7 +1065,7 @@ impl LibraryView {
         let played = pressed.clone();
         let current = listing.read(cx).delegate().source().now_playing(row, cx);
         let playing = current == Some(true);
-        let artists = cells::artist_links(
+        let artists = crate::shared::artist_links::artist_links(
             SharedString::from(format!("library-track-artist-{display}")),
             track.artist_refs.clone(),
             track.artists.clone(),

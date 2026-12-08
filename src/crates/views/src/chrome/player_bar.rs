@@ -23,7 +23,6 @@ use ui::{
 use crate::chrome::SpeedButton;
 use crate::chrome::timeline::{Released, Timeline};
 use crate::chrome::{Chrome, SidebarRight};
-use crate::shared::cells;
 use crate::shared::marquee::{MarqueeState, marquee};
 use crate::shared::menus::ItemMenu;
 use crate::shared::pins::Pinned as _;
@@ -715,7 +714,7 @@ impl PlayerBar {
                     "now-playing-artist",
                     key.as_ref(),
                     move |copy| {
-                        cells::linked(
+                        crate::shared::artist_links::linked(
                             SharedString::from(format!("now-playing-artist-{copy}")),
                             refs.clone(),
                             text.clone(),
@@ -729,7 +728,7 @@ impl PlayerBar {
                 Some(content)
             }
             (true, Some(track)) => Some(
-                cells::linked(
+                crate::shared::artist_links::linked(
                     "now-playing-artist",
                     artist_links(track),
                     track.artists.clone(),

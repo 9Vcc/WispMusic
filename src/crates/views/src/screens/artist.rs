@@ -11,7 +11,6 @@ use gpui::{
 
 use crate::chrome::Chrome;
 use crate::shared::blend::Joined;
-use crate::shared::cells;
 use i18n::t;
 use music::{SavedArtist, Track};
 use state::{AppSettings, ArtistDetail, Origin, Playback, Shelf, Wisp};
@@ -346,11 +345,11 @@ impl ArtistView {
         let listeners = artist
             .and_then(|artist| artist.monthly_listeners)
             .map(|count| {
-                let value = cells::count(count);
+                let value = crate::shared::format::count(count);
                 t!("artist-monthly-listeners", count = count, value = &value)
             });
         let followers = artist.and_then(|artist| artist.followers).map(|count| {
-            let value = cells::count(count);
+            let value = crate::shared::format::count(count);
             t!("artist-followers", count = count, value = &value)
         });
         let overflow = self.saved_artist(cx).map(|artist| {

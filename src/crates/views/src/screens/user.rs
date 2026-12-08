@@ -62,11 +62,11 @@ impl UserView {
 
         let mut strip = HeroMetaStrip::new();
         if let Some(followers) = user.and_then(|user| user.followers) {
-            let value = cells::count(followers);
+            let value = crate::shared::format::count(followers);
             strip = strip.text(t!("user-followers", count = followers, value = &value));
         }
         if let Some(following) = user.and_then(|user| user.following) {
-            let value = cells::count(following);
+            let value = crate::shared::format::count(following);
             strip = strip.text(t!("user-following", count = following, value = &value));
         }
 

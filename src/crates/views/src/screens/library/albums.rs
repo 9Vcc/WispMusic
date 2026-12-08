@@ -456,12 +456,12 @@ impl TableSource for AlbumSource {
                     .into_any_element()
             }
             AlbumField::AddedAt => {
-                cells::TextCell::dimmed(&cell, cells::stamp(album.added_at), muted)
+                cells::TextCell::dimmed(&cell, crate::shared::format::stamp(album.added_at), muted)
                     .into_any_element()
             }
             AlbumField::LikedAt => cells::TextCell::dimmed(
                 &cell,
-                cells::stamp(self.liked_at(album, cx)),
+                crate::shared::format::stamp(self.liked_at(album, cx)),
                 muted,
             )
             .into_any_element(),

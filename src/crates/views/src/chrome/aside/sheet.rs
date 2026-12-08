@@ -67,7 +67,7 @@ impl Aside {
                 .gap_1()
                 .min_w_0()
                 .child(
-                    crate::shared::cells::artist_links(
+                    crate::shared::artist_links::artist_links(
                         SharedString::from(format!("queue-track-artist-{key}")),
                         track.artist_refs.clone(),
                         track.artists.clone(),

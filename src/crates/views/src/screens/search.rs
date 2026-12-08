@@ -987,7 +987,7 @@ impl SearchView {
             .size(Text::Title)
             .weight(FontWeight::BOLD)
             .bare_meta(
-                cells::artist_links(
+                crate::shared::artist_links::artist_links(
                     "best-artist-link",
                     artists,
                     hit.meta(false),

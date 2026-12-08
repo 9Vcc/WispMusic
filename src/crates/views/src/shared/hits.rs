@@ -10,7 +10,6 @@ use ui::{
 };
 
 use crate::shared::cards;
-use crate::shared::cells;
 use crate::shared::pins::Pinned as _;
 
 const BULLET: SharedString = SharedString::new_static("·");
@@ -170,7 +169,7 @@ fn subtitle(hit: &Hit, place: usize, compact: bool, theme: &Theme) -> AnyElement
         }
     };
 
-    let links = cells::artist_links(id, artists, fallback, muted).truncate();
+    let links = crate::shared::artist_links::artist_links(id, artists, fallback, muted).truncate();
     if !compact {
         return links.into_any_element();
     }
