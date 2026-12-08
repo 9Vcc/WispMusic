@@ -750,7 +750,7 @@ impl MiniPlayer {
                             .flex()
                             .flex_none()
                             .items_center()
-                            .child(play_mode(&self.playback, false, cx))
+                            .child(play_mode(&self.playback, false, false, cx))
                             .child(
                                 Button::new("mini-expand")
                                     .ghost()

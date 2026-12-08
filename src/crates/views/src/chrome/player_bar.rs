@@ -1133,7 +1133,7 @@ impl Render for PlayerBar {
                         .w_full()
                         .child(div().flex_1().min_w_0().child(seek))
                         .child(buttons)
-                        .child(play_mode(&self.playback, false, cx))
+                        .child(play_mode(&self.playback, false, false, cx))
                         .child(self.sound(cx))
                         .when(shown_lyrics, |this| {
                             this.child(self.desktop_lyrics_button(cx))
@@ -1193,7 +1193,7 @@ impl Render for PlayerBar {
                         .justify_end()
                         .gap_2()
                         .child(buttons)
-                        .child(play_mode(&self.playback, false, cx))
+                        .child(play_mode(&self.playback, false, false, cx))
                         .child(self.sound(cx))
                         .when(shown_lyrics, |this| {
                             this.child(self.desktop_lyrics_button(cx))
@@ -1254,7 +1254,7 @@ impl Render for PlayerBar {
                             .items_center()
                             .gap_2()
                             .child(buttons)
-                            .child(play_mode(&self.playback, false, cx))
+                            .child(play_mode(&self.playback, false, false, cx))
                             .child(self.sound(cx))
                             .when(shown_lyrics, |this| {
                                 this.child(self.desktop_lyrics_button(cx))
@@ -1274,7 +1274,7 @@ impl Render for PlayerBar {
                 .child(transport(&self.playback, false, cx))
                 .child(div().flex_1().min_w_0().child(seek))
                 .child(buttons)
-                .child(play_mode(&self.playback, false, cx))
+                .child(play_mode(&self.playback, false, false, cx))
                 .child(self.sound(cx))
                 .when(shown_lyrics, |this| {
                     this.child(self.desktop_lyrics_button(cx))
@@ -1342,7 +1342,7 @@ impl Render for PlayerBar {
                             .justify_end()
                             .gap_2()
                             .child(buttons)
-                            .child(play_mode(&self.playback, false, cx))
+                            .child(play_mode(&self.playback, false, false, cx))
                             .child(self.sound(cx))
                             .when(shown_lyrics, |this| {
                                 this.child(self.desktop_lyrics_button(cx))

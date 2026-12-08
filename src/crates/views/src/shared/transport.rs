@@ -190,7 +190,7 @@ pub(crate) fn toggle(playback: &Entity<Playback>, big: bool, frosted: bool, cx: 
         })
 }
 
-pub(crate) fn play_mode(playback: &Entity<Playback>, frosted: bool, cx: &App) -> Button {
+pub(crate) fn play_mode(playback: &Entity<Playback>, big: bool, frosted: bool, cx: &App) -> Button {
     let theme = *cx.theme();
     let held = playback.read(cx);
 
@@ -201,7 +201,8 @@ pub(crate) fn play_mode(playback: &Entity<Playback>, frosted: bool, cx: &App) ->
         return Button::new("play-mode")
             .ghost()
             .when(frosted, Button::frosted)
-            .small()
+            .when(!big, Button::small)
+            .when(big, |this| this.icon_size(px(20.)))
             .icon(match on {
                 true => "icons/repeat-one.svg",
                 false => "icons/infinity.svg",
@@ -235,7 +236,8 @@ pub(crate) fn play_mode(playback: &Entity<Playback>, frosted: bool, cx: &App) ->
     Button::new("play-mode")
         .ghost()
         .when(frosted, Button::frosted)
-        .small()
+        .when(!big, Button::small)
+        .when(big, |this| this.icon_size(px(20.)))
         .icon(icon)
         .blending()
         .indicator(active)
