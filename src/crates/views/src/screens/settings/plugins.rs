@@ -267,6 +267,18 @@ impl SettingsView {
                             })),
                     )
                     .child(
+                        Button::new("plugin-check-updates")
+                            .label(t!("settings-plugin-check"))
+                            .icon("icons/refresh-cw.svg")
+                            .small()
+                            .outline()
+                            .on_click(|_, _, cx| {
+                                Wisp::global(cx).plugins.clone().update(cx, |plugins, cx| {
+                                    plugins.check_updates_async(true, cx)
+                                });
+                            }),
+                    )
+                    .child(
                         div()
                             .text_size(theme.text(Text::Small))
                             .text_color(theme.muted_foreground)

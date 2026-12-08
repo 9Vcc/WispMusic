@@ -49,6 +49,7 @@ settings-plugins-empty = 暂无已安装插件
 settings-plugin-rollback = 回滚
 settings-plugin-uninstall = 卸载
 settings-plugin-install = 安装
+settings-plugin-check = 检查更新
 settings-plugin-install-detail = 拖入 .wisp 或点击安装选择文件；安装不校验签名
 settings-plugin-install-title = 安装音源插件
 settings-plugin-install-note = 把 .wisp 插件包拖进下方区域，或点击加号选择文件。安装不校验签名。

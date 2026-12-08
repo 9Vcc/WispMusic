@@ -85,6 +85,7 @@ settings-plugins-empty = No plugins installed
 settings-plugin-rollback = Roll back
 settings-plugin-uninstall = Uninstall
 settings-plugin-install = Install
+settings-plugin-check = Check for updates
 settings-plugin-install-detail = Drop a .wisp package or click Install to choose one; installation does not verify signatures
 settings-plugin-install-title = Install a provider plugin
 settings-plugin-install-note = Drop a .wisp package below, or click + to choose a file. Installation does not verify signatures.
