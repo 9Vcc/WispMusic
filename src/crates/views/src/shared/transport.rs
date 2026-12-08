@@ -180,7 +180,7 @@ pub(crate) fn toggle(playback: &Entity<Playback>, big: bool, frosted: bool, cx: 
         .ghost()
         .when(frosted, Button::frosted)
         .when(!big, Button::small)
-        .when(big, |this| this.icon_size(px(20.)))
+        .when(big, |this| this.icon_size(px(24.)))
         .icon(icon)
         .tooltip_above(tooltip)
         .disabled(idle)

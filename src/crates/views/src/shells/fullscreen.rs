@@ -1107,8 +1107,8 @@ impl FullscreenView {
             };
         let stack = div().flex().flex_col().items_center().gap_3().w_full();
         let stack = match centred {
-            // [wisp] 音量改成 transport 下方的常驻水平滑块；左侧的隐形占位只
-            // 平衡右侧的播放模式键，播放键因此仍与上方曲名严格居中。
+            // [wisp] 音量改成 transport 下方的常驻水平滑块；播放模式键放在
+            // transport 左侧，右侧的隐形占位只平衡它，播放键因此仍与上方曲名严格居中。
             true => stack.child(self.seek(cx)).child(
                 div()
                     .flex()
@@ -1116,12 +1116,12 @@ impl FullscreenView {
                     .items_center()
                     .justify_center()
                     .gap(px(16.))
-                    .child(div().flex_none().w(px(32.)).invisible())
+                    .child(play_mode(&self.playback, ambient::shown(cx), cx))
                     .child(
                         self.transport_row("fullscreen-transport", true, cx)
                             .flex_none(),
                     )
-                    .child(play_mode(&self.playback, ambient::shown(cx), cx)),
+                    .child(div().flex_none().w(px(32.)).invisible()),
             )
             .child(
                 div().w_full().child(inline_volume(
