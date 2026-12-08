@@ -1108,7 +1108,7 @@ impl FullscreenView {
         let stack = div().flex().flex_col().items_center().gap_3().w_full();
         let stack = match centred {
             // [wisp] 音量改成 transport 下方的常驻水平滑块；播放模式键放在
-            // transport 左侧，右侧的隐形占位只平衡它，播放键因此仍与上方曲名严格居中。
+            // transport 左侧，与右侧的火焰键大致对称，播放键保持居中。
             true => stack.child(self.seek(cx)).child(
                 div()
                     .flex()
@@ -1120,8 +1120,7 @@ impl FullscreenView {
                     .child(
                         self.transport_row("fullscreen-transport", true, cx)
                             .flex_none(),
-                    )
-                    .child(div().flex_none().w(px(32.)).invisible()),
+                    ),
             )
             .child(
                 div().w_full().child(inline_volume(
