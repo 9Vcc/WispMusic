@@ -6,16 +6,16 @@ use gpui::{
 };
 use i18n::t;
 use state::{AppSettings, GenreDetails, Playback, Wisp};
-use ui::{ActiveTheme as _, Button, Mode, Popovers, Scrollbar, Scroller, Skeleton, Text, vacant};
+use ui::{ActiveTheme as _, Button, Mode, Popovers, Scrollbar, Skeleton, Steady, Text, vacant};
 
 use crate::chrome::{Chrome, Toolbar, Tooled, tools};
 use crate::shared::cells;
+use crate::shared::page::Page;
 use crate::shared::shelves::Shelves;
 use crate::shared::trouble;
 
 /// How wide the title skeleton reaches while the genre name is on its way.
 const TITLE_SKELETON: Pixels = px(240.);
-const STEADY: Pixels = px(0.5);
 const SECTION: &str = "genre";
 
 pub(crate) struct GenreView {
@@ -26,7 +26,7 @@ pub(crate) struct GenreView {
     toolbar: Entity<Toolbar>,
     popovers: Popovers,
     mode: Mode,
-    width: Pixels,
+    width: Steady,
     me: WeakEntity<Self>,
 }
 
@@ -62,7 +62,7 @@ impl GenreView {
             toolbar,
             popovers: Popovers::default(),
             mode,
-            width: Pixels::ZERO,
+            width: Steady::default(),
             me: me.downgrade(),
         }
     }
@@ -142,9 +142,7 @@ impl Render for GenreView {
         let theme = *cx.theme();
         let pad = theme.metrics.inset;
         let room = cells::content_width(window, pad * 2., cx);
-        if (room - self.width).abs() >= STEADY {
-            self.width = room;
-        }
+        self.width.follow(room);
 
         let detail = self.detail.read(cx);
         let loading = detail.is_loading();
@@ -154,7 +152,7 @@ impl Render for GenreView {
         let more = detail.has_more();
         let loading_more = detail.is_loading_more();
         let more_error = detail.more_error().is_some();
-        let (mode, width) = (self.mode, self.width);
+        let (mode, width) = (self.mode, self.width.get());
         let shelves = self
             .shelves
             .update(cx, |shelves, cx| match loading && sections.is_empty() {
@@ -167,11 +165,10 @@ impl Render for GenreView {
             .flex_col()
             .size_full()
             .child(
-                Scroller::new("genre", &self.scrollbar)
+                Page::new("genre", &self.scrollbar)
                     .hold()
-                    .bottom_inset(crate::chrome::Chrome::track_bottom(cx))
+                    .side(pad)
                     .py(pad)
-                    .px(pad + crate::chrome::Chrome::margin(window, cx))
                     .child(
                         div()
                             .flex()

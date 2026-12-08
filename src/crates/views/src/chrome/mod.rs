@@ -264,9 +264,40 @@ impl Chrome {
         ((Self::content(window, cx) - Self::page(window, cx)) / 2.).max(Pixels::ZERO)
     }
 
+    /// The side padding of a page that keeps `pad` of its own inside the margin.
+    pub fn sides(pad: Pixels, window: &Window, cx: &App) -> Sides {
+        let margin = Self::margin(window, cx);
+        Sides {
+            left: pad + margin,
+            right: pad + margin,
+        }
+    }
+
+    /// Like [`sides`](Self::sides), with the padding on whole pixels, so content laid out from
+    /// one width ends on the same pixel at either side.
+    pub fn snapped_sides(pad: Pixels, window: &Window, cx: &App) -> Sides {
+        let pad = window.pixel_snap(pad + Self::margin(window, cx));
+        Sides { left: pad, right: pad }
+    }
+
     /// Classifies chrome that spans the whole window, including the space under sidebars.
     pub fn window_room(window: &Window) -> Room {
         Room::of(window.viewport_size().width)
+    }
+}
+
+/// The padding on either side of a page, which differs when the page stands centred on the
+/// window rather than on the content area.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Sides {
+    pub(crate) left: Pixels,
+    pub(crate) right: Pixels,
+}
+
+impl Sides {
+    /// Pads `element` on its left and right.
+    pub(crate) fn pad<E: Styled>(self, element: E) -> E {
+        element.pl(self.left).pr(self.right)
     }
 }
 

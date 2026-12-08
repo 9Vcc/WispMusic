@@ -12,17 +12,16 @@ use i18n::t;
 use router::{Destination, navigate};
 use state::{Home, Network, Origin, Playback, Wisp};
 use ui::{
-    ActiveTheme as _, Button, GLASS_BLUR, Lazy, Mode, Perch, Popup, Scrollbar, Scroller, Springs,
-    Sprung, Tipped, blurring, growing, mix,
+    ActiveTheme as _, Button, GLASS_BLUR, Lazy, Mode, Perch, Popup, Scrollbar, Springs, Sprung,
+    Steady, Tipped, blurring, growing, mix,
 };
 
 use crate::shared::cells;
-
+use crate::shared::page::Page;
 use crate::shared::shelves::Shelves;
 use crate::shared::tracks::{PlaybackStatus, playback_status};
 use crate::shared::trouble;
 
-const STEADY: Pixels = px(0.5);
 /// The provider switch draws icon-only segments; these keep the thumb over the active one.
 const SWITCH_ICON: f32 = 30.;
 const SWITCH_GAP: f32 = 2.;
@@ -36,7 +35,7 @@ pub(crate) struct HomeView {
     playback: Entity<Playback>,
     playback_status: PlaybackStatus,
     shelves: Entity<Shelves>,
-    width: Pixels,
+    width: Steady,
     scrollbar: Entity<Scrollbar>,
     /// The submenu state of a track's context menu.
     menus: ItemMenu,
@@ -167,7 +166,7 @@ impl HomeView {
             playback,
             playback_status: current_playback,
             shelves,
-            width: Pixels::ZERO,
+            width: Steady::default(),
             scrollbar: cx.new(|_| Scrollbar::new(ScrollHandle::new()).watching(me)),
             menus,
             context_menu: None,
@@ -529,7 +528,7 @@ impl HomeView {
         };
 
         // 窄窗口下两张卡并排会把文字挤扁、右侧溢出：内容区不够宽就上下堆叠。
-        let stacked = self.width < px(560.);
+        let stacked = self.width.get() < px(560.);
         div()
             .flex()
             .flex_col()
@@ -540,7 +539,7 @@ impl HomeView {
                     .justify_between()
                     .items_end()
                     .gap(px(16.))
-                    .when(self.width < px(640.), |this| this.flex_col().items_start())
+                    .when(self.width.get() < px(640.), |this| this.flex_col().items_start())
                     .child(
                         div()
                             .flex()
@@ -614,9 +613,7 @@ impl Render for HomeView {
 
         let theme = *cx.theme();
         let available = cells::content_width(window, theme.metrics.inset * 2., cx);
-        if (available - self.width).abs() >= STEADY {
-            self.width = available;
-        }
+        self.width.follow(available);
         let context_menu = self.context_menu.clone().map(|(item, position)| {
             let menu = item.menu(&self.menus, self.playback.clone(), false, cx);
             Popup::new(position, menu).on_close(cx.listener(|this, _, _, cx| {
@@ -631,7 +628,7 @@ impl Render for HomeView {
         });
         let sections = self.home.read(cx).sections();
         let feeding = self.home.read(cx).is_feeding();
-        let width = self.width;
+        let width = self.width.get();
         let shelves = self
             .shelves
             .update(cx, |shelves, cx| match sections.is_empty() && feeding {
@@ -639,12 +636,12 @@ impl Render for HomeView {
                 false => vec![shelves.render(sections, Mode::Grid, width, window, cx)],
             });
 
-        Scroller::new("home-page", &self.scrollbar)
+        Page::new("home-page", &self.scrollbar)
             .hold()
-            .bottom_inset(crate::chrome::Chrome::track_bottom(cx))
             // [wisp] 对齐原版主页的横向 px-8 留白；纵向收紧，小窗下更紧凑
             .py(px(20.))
-            .px(px(32.) + crate::chrome::Chrome::margin(window, cx))
+            .side(px(32.))
+            .snapped()
             .child(
                 div()
                     .flex()
