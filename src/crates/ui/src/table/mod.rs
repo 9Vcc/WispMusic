@@ -364,6 +364,9 @@ pub struct TableDelegate<S: TableSource> {
     marked: HashSet<usize>,
     sort: Option<(S::Field, Sort)>,
     query: String,
+    /// The source rows in display order with the filters and the limit applied but not the
+    /// search. `order` is these rows while nothing is searched.
+    kept: Vec<usize>,
     order: Vec<usize>,
     /// The headings drawn between the rows, in display order. Only the source's own order has
     /// any, since sorting scatters a section across the table.
@@ -400,6 +403,7 @@ impl<S: TableSource> TableDelegate<S> {
             marked: HashSet::new(),
             sort: None,
             query: String::new(),
+            kept: Vec::new(),
             order: Vec::new(),
             headings: Vec::new(),
             limit: None,
@@ -793,11 +797,17 @@ impl<S: TableSource> TableDelegate<S> {
 
     pub fn set_query(&mut self, query: &str, cx: &App) {
         self.query = query.trim().to_lowercase();
-        self.reorder(cx);
+        self.search(cx);
     }
 
     pub fn query(&self) -> &str {
         &self.query
+    }
+
+    /// The source rows in display order with the filters applied but not the search. A search
+    /// only finds rows, so whatever acts on the whole list, as a play does, reads these.
+    pub fn kept(&self) -> &[usize] {
+        &self.kept
     }
 
     /// Changes whenever rows are rebuilt, filtered or sorted, including updates to their data.
@@ -805,18 +815,36 @@ impl<S: TableSource> TableDelegate<S> {
         self.revision
     }
 
+    /// Lays the rows out again after a change to the source, its filters, the sort or the
+    /// limit.
     fn reorder(&mut self, cx: &App) {
-        let every = self.query.is_empty() && !self.source.filtered(cx);
-        let mut order: Vec<usize> = (0..self.source.rows(cx))
-            .filter(|row| every || self.source.matches(*row, &self.query, cx))
+        let every = !self.source.filtered(cx);
+        let mut kept: Vec<usize> = (0..self.source.rows(cx))
+            .filter(|row| every || self.source.matches(*row, "", cx))
             .collect();
 
         if let Some((field, direction)) = self.sort {
-            self.source.sort(field, direction, &mut order, cx);
+            self.source.sort(field, direction, &mut kept, cx);
         }
         if let Some(limit) = self.limit {
-            order.truncate(limit);
+            kept.truncate(limit);
         }
+        self.kept = kept;
+        self.search(cx);
+    }
+
+    /// Lays the rows out again after a change to the search alone. The rows shown are the kept
+    /// rows that match it, so every one of them is in the queue a play starts.
+    fn search(&mut self, cx: &App) {
+        let order: Vec<usize> = match self.query.is_empty() {
+            true => self.kept.clone(),
+            false => self
+                .kept
+                .iter()
+                .copied()
+                .filter(|&row| self.source.matches(row, &self.query, cx))
+                .collect(),
+        };
 
         self.order = order;
         self.headings = match self.sort {
@@ -2731,5 +2759,57 @@ impl<S: TableSource> Listing for Entity<TableState<S>> {
 
     fn remove(&self, cx: &mut App) {
         self.update(cx, |table, cx| table.fire_remove(cx));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::Theme;
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Name {
+        Title,
+    }
+
+    struct Rows;
+
+    static COLUMNS: &[ColumnSpec<Name>] = &[ColumnSpec {
+        key: "title",
+        ..ColumnSpec::filling(Name::Title)
+    }];
+
+    impl TableSource for Rows {
+        type Field = Name;
+
+        fn columns(&self) -> &'static [ColumnSpec<Self::Field>] {
+            COLUMNS
+        }
+
+        fn rows(&self, _cx: &App) -> usize {
+            1000
+        }
+
+        fn cell(&self, _cell: Cell<Self::Field>, _cx: &mut App) -> AnyElement {
+            div().into_any_element()
+        }
+
+        fn matches(&self, row: usize, query: &str, _cx: &App) -> bool {
+            query.is_empty() || row % 2 == 1
+        }
+    }
+
+    #[gpui::test]
+    async fn a_search_narrows_the_shown_rows_but_not_the_kept_ones(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            let mut table = TableDelegate::new(Rows, px(800.), cx);
+            table.set_query("odd", cx);
+            assert_eq!(table.row_count(), 500);
+            assert_eq!(table.kept().len(), 1000);
+            assert_eq!(table.kept()[..3], [0, 1, 2]);
+        });
     }
 }
