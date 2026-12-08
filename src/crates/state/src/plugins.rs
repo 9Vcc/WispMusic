@@ -560,7 +560,7 @@ fn install_error_key(detail: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::install_error_key;
+    use super::{install_error_key, resolve_url};
 
     #[test]
     fn abi_errors_get_the_incompatible_copy() {
@@ -569,6 +569,24 @@ mod tests {
             "toast-plugin-incompatible"
         );
         assert_eq!(install_error_key("disk full"), "toast-plugin-failed");
+    }
+
+    #[test]
+    fn a_relative_package_address_follows_the_index_folder() {
+        assert_eq!(
+            resolve_url(
+                "https://host/repo/raw/main/plugins.json",
+                "kugou-0.1.23.wisp"
+            ),
+            "https://host/repo/raw/main/kugou-0.1.23.wisp"
+        );
+        assert_eq!(
+            resolve_url(
+                "https://host/plugins.json",
+                "https://cdn.example/kugou.wisp"
+            ),
+            "https://cdn.example/kugou.wisp"
+        );
     }
 }
 
