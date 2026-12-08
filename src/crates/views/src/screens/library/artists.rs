@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 use std::hash::{BuildHasher as _, RandomState};
 use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis};
 
-use gpui::{AnyElement, App, Entity, SharedString};
+use gpui::{AnyElement, IntoElement as _, App, Entity, SharedString};
 use i18n::t;
 use music::SavedArtist;
 use state::{Library, LibraryPart, LibraryState, Origin, Playback, Shelf};
@@ -112,7 +112,11 @@ impl ArtistSource {
             playback.play_origin(origin.clone(), cx)
         });
 
-        cells::index(cell, playing, true, None, None, press, cx)
+        cells::IndexCell::new(cell)
+            .playing(playing)
+            .playable(true)
+            .press(press)
+            .into_any_element()
     }
 
     pub(super) fn at(&self, row: usize, cx: &App) -> Option<SavedArtist> {
@@ -274,17 +278,23 @@ impl TableSource for ArtistSource {
         }
 
         match cell.field {
-            ArtistField::Cover => cells::avatar(&cell, artist.cover.clone()),
-            ArtistField::Name => cells::name(
-                &cell,
-                artist.name.clone(),
-                theme.foreground,
-                self.marks_local(cx) && Shelf::of(&artist.id).local(),
-            ),
-            ArtistField::AddedAt => cells::dim(&cell, cells::stamp(artist.added_at), muted),
-            ArtistField::LikedAt => {
-                cells::dim(&cell, cells::stamp(self.liked_at(artist, cx)), muted)
+            ArtistField::Cover => {
+                cells::ArtworkCell::new(&cell, artist.cover.clone()).face().into_any_element()
             }
+            ArtistField::Name => cells::TextCell::new(&cell, artist.name.clone())
+                .color(theme.foreground)
+                .local(self.marks_local(cx) && Shelf::of(&artist.id).local())
+                .into_any_element(),
+            ArtistField::AddedAt => {
+                cells::TextCell::dimmed(&cell, cells::stamp(artist.added_at), muted)
+                    .into_any_element()
+            }
+            ArtistField::LikedAt => cells::TextCell::dimmed(
+                &cell,
+                cells::stamp(self.liked_at(artist, cx)),
+                muted,
+            )
+            .into_any_element(),
             ArtistField::Index | ArtistField::Random => cells::blank(&cell),
         }
     }

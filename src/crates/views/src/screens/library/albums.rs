@@ -4,7 +4,7 @@ use std::hash::{BuildHasher as _, RandomState};
 use std::io::Write as _;
 use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis, RangeAxis, Unit};
 
-use gpui::{AnyElement, App, Entity, SharedString, TextAlign};
+use gpui::{AnyElement, IntoElement as _, App, Entity, SharedString, TextAlign};
 use i18n::t;
 use music::Album;
 use state::{Library, LibraryPart, LibraryState, Origin, Playback, Shelf};
@@ -176,7 +176,11 @@ impl AlbumSource {
             playback.play_origin(origin.clone(), cx)
         });
 
-        cells::index(cell, playing, true, None, None, press, cx)
+        cells::IndexCell::new(cell)
+            .playing(playing)
+            .playable(true)
+            .press(press)
+            .into_any_element()
     }
 
     pub(super) fn at(&self, row: usize, cx: &App) -> Option<Album> {
@@ -430,23 +434,37 @@ impl TableSource for AlbumSource {
         }
 
         match cell.field {
-            AlbumField::Cover => cells::artwork(&cell, album.cover.clone()),
-            AlbumField::Name => cells::name(
-                &cell,
-                album.name.clone(),
-                theme.foreground,
-                self.marks_local(cx) && Shelf::of(&album.id).local(),
-            ),
-            AlbumField::Artists => cells::artists(
+            AlbumField::Cover => {
+                cells::ArtworkCell::new(&cell, album.cover.clone()).into_any_element()
+            }
+            AlbumField::Name => cells::TextCell::new(&cell, album.name.clone())
+                .color(theme.foreground)
+                .local(self.marks_local(cx) && Shelf::of(&album.id).local())
+                .into_any_element(),
+            AlbumField::Artists => cells::ArtistsCell::new(
                 &cell,
                 album.artist_refs.clone(),
                 album.artists.clone(),
                 muted,
-            ),
-            AlbumField::Year => cells::dim(&cell, year(album), muted),
-            AlbumField::TrackCount => cells::dim(&cell, format!("{}", album.track_count), muted),
-            AlbumField::AddedAt => cells::dim(&cell, cells::stamp(album.added_at), muted),
-            AlbumField::LikedAt => cells::dim(&cell, cells::stamp(self.liked_at(album, cx)), muted),
+            )
+            .into_any_element(),
+            AlbumField::Year => {
+                cells::TextCell::dimmed(&cell, year(album), muted).into_any_element()
+            }
+            AlbumField::TrackCount => {
+                cells::TextCell::dimmed(&cell, format!("{}", album.track_count), muted)
+                    .into_any_element()
+            }
+            AlbumField::AddedAt => {
+                cells::TextCell::dimmed(&cell, cells::stamp(album.added_at), muted)
+                    .into_any_element()
+            }
+            AlbumField::LikedAt => cells::TextCell::dimmed(
+                &cell,
+                cells::stamp(self.liked_at(album, cx)),
+                muted,
+            )
+            .into_any_element(),
             AlbumField::Index | AlbumField::Random => cells::blank(&cell),
         }
     }

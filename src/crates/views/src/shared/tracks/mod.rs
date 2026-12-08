@@ -499,12 +499,13 @@ impl TrackSource {
     }
 
     fn artist_cell(&self, cell: &Cell<TrackField>, track: &Track, color: Hsla) -> AnyElement {
-        cells::artists(
+        cells::ArtistsCell::new(
             cell,
             track.artist_refs.clone(),
             track.artists.clone(),
             color,
         )
+        .into_any_element()
     }
 
     /// The album's name, which opens the album and, right-clicked, the album's own menu. In a row
@@ -536,7 +537,7 @@ impl TrackSource {
         cx: &App,
     ) -> AnyElement {
         let Some(id) = track.album_id.clone() else {
-            return cells::dim(cell, track.album.clone(), color);
+            return cells::TextCell::dimmed(cell, track.album.clone(), color).into_any_element();
         };
         let album = Wisp::global(cx)
             .library
@@ -551,14 +552,15 @@ impl TrackSource {
                 ..Album::default()
             });
 
-        cells::link(
+        cells::LinkCell::new(
             cell,
             "album",
             track.album.clone(),
             color,
             Destination::Album(id.into()),
-            Some(Item::Album(album)),
         )
+        .menu(Item::Album(album))
+        .into_any_element()
     }
 
     /// Whether a row can start playback now, which a track that has to be streamed cannot while
@@ -575,40 +577,41 @@ impl TrackSource {
     fn index_cell(&self, cell: &Cell<TrackField>, track: &Track, cx: &App) -> AnyElement {
         let playing = self.now_playing(cell.row, cx);
         let playable = self.plays_now(track, cx);
-        let (preload, press) = match playable {
-            false => (None, None),
-            true => {
-                let playback = self.playback.clone();
-                let source = self.provider.clone();
-                let at = cell.row;
-                let preload: Option<cells::Tap> = Some(Box::new(move |cx| {
-                    let Some(track) = source.tracks(cx).get(at).cloned() else {
-                        return;
-                    };
-                    playback.update(cx, |playback, _| playback.preload(&track));
-                }));
-                let provider = self.provider.clone();
-                let table = self.table.clone();
-                let whence = self.whence.clone();
-                let row = cell.row;
-                let press = cells::toggle(&self.playback, playing, move |playback, cx| {
-                    let from = whence.as_ref().and_then(|whence| whence(cx));
-                    match table.as_ref().and_then(|table| table.upgrade()) {
-                        Some(table) => {
-                            if let (queued, Some(start)) = queue(&table, Some(row), cx) {
-                                playback.start(queued, start, from, cx);
-                            }
-                        }
-                        None => playback.start(provider.tracks(cx).to_vec(), row, from, cx),
-                    }
-                });
-                (preload, press)
-            }
-        };
-
         let number = self.number(track, cell.sectioned, cx);
-
-        cells::index(cell, playing, playable, number, preload, press, cx)
+        let mut index = cells::IndexCell::new(cell)
+            .playing(playing)
+            .playable(playable);
+        if let Some(number) = number {
+            index = index.number(number);
+        }
+        if playable {
+            let playback = self.playback.clone();
+            let source = self.provider.clone();
+            let at = cell.row;
+            let preload: cells::Tap = Box::new(move |cx| {
+                let Some(track) = source.tracks(cx).get(at).cloned() else {
+                    return;
+                };
+                playback.update(cx, |playback, _| playback.preload(&track));
+            });
+            index = index.preload(preload);
+            let provider = self.provider.clone();
+            let table = self.table.clone();
+            let whence = self.whence.clone();
+            let row = cell.row;
+            index = index.toggles(&self.playback, move |playback, cx| {
+                let from = whence.as_ref().and_then(|whence| whence(cx));
+                match table.as_ref().and_then(|table| table.upgrade()) {
+                    Some(table) => {
+                        if let (queued, Some(start)) = queue(&table, Some(row), cx) {
+                            playback.start(queued, start, from, cx);
+                        }
+                    }
+                    None => playback.start(provider.tracks(cx).to_vec(), row, from, cx),
+                }
+            });
+        }
+        index.into_any_element()
     }
 
     fn title_cell(
@@ -619,28 +622,33 @@ impl TrackSource {
         detail: Hsla,
         cx: &App,
     ) -> AnyElement {
-        cells::title(
-            cell,
-            track.name.clone(),
-            color,
-            track.explicit.then(|| t!("song-explicit")),
-            track.paid.then(|| t!("song-paid")),
-            self.names_artists(cell, track, cx).then(|| {
-                cells::artists_under(
-                    track.artist_refs.clone(),
-                    track.artists.clone(),
-                    detail,
-                    cx.theme(),
-                )
-            }),
-            match self.marks_local(cx)
-                && track.id.as_deref().is_some_and(|id| Shelf::of(id).local())
-            {
-                true => Some(cells::local_badge(cell.row)),
-                false => None,
-            },
-            self.liked_button(cell, track, cx),
-        )
+        let mut title = cells::TitleCell::new(cell, track.name.clone());
+        if let Some(color) = color {
+            title = title.color(color);
+        }
+        if track.explicit {
+            title = title.explicit(t!("song-explicit"));
+        }
+        if track.paid {
+            title = title.paid(t!("song-paid"));
+        }
+        if self.names_artists(cell, track, cx) {
+            title = title.under(cells::ArtistsUnder::new(
+                track.artist_refs.clone(),
+                track.artists.clone(),
+                detail,
+                cx.theme(),
+            ));
+        }
+        if self.marks_local(cx)
+            && track.id.as_deref().is_some_and(|id| Shelf::of(id).local())
+        {
+            title = title.status(cells::LocalBadge::new(cell.row));
+        }
+        if let Some(liked) = self.liked_button(cell, track, cx) {
+            title = title.liked(liked);
+        }
+        title.into_any_element()
     }
 
     /// Whether the title names the track's artists under it. An album page has no artist column
@@ -959,33 +967,46 @@ impl TableSource for TrackSource {
         };
 
         match cell.field {
-            TrackField::Cover => cells::artwork(&cell, track.cover.clone()),
+            TrackField::Cover => {
+                cells::ArtworkCell::new(&cell, track.cover.clone()).into_any_element()
+            }
             TrackField::Title => self.title_cell(&cell, track, title, detail, cx),
             TrackField::Artists => self.artist_cell(&cell, track, detail),
             TrackField::Album => self.album_cell(&cell, track, detail, cx),
-            TrackField::Genre => cells::dim(&cell, track.tags.join(", "), detail),
+            TrackField::Genre => {
+                cells::TextCell::dimmed(&cell, track.tags.join(", "), detail).into_any_element()
+            }
             TrackField::AddedAt => cells::credited(
                 &cell,
                 track.added_by.as_deref(),
                 cells::stamp(self.provider.added_at(track, cx)),
                 detail,
             ),
-            TrackField::LikedAt => {
-                cells::dim(&cell, cells::stamp(self.liked_at(track, cx)), detail)
-            }
+            TrackField::LikedAt => cells::TextCell::dimmed(
+                &cell,
+                cells::stamp(self.liked_at(track, cx)),
+                detail,
+            )
+            .into_any_element(),
             TrackField::AddedBy => match track.added_by.as_deref() {
                 Some(added) => cells::added_by(&cell, added, detail),
                 None => cells::blank(&cell),
             },
-            TrackField::PlayedAt => {
-                cells::dim(&cell, cells::relative_stamp(track.added_at), detail)
-            }
-            TrackField::Plays => cells::dim(
+            TrackField::PlayedAt => cells::TextCell::dimmed(
+                &cell,
+                cells::relative_stamp(track.added_at),
+                detail,
+            )
+            .into_any_element(),
+            TrackField::Plays => cells::TextCell::dimmed(
                 &cell,
                 track.playcount.map(cells::count).unwrap_or_default(),
                 detail,
-            ),
-            TrackField::Duration => cells::length(&cell, track.duration, detail),
+            )
+            .into_any_element(),
+            TrackField::Duration => cells::TextCell::length(&cell, track.duration)
+                .color(detail)
+                .into_any_element(),
             TrackField::Index | TrackField::Random => cells::blank(&cell),
         }
     }

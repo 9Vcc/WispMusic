@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis, RangeAxis, Unit};
 
-use gpui::{AnyElement, App, Entity, TextAlign};
+use gpui::{AnyElement, IntoElement as _, App, Entity, TextAlign};
 use i18n::t;
 use music::Playlist;
 use router::Destination;
@@ -106,7 +106,11 @@ impl PlaylistSource {
             playback.play_origin(origin.clone(), cx)
         });
 
-        cells::index(cell, playing, true, None, None, press, cx)
+        cells::IndexCell::new(cell)
+            .playing(playing)
+            .playable(true)
+            .press(press)
+            .into_any_element()
     }
 
     pub(super) fn at(&self, row: usize, cx: &App) -> Option<Playlist> {
@@ -246,29 +250,37 @@ impl TableSource for PlaylistSource {
         }
 
         match cell.field {
-            PlaylistField::Cover => cells::artwork(&cell, playlist.cover.clone()),
-            PlaylistField::Name => cells::name(
-                &cell,
-                playlist.name.clone(),
-                theme.foreground,
-                self.marks_local(cx) && Shelf::of(&playlist.id).local(),
-            ),
+            PlaylistField::Cover => {
+                cells::ArtworkCell::new(&cell, playlist.cover.clone()).into_any_element()
+            }
+            PlaylistField::Name => cells::TextCell::new(&cell, playlist.name.clone())
+                .color(theme.foreground)
+                .local(self.marks_local(cx) && Shelf::of(&playlist.id).local())
+                .into_any_element(),
             PlaylistField::Owner => match playlist.owner_id.is_empty() {
-                true => cells::dim(&cell, playlist.owner.clone(), muted),
-                false => cells::link(
+                true => {
+                    cells::TextCell::dimmed(&cell, playlist.owner.clone(), muted).into_any_element()
+                }
+                false => cells::LinkCell::new(
                     &cell,
                     "playlist-owner",
                     playlist.owner.clone(),
                     muted,
                     Destination::User(playlist.owner_id.clone().into()),
-                    None,
-                ),
+                )
+                .into_any_element(),
             },
             PlaylistField::TrackCount => match playlist.track_count == 0 && !playlist.owned {
                 true => cells::blank(&cell),
-                false => cells::dim(&cell, format!("{}", playlist.track_count), muted),
+                false => {
+                    cells::TextCell::dimmed(&cell, format!("{}", playlist.track_count), muted)
+                        .into_any_element()
+                }
             },
-            PlaylistField::Modified => cells::dim(&cell, cells::stamp(playlist.modified_at), muted),
+            PlaylistField::Modified => {
+                cells::TextCell::dimmed(&cell, cells::stamp(playlist.modified_at), muted)
+                    .into_any_element()
+            }
             PlaylistField::Index => cells::blank(&cell),
         }
     }

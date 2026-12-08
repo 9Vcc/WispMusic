@@ -27,6 +27,8 @@ pub(crate) mod popups;
 pub(crate) mod powerbar;
 pub(crate) mod shelves;
 pub(crate) mod smart_playlist;
+pub(crate) mod artist_links;
+pub(crate) mod format;
 pub(crate) mod steps;
 pub(crate) mod table_memory;
 pub(crate) mod tag_editor;
