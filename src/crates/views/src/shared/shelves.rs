@@ -3,6 +3,8 @@ use gpui::{
     AnyElement, App, Axis, Context, Div, ElementId, Entity, EntityId, FontWeight, Pixels,
     ScrollHandle, ScrollEvent, SharedString, WeakEntity, Window, div, point, px,
 };
+
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use i18n::t;
@@ -592,26 +594,48 @@ fn slide(handle: &ScrollHandle, glide: &Glide, forward: bool, window: &mut Windo
 
 /// One horizontal card rail outside a shelf page: a heading with paging arrows over a
 /// sideways scroller. Artist and album pages draw their recommendations with these, so
-/// neither rebuilds the scroll plumbing a shelf keeps for its sections.
+/// neither rebuilds the scroll plumbing a shelf keeps for its sections. A rail opens its
+/// scroll from the window's keyed state, so a page builds it anew every frame and the cards
+/// stay where the listener left them.
 pub(crate) struct Rail {
+    state: Entity<RailState>,
+}
+
+struct RailState {
     scroll: ScrollHandle,
     glide: Glide,
 }
 
 impl Rail {
-    /// A rail that reports its scrolls to `host`, the page holding it.
-    pub(crate) fn new(host: EntityId) -> Self {
-        let mut glide = Glide::default();
-        glide.watch(host);
-        Self {
-            scroll: ScrollHandle::new(),
-            glide,
-        }
+    /// A rail whose scroll is kept under `key`, which should name the page it stands on so
+    /// another page starts over at the first card. It reports its scrolls to `host`.
+    pub(crate) fn open(host: EntityId, key: impl Hash, window: &mut Window, cx: &mut App) -> Self {
+        let mut hasher = DefaultHasher::new();
+        key.hash(&mut hasher);
+        let state = window.use_keyed_state(
+            ElementId::NamedInteger(SharedString::new_static("rail-state"), hasher.finish()),
+            cx,
+            |_, _| {
+                let mut glide = Glide::default();
+                glide.watch(host);
+                RailState {
+                    scroll: ScrollHandle::new(),
+                    glide,
+                }
+            },
+        );
+        Self { state }
     }
 
     /// Catches the glide up with its scroller before the frame draws it.
-    pub(crate) fn sync(&self) {
-        self.glide.sync(&self.scroll);
+    pub(crate) fn sync(&self, cx: &App) {
+        let state = self.state.read(cx);
+        state.glide.sync(&state.scroll);
+    }
+
+    fn parts(&self, cx: &App) -> (ScrollHandle, Glide) {
+        let state = self.state.read(cx);
+        (state.scroll.clone(), state.glide.clone())
     }
 
     /// The rail under its heading: the title with paging arrows beside it while the cards
@@ -635,10 +659,11 @@ impl Rail {
         } = spec;
         let tall = Card::tile_height(tile, window, cx);
         let inset = cx.theme().metrics.inset;
-        let scrolled = self.scroll.clone();
-        let glided = self.glide.clone();
+        let (scroll, glide) = self.parts(cx);
+        let scrolled = scroll.clone();
+        let glided = glide.clone();
         let arrows = match count > columns {
-            true => Some(arrows(tag, place, &self.scroll, &self.glide, notify)),
+            true => Some(arrows(tag, place, &scroll, &glide, notify)),
             false => None,
         };
 
@@ -665,7 +690,7 @@ impl Rail {
             .child(Hold::new(
                 (tag, place),
                 Axis::Horizontal,
-                &self.scroll,
+                &scroll,
                 div()
                     .id((tag, place))
                     .w_full()
@@ -674,7 +699,7 @@ impl Rail {
                     .fade_sides(inset, inset)
                     .overflow_x_scroll()
                     .restrict_scroll_to_axis()
-                    .track_scroll(&self.scroll)
+                    .track_scroll(&scroll)
                     .on_scroll(move |event: &ScrollEvent, window, cx| {
                         ui::hold_swipe(event, &scrolled, cx);
                         if !sideways(event) {

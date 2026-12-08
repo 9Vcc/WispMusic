@@ -150,8 +150,6 @@ pub(crate) struct ArtistView {
     /// place rather than slide the cards under the user.
     release_columns: usize,
     release_tile: Pixels,
-    /// The recommendation rails under the releases, in page order: appears-on.
-    rails: Vec<Rail>,
     cover_viewer: Entity<CoverViewer>,
 }
 
@@ -229,7 +227,6 @@ impl ArtistView {
                 this.release_padding_offset = Pixels::ZERO;
                 this.about_open = false;
                 this.favorites_open = false;
-                this.rails.clear();
                 this.show(LISTED, cx);
                 this.scrollbar.update(cx, |bar, cx| {
                     bar.set_max_offset(None, cx);
@@ -308,7 +305,6 @@ impl ArtistView {
             release_lead: Rc::new(Cell::new(None)),
             release_columns: 0,
             release_tile: Pixels::ZERO,
-            rails: Vec::new(),
             cover_viewer,
         }
     }
@@ -902,7 +898,7 @@ impl ArtistView {
     /// still on its way reads as skeletons only while nothing of it is up.
     fn recommended(
         &self,
-        window: &Window,
+        window: &mut Window,
         notify: &Rc<dyn Fn(&mut App)>,
         cx: &mut App,
     ) -> Vec<AnyElement> {
@@ -924,7 +920,14 @@ impl ArtistView {
             0 => None,
             _ => {
                 let opened = self.me.clone();
-                Some(self.rails[0].render(
+                let rail = Rail::open(
+                    self.me.entity_id(),
+                    ("artist-appears", self.artist_id.clone()),
+                    window,
+                    cx,
+                );
+                rail.sync(cx);
+                Some(rail.render(
                     RailSpec {
                         tag: "artist-appears",
                         place: 0,
@@ -1356,12 +1359,6 @@ impl Render for ArtistView {
         let favorites = self.favorites_link(cx);
         let grid = self.releases(window, cx);
         let about = self.about(cx);
-        while self.rails.is_empty() {
-            self.rails.push(Rail::new(cx.entity_id()));
-        }
-        for rail in &self.rails {
-            rail.sync();
-        }
         let weak = cx.entity().downgrade();
         let notify: Rc<dyn Fn(&mut App)> = Rc::new(move |cx: &mut App| {
             weak.update(cx, |_, cx| cx.notify()).ok();

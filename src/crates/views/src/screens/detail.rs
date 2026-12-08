@@ -111,9 +111,6 @@ pub(crate) struct DetailView {
     popovers: Popovers,
     sliders: Sliders,
     me: WeakEntity<Self>,
-    /// The recommendation rails under the table, in page order: releases, then similar
-    /// artists.
-    rails: Vec<Rail>,
 }
 
 impl DetailView {
@@ -179,7 +176,6 @@ impl DetailView {
             if this.shown != shown {
                 this.shown = shown;
                 this.moved = None;
-                this.rails.clear();
                 this.scrollbar
                     .read(cx)
                     .scroll()
@@ -293,7 +289,6 @@ impl DetailView {
             popovers: Popovers::default(),
             sliders: Sliders::default(),
             me: me.downgrade(),
-            rails: Vec::new(),
         };
         view.restore_filters(cx);
         view
@@ -618,7 +613,7 @@ impl DetailView {
     /// either is up yet, a pending releases rail stands in for both.
     fn recommended(
         &self,
-        window: &Window,
+        window: &mut Window,
         notify: &Rc<dyn Fn(&mut App)>,
         cx: &mut App,
     ) -> Vec<AnyElement> {
@@ -646,7 +641,14 @@ impl DetailView {
         let mut rails = Vec::new();
         if albums > 0 {
             let opened = self.me.clone();
-            rails.push(self.rails[0].render(
+            let rail = Rail::open(
+                self.me.entity_id(),
+                ("detail-also-like", self.shown.clone()),
+                window,
+                cx,
+            );
+            rail.sync(cx);
+            rails.push(rail.render(
                 RailSpec {
                     tag: "detail-also-like",
                     place: 0,
@@ -678,7 +680,14 @@ impl DetailView {
         }
         if artists > 0 {
             let opened = self.me.clone();
-            rails.push(self.rails[1].render(
+            let rail = Rail::open(
+                self.me.entity_id(),
+                ("detail-similar", self.shown.clone()),
+                window,
+                cx,
+            );
+            rail.sync(cx);
+            rails.push(rail.render(
                 RailSpec {
                     tag: "detail-similar",
                     place: 1,
@@ -789,12 +798,6 @@ impl Render for DetailView {
             )
         });
 
-        while self.rails.len() < 2 {
-            self.rails.push(Rail::new(cx.entity_id()));
-        }
-        for rail in &self.rails {
-            rail.sync();
-        }
         let weak = cx.entity().downgrade();
         let notify: Rc<dyn Fn(&mut App)> = Rc::new(move |cx: &mut App| {
             weak.update(cx, |_, cx| cx.notify()).ok();
