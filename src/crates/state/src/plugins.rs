@@ -295,31 +295,31 @@ const DEFAULT_UPDATE_INDEX: &str =
     "https://cnb.cool/MR9vcc/wisp-plugins/-/git/raw/main/plugins.json";
 
 impl Plugins {
-    /// Checks every installed plugin's update address, or the default index for one that has
-    /// none, and installs the newer releases, each after its digest matches the index. `user`
-    /// says the listener asked, so a run that finds nothing to do or fails says so; the startup
-    /// run stays quiet.
+    /// Checks every installed plugin's update address, falling back on the default index for a
+    /// plugin that has none or whose address no longer answers, and installs the newer releases,
+    /// each after its digest matches the index. `user` says the listener asked, so a run that
+    /// finds nothing to do or fails says so; the startup run stays quiet.
     pub fn check_updates_async(&mut self, user: bool, cx: &mut Context<Self>) {
         if self.checking {
             return;
         }
-        // One fetch per address, since a shared index serves several plugins.
+        // One fetch per address, since a shared index serves several plugins. A plugin without
+        // an address of its own, or whose address turns out dead, is looked up in the default
+        // index instead, which is what carries installs from before the self-update era.
         let mut by_url: HashMap<String, Vec<(String, Version)>> = HashMap::new();
+        let mut unlisted: Vec<(String, Version)> = Vec::new();
         for plugin in self.catalog.installed() {
-            let url = plugin
-                .update
-                .clone()
-                .unwrap_or_else(|| DEFAULT_UPDATE_INDEX.to_owned());
             let Ok(version) = Version::parse(&plugin.version) else {
                 log::warn!("plugins: {} has no semantic version", plugin.slug);
                 continue;
             };
-            by_url
-                .entry(url)
-                .or_default()
-                .push((plugin.slug.clone(), version));
+            let entry = (plugin.slug.clone(), version);
+            match plugin.update.clone() {
+                Some(url) => by_url.entry(url).or_default().push(entry),
+                None => unlisted.push(entry),
+            }
         }
-        if by_url.is_empty() {
+        if by_url.is_empty() && unlisted.is_empty() {
             if user {
                 Toasts::show(Outcome::Done, "toast-plugin-up-to-date", cx);
             }
@@ -343,12 +343,28 @@ impl Plugins {
                 async move {
                     let mut packages = Vec::new();
                     let mut failed = false;
+                    let mut retry = unlisted;
                     for (url, installed) in by_url {
                         match fetch_updates(&http, &url, &installed).await {
                             Ok(mut downloaded) => packages.append(&mut downloaded),
                             Err(error) => {
-                                failed = true;
                                 log::warn!("plugins: cannot check {url}: {error:#}");
+                                if url == DEFAULT_UPDATE_INDEX {
+                                    failed = true;
+                                } else {
+                                    retry.extend(installed);
+                                }
+                            }
+                        }
+                    }
+                    if !retry.is_empty() {
+                        match fetch_updates(&http, DEFAULT_UPDATE_INDEX, &retry).await {
+                            Ok(mut downloaded) => packages.append(&mut downloaded),
+                            Err(error) => {
+                                failed = true;
+                                log::warn!(
+                                    "plugins: cannot check {DEFAULT_UPDATE_INDEX}: {error:#}"
+                                );
                             }
                         }
                     }
