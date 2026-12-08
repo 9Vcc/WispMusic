@@ -1,8 +1,7 @@
-use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Axis, Context, Div, ElementId, Entity, EntityId, FontWeight, Pixels,
-    ScrollHandle, ScrollEvent, SharedString, Stateful, WeakEntity, Window, div, point, px,
+    ScrollHandle, ScrollEvent, SharedString, WeakEntity, Window, div, point, px,
 };
 use std::rc::Rc;
 
@@ -838,7 +837,7 @@ pub(crate) fn shelf_heading(
     id: impl Into<ElementId>,
     title: SharedString,
     cx: &App,
-) -> Stateful<Div> {
+) -> ui::SpokenLabel {
     // 中文标题改用内嵌的阿里巴巴普惠体：系统回退字体（雅黑/宋体）在部分字号下
     // 会把「门」这类字的 1px 横画栅格化掉；普惠体笔画均匀，标题要的是比正文重一档
     // 的分量。正文落在 65 Medium（500），这里显式要 SEMIBOLD，才会选到内嵌的
@@ -846,13 +845,10 @@ pub(crate) fn shelf_heading(
     // 归到 500，和正文一样粗。字号用整数像素，行高写死。
     let theme = *cx.theme();
     heading(title.clone(), cx)
-        .id(id)
+        .heading(id, 2)
         .font_family(HEADING_FONT)
         .text_size(px(HEADING_TEXT))
         .line_height(px(HEADING_LINE))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.foreground)
-        .role(Role::Heading)
-        .aria_level(2)
-        .aria_label(title)
 }

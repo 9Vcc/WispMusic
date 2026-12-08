@@ -1652,9 +1652,7 @@ impl Aside {
         let empty = |key: &'static str, cx: &mut Context<Self>| {
             let text = i18n::lookup(key, None);
             vacant(text.clone(), cx)
-                .id(key)
-                .role(Role::Label)
-                .aria_value(text)
+                .spoken(key)
                 .flex_1()
                 .into_any_element()
         };
@@ -2935,9 +2933,7 @@ impl Render for Aside {
                     .when(self.tab == SideTab::Queue && empty, |this| {
                         this.child(
                             vacant(t!("queue-empty"), cx)
-                                .id("queue-empty")
-                                .role(Role::Label)
-                                .aria_value(t!("queue-empty"))
+                                .spoken("queue-empty")
                                 .flex_1(),
                         )
                     })

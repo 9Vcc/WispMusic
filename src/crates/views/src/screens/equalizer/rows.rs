@@ -408,9 +408,7 @@ impl EqualizerView {
             .map(|group| match rows.is_empty() {
                 true => group.child(
                     vacant(empty.clone(), cx)
-                        .id("equalizer-no-filters")
-                        .role(Role::Label)
-                        .aria_value(empty)
+                        .spoken("equalizer-no-filters")
                         .rounded(theme.radius)
                         .border_1()
                         .border_dashed()

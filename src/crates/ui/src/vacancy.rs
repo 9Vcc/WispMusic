@@ -115,10 +115,10 @@ impl RenderOnce for Vacancy {
                 )
             })
             .child({
-                let text = match detail.clone() {
-                    Some(detail) => caption(label.clone(), detail, cx),
-                    None => vacant(label.clone(), cx),
-                };
+                let text = div().child(match detail.clone() {
+                    Some(detail) => caption(label.clone(), detail, cx).into_any_element(),
+                    None => vacant(label.clone(), cx).into_any_element(),
+                });
                 match spoken {
                     Some(id) => text
                         .id(id)

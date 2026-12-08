@@ -116,11 +116,7 @@ impl UserView {
             .gap_4()
             .child({
                 let label = t!("user-playlists");
-                heading(label.clone(), cx)
-                    .id("user-playlists-heading")
-                    .role(Role::Heading)
-                    .aria_level(2)
-                    .aria_label(label)
+                heading(label.clone(), cx).heading("user-playlists-heading", 2)
             })
             .when(empty, |this| {
                 let label = t!("user-playlists-empty");

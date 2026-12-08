@@ -11,7 +11,6 @@ use crate::chrome::{Chrome, Searchable, Toolbar, Tooled};
 use crate::shared::menus::{ItemMenu, liked_menu, new_playlist_menu};
 use crate::shared::playlist_editor::{Edit, PlaylistEditor};
 
-use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, ElementId, Entity, FontWeight, MouseButton, Pixels, Point, Render,
@@ -1460,10 +1459,7 @@ fn deck_row(rows: &[DeckRow], key: DeckKey) -> Option<usize> {
 
 fn head(display: usize, label: SharedString, cx: &App) -> AnyElement {
     heading(label.clone(), cx)
-        .id(("library-group", display))
-        .role(Role::Heading)
-        .aria_level(2)
-        .aria_label(label)
+        .heading(("library-group", display), 2)
         .w_full()
         .pt_2()
         .line_height(relative(LEADING))

@@ -105,8 +105,8 @@ pub use input::{
 };
 pub use kbd::Kbd;
 pub use label::{
-    TAILS, Tails, eyebrow, eyebrow_with, faint, heading, spoken, spoken_eyebrow, spoken_heading,
-    spoken_steady, spoken_vacant, vacant,
+    Faint, Label, SpokenLabel, TAILS, Tails, eyebrow, eyebrow_with, faint, heading, spoken,
+    spoken_eyebrow, spoken_heading, spoken_steady, spoken_vacant, vacant,
 };
 pub use lattice::Lattice;
 pub use layout::{ALWAYS, MIN_CONTENT, ROOMY, Room, SNUG, Steady, VAST, WIDE};

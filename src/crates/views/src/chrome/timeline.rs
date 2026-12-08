@@ -263,7 +263,7 @@ impl Render for Timeline {
                     t!("player-time-left", time = &left),
                     align_end,
                 )
-                .aria_value(t!("player-time-left-spoken", time = &left))
+                .said(t!("player-time-left-spoken", time = &left))
             }
             false => clock_label("player-duration", clock(total), align_end),
         };

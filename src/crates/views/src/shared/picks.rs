@@ -1,6 +1,5 @@
 use std::rc::Rc;
 
-use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{App, ClickEvent, Entity, MouseDownEvent, Pixels, SharedString, Window, div};
 use music::Track;
@@ -197,17 +196,12 @@ impl RenderOnce for Picks {
                             .gap_0()
                             .children(self.eyebrow.map(|label| {
                                 eyebrow(label.clone(), cx)
-                                    .id(SharedString::from(format!("{id}-eyebrow")))
-                                    .role(Role::Label)
-                                    .aria_value(label)
+                                    .spoken(SharedString::from(format!("{id}-eyebrow")))
                             }))
                             .child({
                                 let title = i18n::lookup(self.title, None);
                                 heading(title.clone(), cx)
-                                    .id(SharedString::from(format!("{id}-heading")))
-                                    .role(Role::Heading)
-                                    .aria_level(2)
-                                    .aria_label(title)
+                                    .heading(SharedString::from(format!("{id}-heading")), 2)
                             }),
                     )
                     .child(
@@ -248,9 +242,7 @@ impl RenderOnce for Picks {
                 let vacancy = i18n::lookup(self.vacancy, None);
                 this.child(
                     vacant(vacancy.clone(), cx)
-                        .id(SharedString::from(format!("{id}-vacancy")))
-                        .role(Role::Label)
-                        .aria_value(vacancy),
+                        .spoken(SharedString::from(format!("{id}-vacancy"))),
                 )
             })
             .when(!barren, |this| {

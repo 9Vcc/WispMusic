@@ -1442,10 +1442,7 @@ impl SettingsView {
         let heading = title.map(|key| {
             let label = i18n::lookup(key, None);
             group_heading(label.clone(), icon, cx)
-                .id(SharedString::from(format!("settings-group-{key}")))
-                .role(Role::Heading)
-                .aria_level(2)
-                .aria_label(label)
+                .heading(SharedString::from(format!("settings-group-{key}")), 2)
         });
         let carded = cards.is_some();
         let cards = cards.map(|slot| {
@@ -1995,6 +1992,10 @@ fn result_key(page: SettingsPage, slot: Slot) -> String {
 }
 
 /// A group's heading: its icon, when it has one, before its name as an uppercase eyebrow.
-pub(super) fn group_heading(label: SharedString, icon: Option<&'static str>, cx: &App) -> Div {
+pub(super) fn group_heading(
+    label: SharedString,
+    icon: Option<&'static str>,
+    cx: &App,
+) -> ui::Label {
     ui::eyebrow_with(icon, label, cx).mb(cx.theme().metrics.pad)
 }

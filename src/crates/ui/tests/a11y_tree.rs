@@ -39,9 +39,9 @@ use gpui::{
     div,
 };
 use ui::{
-    Button, Card, Checkbox, DraggedPin, Field, Form, Glowing as _, Input, OptionCard, OtpInput,
-    Pin, PinKind, Pinnable as _, Radio, RangeScrubber, RangeState, Scrubber, ScrubberState, Spot,
-    Theme, Toast,
+    Button, Card, Checkbox, DraggedPin, Field, Form, Glowing as _, Input, Label, OptionCard,
+    OtpInput, Pin, PinKind, Pinnable as _, Radio, RangeScrubber, RangeState, Scrubber,
+    ScrubberState, Spot, Theme, Toast,
 };
 
 /// Formats what the frame builder would put in the tree for `element`.
@@ -359,8 +359,11 @@ async fn labelled_field_reads_as_a_group_named_for_its_label(cx: &mut TestAppCon
 
 #[gpui::test]
 async fn spoken_text_names_itself_from_its_value(cx: &mut TestAppContext) {
-    let lines = open_probe(cx, |_, _| {
-        let element = ui::spoken("version", "0.45.0").into_element();
+    let lines = open_probe(cx, |window, cx| {
+        let element = Label::new("0.45.0")
+            .spoken("version")
+            .render(window, cx)
+            .into_element();
         snapshot("spoken", &element)
     });
     let lines = rendered(&lines, "spoken");
@@ -682,8 +685,12 @@ async fn named_input_reads_its_hint_as_placeholder(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn spoken_heading_lists_among_headings(cx: &mut TestAppContext) {
-    let lines = open_probe(cx, |_, cx| {
-        let element = ui::spoken_heading("about", "About", 2, cx).into_element();
+    let lines = open_probe(cx, |window, cx| {
+        let element = Label::new("About")
+            .title()
+            .heading("about", 2)
+            .render(window, cx)
+            .into_element();
         snapshot("spoken-heading", &element)
     });
     let lines = rendered(&lines, "spoken-heading");
@@ -705,8 +712,12 @@ async fn spoken_heading_lists_among_headings(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn spoken_eyebrow_reads_as_written(cx: &mut TestAppContext) {
-    let lines = open_probe(cx, |_, cx| {
-        let element = ui::spoken_eyebrow("pinned", "Pinned", cx).into_element();
+    let lines = open_probe(cx, |window, cx| {
+        let element = Label::new("Pinned")
+            .eyebrow()
+            .spoken("pinned")
+            .render(window, cx)
+            .into_element();
         snapshot("spoken-eyebrow", &element)
     });
     let lines = rendered(&lines, "spoken-eyebrow");
@@ -720,8 +731,12 @@ async fn spoken_eyebrow_reads_as_written(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn spoken_vacant_names_itself_from_its_value(cx: &mut TestAppContext) {
-    let lines = open_probe(cx, |_, cx| {
-        let element = ui::spoken_vacant("empty", "Nothing here yet", cx).into_element();
+    let lines = open_probe(cx, |window, cx| {
+        let element = Label::new("Nothing here yet")
+            .vacant()
+            .spoken("empty")
+            .render(window, cx)
+            .into_element();
         snapshot("spoken-vacant", &element)
     });
     let lines = rendered(&lines, "spoken-vacant");

@@ -1027,10 +1027,7 @@ impl SearchView {
                 .child({
                     let label = t!("search-best-match");
                     eyebrow(label.clone(), cx)
-                        .id("search-best-heading")
-                        .role(Role::Heading)
-                        .aria_level(2)
-                        .aria_label(label)
+                        .heading("search-best-heading", 2)
                         .pb_1()
                 })
                 .child(card)
@@ -1176,10 +1173,7 @@ impl SearchView {
             .child({
                 let label = t!("search-results");
                 eyebrow(label.clone(), cx)
-                    .id("search-results-heading")
-                    .role(Role::Heading)
-                    .aria_level(2)
-                    .aria_label(label)
+                    .heading("search-results-heading", 2)
                     .pb_1()
             })
             .into_any_element();

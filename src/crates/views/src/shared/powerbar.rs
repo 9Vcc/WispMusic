@@ -571,10 +571,7 @@ impl Render for Powerbar {
                 let label = t!("search-recent");
                 this.child(
                     eyebrow(label.clone(), cx)
-                        .id("powerbar-recent-heading")
-                        .role(Role::Heading)
-                        .aria_level(2)
-                        .aria_label(label)
+                        .heading("powerbar-recent-heading", 2)
                         .px(theme.metrics.pad * 2.)
                         .pt(theme.metrics.pad * 1.5),
                 )

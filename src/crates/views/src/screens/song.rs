@@ -361,10 +361,6 @@ impl SongView {
                         // A linked row speaks as one link, so its lines stay anonymous, while an
                         // unlinked row has no node of its own and exposes each line instead.
                         let linked = credit.id.is_some();
-                        let line = |id: (&'static str, usize), text: SharedString| match linked {
-                            true => div().id(id).child(text),
-                            false => ui::spoken(id, text),
-                        };
                         let row = div()
                             .flex()
                             .items_center()
@@ -381,19 +377,42 @@ impl SongView {
                                     .flex_1()
                                     .min_w_0()
                                     .gap_0p5()
-                                    .child(
-                                        line(("song-credit-name", index), name.clone())
+                                    .child(match linked {
+                                        true => div()
+                                            .id(("song-credit-name", index))
                                             .min_w_0()
                                             .truncate()
                                             .tails()
-                                            .font_weight(FontWeight::MEDIUM),
-                                    )
-                                    .child(
-                                        line(("song-credit-role", index), role.clone())
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(name.clone())
+                                            .into_any_element(),
+                                        false => ui::spoken(
+                                            ("song-credit-name", index),
+                                            name.clone(),
+                                        )
+                                        .min_w_0()
+                                        .truncate()
+                                        .tails()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .into_any_element(),
+                                    })
+                                    .child(match linked {
+                                        true => div()
+                                            .id(("song-credit-role", index))
                                             .min_w_0()
                                             .text_size(theme.text(Text::Small))
-                                            .text_color(theme.muted_foreground),
-                                    ),
+                                            .text_color(theme.muted_foreground)
+                                            .child(role.clone())
+                                            .into_any_element(),
+                                        false => ui::spoken(
+                                            ("song-credit-role", index),
+                                            role.clone(),
+                                        )
+                                        .min_w_0()
+                                        .text_size(theme.text(Text::Small))
+                                        .text_color(theme.muted_foreground)
+                                        .into_any_element(),
+                                    }),
                             );
 
                         match credit.id {
