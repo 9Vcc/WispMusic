@@ -15,6 +15,7 @@ update.json 的 `notes` 字段；匹配不到时回落「未发布」段落，�
 - 把 banner.jpg、banner.jpeg、banner.png 或 banner.webp 放进本地歌手的文件夹，歌手页就用它作横幅
 - 打开 .m3u/.m3u8 歌单文件或用文件夹启动时，直接按其中歌曲开播；安装器登记了歌单的「打开方式」
 - 歌曲列表可点击 # 列排序，回到列表原本的顺序
+- settings.json 的 appearance.frame_cap 可按帧率上限限制前台绘制（0 关闭，最低 15）
 
 ### 修复
 

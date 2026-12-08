@@ -320,6 +320,8 @@ const RELOAD_RETRY_DELAY: Duration = Duration::from_secs(1);
 const RELOAD_RETRIES: usize = 3;
 const THEMES_DIRECTORY: &str = "themes";
 const DEFAULT_VOLUME: f32 = 0.7;
+/// The lowest frame rate cap settings.json can set, so a typo cannot leave the window unusable.
+const MIN_FRAME_RATE: u32 = 15;
 /// [wisp] 前置放大的边界（dB）。
 pub const PREAMP_MIN: f32 = -12.;
 pub const PREAMP_MAX: f32 = 12.;
@@ -760,6 +762,10 @@ struct Appearance {
     reduce_motion: String,
     motion_pace: String,
     battery_saver: String,
+    /// The frame rate cap of the window at all times, 0 for none. Set only in settings.json
+    /// and read once at start.
+    #[serde(deserialize_with = "read_frame_rate")]
+    frame_cap: u32,
     theme_overrides: ThemeOverrides,
     fullscreen_controls_autohide: String,
     os_fullscreen: bool,
@@ -1162,6 +1168,7 @@ impl Default for Appearance {
             reduce_motion: Stillness::default().id().to_owned(),
             motion_pace: Pace::default().id().to_owned(),
             battery_saver: Saver::default().id().to_owned(),
+            frame_cap: 0,
             theme_overrides: ThemeOverrides::default(),
             fullscreen_controls_autohide: FullscreenControlsAutohide::Automatic.id().to_owned(),
             os_fullscreen: false,
@@ -2024,6 +2031,12 @@ impl AppSettings {
 
     pub fn saver(&self) -> Saver {
         Saver::from_id(&self.values.appearance.battery_saver)
+    }
+
+    /// The shortest frame interval the window keeps even while it is in front. Set only in
+    /// settings.json and read once at start.
+    pub fn frame_cap(&self) -> Option<Duration> {
+        frame_interval(self.values.appearance.frame_cap)
     }
 
     pub fn system_theme(&self) -> ThemeKind {
@@ -4004,6 +4017,20 @@ fn place_lyrics_provider(
     true
 }
 
+/// The interval of a frame rate cap, none for 0.
+fn frame_interval(rate: u32) -> Option<Duration> {
+    (rate > 0).then(|| Duration::from_secs(1) / rate.max(MIN_FRAME_RATE))
+}
+
+/// Reads a frame rate cap, raising a rate below the floor to it and rounding a fractional one.
+fn read_frame_rate<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_f64().map_or(0, |rate| match rate == 0. {
+        true => 0,
+        false => rate.clamp(MIN_FRAME_RATE as f64, u32::MAX as f64) as u32,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -4474,5 +4501,20 @@ mod tests {
             &SLUGS
         ));
         assert_eq!(pinned.len(), 2);
+    }
+
+    #[test]
+    fn frame_rate_reads_numbers_and_raises_a_typo_to_the_floor() {
+        let read =
+            |json: &str| read_frame_rate(&mut serde_json::Deserializer::from_str(json)).unwrap();
+        assert_eq!(read("120"), 120);
+        assert_eq!(read("0"), 0);
+        assert_eq!(read("-5"), MIN_FRAME_RATE);
+        assert_eq!(read("16.5"), 16);
+        assert_eq!(read("0.5"), MIN_FRAME_RATE);
+        assert_eq!(read("null"), 0);
+        assert_eq!(frame_interval(0), None);
+        assert_eq!(frame_interval(5), Some(Duration::from_secs(1) / 15));
+        assert_eq!(frame_interval(60), Some(Duration::from_secs(1) / 60));
     }
 }

@@ -375,6 +375,7 @@ fn open_window(cx: &mut App, splash: bool) {
 
     let settings = Wisp::global(cx).settings.read(cx);
     let saver = settings.saver();
+    let frame_cap = settings.frame_cap();
     let traffic_lights = gpui::point(px(9.), px(9.));
     let look = settings.look();
     let background = ui::backdrop(look.blur_window, look.transparent);
@@ -391,6 +392,8 @@ fn open_window(cx: &mut App, splash: bool) {
                 traffic_light_position: Some(traffic_lights),
             }),
             inactive_frame_interval: saver.interval(),
+            // The foreground cap from settings.json, off unless set.
+            frame_interval: frame_cap,
             // Low Power Mode and power-saver profiles would otherwise cap every frame at 30 fps.
             low_power_frame_interval: None,
             is_movable: true,
