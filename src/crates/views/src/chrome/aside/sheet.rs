@@ -1,0 +1,1737 @@
+use super::*;
+use super::queue::*;
+use super::verse::*;
+
+impl Aside {
+    pub(super) fn row(
+        track: Track,
+        index: usize,
+        position: QueuePosition,
+        queue_revision: u64,
+        look: RowLook,
+        (place, total): (usize, usize),
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let RowLook {
+            playing,
+            drop_line,
+            queued,
+        } = look;
+        let theme = *cx.theme();
+        let queue_index = position.upcoming();
+        let uid = Wisp::global(cx)
+            .queue
+            .read(cx)
+            .uid(position)
+            .map(str::to_owned);
+        let play_uid = uid.clone();
+        let press_uid = uid.clone();
+        let current = position == QueuePosition::Current;
+        let title = match position {
+            QueuePosition::Past(_) => theme.muted_foreground,
+            QueuePosition::Current => theme.primary,
+            QueuePosition::Upcoming(_) => theme.foreground,
+        };
+        let pin = track.pin();
+        let menu_track = track.clone();
+        // A queue entry keeps its uid while it moves, so its nodes stay put for screen readers.
+        let key = match (uid.as_deref(), position) {
+            (Some(uid), QueuePosition::Past(_)) => format!("past-{uid}"),
+            (Some(uid), QueuePosition::Current) => format!("now-{uid}"),
+            (Some(uid), QueuePosition::Upcoming(_)) => format!("next-{uid}"),
+            (None, _) => index.to_string(),
+        };
+        let added = track
+            .added_by
+            .as_deref()
+            .filter(|added| queued && !added.name.is_empty() && added.name != added.id);
+        let about = match added {
+            Some(added) => SharedString::from(format!(
+                "{}, {}",
+                track.artists,
+                t!("queue-added-by", name = added.name.as_str())
+            )),
+            None => SharedString::from(track.artists.clone()),
+        };
+
+        let card = Card::new(
+            SharedString::from(format!("queue-track-{key}")),
+            SharedString::from(track.name.clone()),
+        )
+        .aria_description(about)
+        .cover(track.cover.clone())
+        .bare_meta(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .min_w_0()
+                .child(
+                    crate::shared::cells::artist_links(
+                        SharedString::from(format!("queue-track-artist-{key}")),
+                        track.artist_refs.clone(),
+                        track.artists.clone(),
+                        theme.muted_foreground,
+                    )
+                    .text_size(theme.text(Text::Small))
+                    .truncate(),
+                )
+                .when_some(added, |this, added| this.child(adder(added, &theme))),
+        )
+        .tint(title)
+        .when(track.explicit, Card::explicit)
+        .when_some(play_uid.clone(), |card, uid| {
+            card.play(
+                playing,
+                cx.listener(move |this, _, _, cx| {
+                    this.playback
+                        .update(cx, |playback, cx| playback.play_queue(&uid, cx));
+                }),
+            )
+        })
+        .menu(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+            this.track_menu.reset(cx);
+            this.context_menu = Some(ContextMenuState {
+                track: menu_track.clone(),
+                revision: queue_revision,
+                position: event.position,
+            });
+            cx.notify();
+        }))
+        .when(!current, |card| {
+            card.press(cx.listener(move |this, _, _, cx| {
+                if let Some(uid) = press_uid.as_deref() {
+                    this.playback
+                        .update(cx, |playback, cx| playback.play_queue(uid, cx));
+                }
+            }))
+        })
+        .when(queue_index.is_some(), |card| {
+            card.collapsed_action(
+                Button::new(SharedString::from(format!("remove-queued-track-{key}")))
+                    .ghost()
+                    .small()
+                    .mr_1()
+                    .icon("icons/x.svg")
+                    .tooltip("menu-remove-from-queue")
+                    .tint(theme.muted_foreground)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.queue.update(cx, |queue, cx| {
+                            if let Some(position) =
+                                uid.as_deref().and_then(|uid| queue.position(uid))
+                            {
+                                queue.remove(position, cx);
+                            }
+                        });
+                    })),
+            )
+        })
+        .when_some(queue_index, |this, target| {
+            this.on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<DraggedPin>, _, cx| {
+                    this.set_gap(
+                        event.bounds,
+                        event.event.position,
+                        target,
+                        event.drag(cx).spot(QUEUE),
+                        cx,
+                    );
+                }),
+            )
+            .on_drag_move(cx.listener(
+                move |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                    this.set_gap(event.bounds, event.event.position, target, None, cx);
+                },
+            ))
+        })
+        .when_some(pin, |this, pin| match queue_index {
+            Some(index) => this.pin_from(pin, Spot::new(QUEUE, index).revision(queue_revision)),
+            None => this.pin(pin),
+        });
+
+        div()
+            .id(SharedString::from(format!("queue-track-container-{key}")))
+            .role(Role::ListItem)
+            .aria_position_in_set(place)
+            .aria_size_of_set(total)
+            .relative()
+            .min_w_0()
+            .child(card)
+            .when_some(drop_line, |this, edge| this.child(drop_marker(edge, cx)))
+    }
+
+    pub(super) fn menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let ContextMenuState {
+            track, position, ..
+        } = self.context_menu.clone()?;
+
+        Some(
+            Popup::new(position, self.track_menu.for_track(&track, cx))
+                .on_close(cx.listener(|this, _, _, cx| this.dismiss_menu(cx))),
+        )
+    }
+
+    /// The panel's title and, over the queue, the controls that change it.
+    pub(super) fn header(
+        &self,
+        sections: &Sections,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = *cx.theme();
+
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .h(snapped(theme.metrics.header, window))
+            .px_2()
+            .when(self.titled, |this| {
+                this.border_b_1().border_color(theme.border).child(eyebrow(
+                    match self.tab {
+                        SideTab::Queue => t!("queue-title"),
+                        SideTab::Lyrics => t!("lyrics-title"),
+                    },
+                    cx,
+                ))
+            })
+            .when(!self.titled, |this| {
+                this.justify_end().pr(theme.metrics.control + px(8.))
+            })
+            // [wisp] 歌词偏移微调：按歌曲记住，正值让歌词提前。
+            .when(self.tab == SideTab::Lyrics, |this| {
+                this.child(self.versions_button(cx))
+                    .child(self.offset_controls(cx))
+            })
+            .when(self.tab == SideTab::Queue, |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        // Only where a station exists to keep the queue going.
+                        .when(
+                            Wisp::global(cx).session.read(cx).capabilities().radio,
+                            |this| {
+                                this.child(
+                                    Button::new("toggle-radio")
+                                        .ghost()
+                                        .small()
+                                        .icon("icons/radio.svg")
+                                        .tooltip("queue-radio")
+                                        .aria_toggled(Toggled::from(
+                                            self.playback.read(cx).suggesting(),
+                                        ))
+                                        .tint(match self.playback.read(cx).suggesting() {
+                                            true => theme.primary,
+                                            false => theme.muted_foreground,
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.playback.update(cx, |playback, cx| {
+                                                playback.toggle_radio(cx)
+                                            });
+                                        })),
+                                )
+                            },
+                        )
+                        .child(
+                            Button::new("reset-queue")
+                                .ghost()
+                                .small()
+                                .label(t!("queue-reset"))
+                                .tint(theme.muted_foreground)
+                                .disabled(!self.queue.read(cx).reordered())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.playback.update(cx, |playback, cx| {
+                                        playback.reset_queue(cx)
+                                    });
+                                })),
+                        )
+                        .child(
+                            Button::new("clear-queue")
+                                .ghost()
+                                .small()
+                                .label(t!("queue-clear"))
+                                .tint(theme.muted_foreground)
+                                .disabled(
+                                    sections.past == 0
+                                        && !sections.current
+                                        && sections.upcoming == 0,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.playback
+                                        .update(cx, |playback, cx| playback.clear_queue(cx));
+                                })),
+                        ),
+                )
+            })
+    }
+
+    /// [wisp] 歌词版本按钮：多个源都命中时出现，点开列出自动与各源（逐字会标注）。
+    pub(super) fn versions_button(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = *cx.theme();
+        let lyrics = self.lyrics.read(cx);
+        if lyrics.hits().len() < 2 {
+            return div().into_any_element();
+        }
+        let manual = lyrics.picked();
+
+        Button::new("lyrics-versions")
+            .ghost()
+            .small()
+            .icon("icons/mic-vocal.svg")
+            .tooltip("lyrics-version-pick")
+            .tint(match manual {
+                true => theme.primary,
+                false => theme.muted_foreground,
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.version_menu = Some(window.mouse_position());
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// [wisp] 版本菜单：自动（按设置里的源顺序）与每个命中的源。
+    pub(super) fn versions_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let position = self.version_menu?;
+        // 先把要列的东西取出来，借用在构建菜单项的闭包之前就结束。
+        let (manual, entries): (bool, Vec<(usize, SharedString, bool)>) = {
+            let lyrics = self.lyrics.read(cx);
+            let chosen = lyrics.current().map(|hit| hit.source);
+            let entries = lyrics
+                .hits()
+                .iter()
+                .enumerate()
+                .map(|(index, hit)| {
+                    let name = crate::screens::settings::lyrics::source_name(hit.source);
+                    let label: SharedString = match hit.lyrics.worded() {
+                        true => t!("lyrics-version-worded-item", source = name.as_ref()),
+                        false => name,
+                    };
+                    (index, label, chosen == Some(hit.source))
+                })
+                .collect();
+            (lyrics.picked(), entries)
+        };
+
+        let mut items = vec![
+            MenuItem::new("lyrics-version-auto", t!("lyrics-version-auto"))
+                .selected(!manual)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.version_menu = None;
+                    this.lyrics.update(cx, |lyrics, cx| lyrics.choose_auto(cx));
+                    cx.notify();
+                })),
+        ];
+        items.extend(entries.into_iter().map(|(index, label, selected)| {
+            MenuItem::new(SharedString::from(format!("lyrics-version-{index}")), label)
+                .selected(selected)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.version_menu = None;
+                    this.lyrics
+                        .update(cx, |lyrics, cx| lyrics.choose(index, cx));
+                    cx.notify();
+                }))
+        }));
+
+        Some(
+            Popup::new(position, Menu::new("lyrics-versions-menu").items(items)).on_close(
+                cx.listener(|this, _, _, cx| {
+                    this.version_menu = None;
+                    cx.notify();
+                }),
+            ),
+        )
+    }
+
+    /// [wisp] 歌词偏移的 −0.5s / +0.5s 按钮；偏移非零时，那颗显示数值的按钮同时是重置。
+    pub(super) fn offset_controls(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = *cx.theme();
+        let offset = self.lyrics.read(cx).offset_ms();
+        let step = state::LYRIC_OFFSET_NUDGE_MS;
+        let shown = SharedString::from(format!("{:+.1}s", offset as f32 / 1000.));
+
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .when(offset != 0, |this| {
+                this.child(
+                    Button::new("lyric-offset-reset")
+                        .ghost()
+                        .small()
+                        .label(shown)
+                        .tooltip("lyrics-offset-reset")
+                        .tint(theme.primary)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.lyrics.update(cx, |lyrics, cx| lyrics.reset_offset(cx));
+                        })),
+                )
+            })
+            .child(
+                Button::new("lyric-offset-back")
+                    .ghost()
+                    .small()
+                    .icon("icons/minus.svg")
+                    .tooltip("lyrics-offset-back")
+                    .tint(theme.muted_foreground)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.lyrics
+                            .update(cx, |lyrics, cx| lyrics.nudge_offset(-step, cx));
+                    })),
+            )
+            .child(
+                Button::new("lyric-offset-forward")
+                    .ghost()
+                    .small()
+                    .icon("icons/plus.svg")
+                    .tooltip("lyrics-offset-forward")
+                    .tint(theme.muted_foreground)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.lyrics
+                            .update(cx, |lyrics, cx| lyrics.nudge_offset(step, cx));
+                    })),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn follow(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.tab != SideTab::Lyrics || self.pinned {
+            return None;
+        }
+
+        Some(
+            self.raised(
+                ui::perched(
+                    Button::new("resume-pin")
+                        .secondary()
+                        .icon("icons/undo-2.svg")
+                        .tooltip("lyrics-follow")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.anchor_verse();
+                            cx.notify();
+                        })),
+                    cx,
+                ),
+                cx,
+            ),
+        )
+    }
+
+    /// The trip back to the now-playing row, or to the top while nothing is playing, once the
+    /// queue has drifted far enough from it to want one.
+    pub(super) fn recall(&self, sections: &Sections, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        if self.tab != SideTab::Queue {
+            return None;
+        }
+        let goal = self.resting_offset(sections, window, cx)?;
+        let tooltip = match sections.current {
+            true => "queue-return-playing",
+            false => "nav-return-top",
+        };
+        let perch = ui::return_to("queue-return-top", &self.scrollbar, goal, tooltip, cx)?;
+
+        Some(self.raised(perch, cx))
+    }
+
+    /// The floating follow and return buttons of a fullscreen aside, which leaves them out of
+    /// its own render. The fullscreen player draws them over the panel itself, so they stay
+    /// above the visualizer it lays over the panel's text.
+    pub(crate) fn perches(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
+        let sections = self.playback.read(cx).shown_queue(cx).sections;
+        self.follow(cx)
+            .into_iter()
+            .chain(self.recall(&sections, window, cx))
+            .collect()
+    }
+
+    /// Places floating controls the way every sidebar does in the workspace, or above the
+    /// fullscreen transport.
+    pub(super) fn raised(&self, perch: Div, cx: &App) -> Div {
+        match self.titled {
+            true => Chrome::sidebar_perch(perch, cx),
+            false => perch.bottom_16(),
+        }
+    }
+
+    /// Only workspace asides sit behind the player bar; fullscreen keeps its own clearance.
+    pub(super) fn bottom(&self, cx: &App) -> Pixels {
+        match self.titled {
+            true => Chrome::bottom(cx),
+            false => Pixels::ZERO,
+        }
+    }
+
+    /// The part of the sheet's `view` above the player bar, which is where the sung line is
+    /// pinned, so a translucent bar the sheet runs under does not lower the verses. It goes by
+    /// where the bar stands rather than by `Chrome::bottom`, since `view` is last frame's layout
+    /// and the two would disagree for a frame after the bar turns translucent.
+    pub(super) fn shown(&self, mut view: Bounds<Pixels>, window: &Window, cx: &App) -> Bounds<Pixels> {
+        if !self.titled {
+            return view;
+        }
+        let foot = window.viewport_size().height - PlayerBar::height(window, cx);
+        view.size.height = (view.bottom().min(foot) - view.top()).max(Pixels::ZERO);
+        view
+    }
+
+    pub(super) fn verses(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.tab == SideTab::Lyrics
+            && self.settings.read(cx).stroke_lyrics()
+            && self
+                .lyrics
+                .read(cx)
+                .current()
+                .is_some_and(|hit| matches!(&hit.lyrics, music::Lyrics::Synced { .. }))
+        {
+            return div()
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .child(self.stroke.clone())
+                .into_any_element();
+        }
+        if self.tab == SideTab::Lyrics
+            && self.settings.read(cx).fan_lyrics()
+            && self.lyrics.read(cx).current().is_some_and(|hit| {
+                matches!(&hit.lyrics, music::Lyrics::Synced { lines } if !lines.is_empty())
+            })
+        {
+            return div()
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .child(self.fan.clone())
+                .into_any_element();
+        }
+        if self.settings.read(cx).breathing_lyrics() && self.spectrum_listener.is_none() {
+            if let Some(spectrum) = self.playback.read(cx).spectrum(cx) {
+                self.spectrum_listener = Some(spectrum.listen());
+            }
+        }
+        let theme = *cx.theme();
+        let playback = self.playback.read(cx);
+        let position = playback.live_position();
+        let singing = matches!(playback.state(), PlaybackState::Playing);
+        let bass = playback
+            .spectrum(cx)
+            .map(|spectrum| bass_energy(&spectrum))
+            .unwrap_or(0.);
+        let now = std::time::Instant::now();
+        let elapsed = now
+            .duration_since(self.breath_since)
+            .as_secs_f32()
+            .min(0.064);
+        self.breath_since = now;
+        let target = match singing {
+            true => bass,
+            false => 0.,
+        };
+        let tau = match target > self.breath_energy {
+            true => BREATH_ATTACK_SECS,
+            false => BREATH_RELEASE_SECS,
+        };
+        self.breath_energy = approach(self.breath_energy, target, elapsed, tau);
+        let lyrics = self.lyrics.read(cx);
+        // [wisp] 歌词时基按歌曲偏移：正值（歌词提前）加到播放位置上，负值回退，不早于 0。
+        let position = match lyrics.offset_ms() {
+            0 => position,
+            ms if ms > 0 => position + lyrics.offset_time(),
+            _ => position.saturating_sub(lyrics.offset_time()),
+        };
+        let state = lyrics.state().clone();
+        let shown = lyrics.current().is_some();
+        let mirrored = lyrics
+            .current()
+            .is_some_and(|hit| reads_right_to_left(&hit.lyrics));
+        let lines = match (&state, lyrics.current().map(|hit| &hit.lyrics)) {
+            (LyricsState::Ready, Some(music::Lyrics::Synced { lines })) => Some(lines.clone()),
+            _ => None,
+        };
+        if let Some(hit) = lyrics.current() {
+            let language = i18n::language();
+            let fresh = self.credit.as_ref().is_some_and(|credit| {
+                credit.source == hit.source
+                    && credit.writers == hit.writers
+                    && credit.language == language
+            });
+            if !fresh {
+                self.credit = Some(Credit {
+                    source: hit.source,
+                    writers: hit.writers.clone(),
+                    language,
+                    lines: credit_lines(hit.source, &hit.writers),
+                });
+            }
+        }
+        let following = (self.verse_of.as_deref() != lyrics.following())
+            .then(|| lyrics.following().map(str::to_owned));
+        let take = lyrics.revision();
+        let (
+            karaoke_lyrics,
+            romanization_scripts,
+            blur_lyrics,
+            lyrics_blur_amount,
+            fade_lyrics,
+            edge_feather_lyrics,
+            distance_scale_lyrics,
+            breathing_lyrics,
+            gap_dots_lyrics,
+            parallax_lyrics,
+        ) = {
+            let settings = self.settings.read(cx);
+            (
+                settings.karaoke_lyrics(),
+                settings
+                    .romanized_lyrics()
+                    .then(|| settings.romanization_scripts()),
+                settings.blur_lyrics(),
+                settings.lyrics_blur_amount(),
+                settings.fade_lyrics(),
+                settings.edge_feather_lyrics(),
+                settings.distance_scale_lyrics(),
+                settings.breathing_lyrics(),
+                settings.gap_dots_lyrics(),
+                settings.parallax_lyrics(),
+            )
+        };
+        let karaoke_effects = karaoke_lyrics && effects();
+        let frame_scale = match self.titled {
+            true => 1.,
+            false => lyrics_frame_scale(window.viewport_size()),
+        };
+        let scale = match self.titled {
+            true => self.settings.read(cx).panel_lyrics_scale(),
+            false => self.settings.read(cx).fullscreen_lyrics_scale(),
+        } * frame_scale;
+        let (verse, lane_size) = verse_sizes(self.titled, scale, &theme);
+        let line_height = active_verse_size(verse) * ui::LEADING;
+        let phrase_gap = verse_gap(verse);
+        let accent = match self.settings.read(cx).lyrics_cover_color() {
+            true => self.accent.unwrap_or(theme.foreground),
+            false => theme.foreground,
+        };
+        let pace = lines
+            .as_ref()
+            .map(|lines| self.song_pace(lines))
+            .unwrap_or(f32::INFINITY);
+        let sung = Sung {
+            karaoke: karaoke_effects,
+            lane: lane_size,
+            scripts: romanization_scripts,
+            theme,
+            karaoke_tint: accent,
+            pace,
+            rise: px(0.),
+            rise_steps: 1.,
+            glow: karaoke_effects && theme.foreground.l > 0.5,
+            swell: false,
+            off_grid: false,
+            fit: 1.,
+            size: active_verse_size(verse),
+            mirrored,
+        };
+
+        if let Some(following) = following {
+            self.verse_of = following;
+            self.verse_take = take;
+            self.forget_verse();
+            self.anchor_verse();
+            let scroll = self.verse_bar.read(cx).scroll().clone();
+            scroll.set_offset(gpui::point(scroll.offset().x, px(0.)));
+            self.verse_bar
+                .update(cx, |bar, _| bar.remember_offset(scroll.offset().y));
+        } else if self.verse_take != take {
+            self.verse_take = take;
+            // Nothing was on screen before, so there is no change to play: the
+            // sheet is simply put up.
+            self.resolving = self.showed;
+            self.forget_verse();
+            self.anchor_verse();
+        }
+        self.showed = shown;
+
+        let empty = |key: &'static str, cx: &mut Context<Self>| {
+            let text = i18n::lookup(key, None);
+            vacant(text.clone(), cx)
+                .spoken(key)
+                .flex_1()
+                .into_any_element()
+        };
+
+        // aim before reading
+        if let Some(lines) = &lines {
+            let live = active_lyrics_row(lines, position);
+            let focus = match self.pinning {
+                Some(row) if Some(row) != live => Some(row),
+                _ => {
+                    self.pinning = None;
+                    live
+                }
+            };
+            self.pin_verse(focus, window, cx);
+        }
+        let plain = state == LyricsState::Ready
+            && matches!(
+                self.lyrics.read(cx).current().map(|hit| &hit.lyrics),
+                Some(music::Lyrics::Plain { .. })
+            );
+        if plain && self.settings.read(cx).scroll_plain_lyrics() {
+            self.scroll_plain(position, singing, window, cx);
+        }
+
+        let verse_pad = verse * VERSE_SIDE_PADDING;
+        let sheet_padding = theme.metrics.pad * 0.75;
+        let wrap_size = active_verse_size(verse);
+        let scroll = self.verse_bar.read(cx).scroll().clone();
+        let (nudges, presentation) = {
+            let bar = self.verse_bar.read(cx);
+            (bar.nudges(), bar.presentation().y)
+        };
+        let animations = ui::motion::animates(cx);
+        if !animations {
+            self.drifts.clear();
+        }
+        let parallax = match (parallax_lyrics, animations) {
+            (true, true) => {
+                let target = parallax_offset(self.pointer, scroll.bounds(), self.parallax_inside);
+                let now = std::time::Instant::now();
+                let elapsed = now
+                    .duration_since(self.parallax_since)
+                    .as_secs_f32()
+                    .min(0.064);
+                self.parallax_since = now;
+                let spring = Springs::RESPONSIVE;
+                self.parallax_x = spring.step(self.parallax_x, target.x.as_f32(), elapsed);
+                self.parallax_y = spring.step(self.parallax_y, target.y.as_f32(), elapsed);
+                if !spring.is_settled(self.parallax_x, target.x.as_f32(), 0.05)
+                    || !spring.is_settled(self.parallax_y, target.y.as_f32(), 0.05)
+                {
+                    window.request_animation_frame();
+                }
+                gpui::point(px(self.parallax_x.position), px(self.parallax_y.position))
+            }
+            _ => {
+                self.parallax_x = SpringState::default();
+                self.parallax_y = SpringState::default();
+                self.parallax_since = std::time::Instant::now();
+                Point::default()
+            }
+        };
+        let drag = match (lines.is_some(), animations) {
+            (true, true) => self.lagged(&scroll, presentation, verse, nudges),
+            _ => Drag::default(),
+        };
+        let row_width = scroll.bounds().size.width - sheet_padding * 2.;
+        // Both voices and wrapped phrases share the same inset from either panel edge.
+        let wrap_width = (row_width - verse_pad * 2.).max(Pixels::ZERO);
+        let rewrapped =
+            self.lyrics_wrap_width != Some(wrap_width) || self.lyrics_wrap_size != Some(wrap_size);
+        if rewrapped {
+            self.lyrics_wrap_width = Some(wrap_width);
+            self.lyrics_wrap_size = Some(wrap_size);
+            self.forget_measurements();
+            // A sheet following the sung line puts that line back in its place once the rows
+            // have their new heights. A sheet the listener scrolled is held by its top instead.
+            if self.pinned {
+                self.aiming = true;
+                self.placing = true;
+            }
+            window.request_animation_frame();
+        }
+
+        let layout = SheetLayout {
+            viewport: window.viewport_size(),
+            width: scroll.bounds().size.width,
+            verse,
+            lane: lane_size,
+            scripts: romanization_scripts,
+            rem: window.rem_size(),
+            scale: window.scale_factor(),
+            font: font_key(self.settings.read(cx).font()),
+        };
+        let laid = self.laid.replace(false);
+        let measured = laid && self.sheet_layout == Some(layout);
+        self.unlaid &= !laid;
+        let unlaid = self.unlaid;
+        if unlaid {
+            window.request_animation_frame();
+        }
+        self.sheet_layout = Some(layout);
+        std::mem::swap(&mut self.settled, &mut self.was_settled);
+        self.settled.clear();
+
+        let mut drifting = false;
+        let mut body: Vec<gpui::AnyElement> = match (&lines, &state) {
+            (Some(lines), _) => {
+                let active_line = sung_line(lines, position);
+                if singing
+                    && karaoke_effects
+                    && lines.iter().enumerate().any(|(index, line)| {
+                        line.worded()
+                            && primary_karaoke_visible(line, Some(index) == active_line, position)
+                    })
+                {
+                    self.keep_moving(window, cx);
+                }
+                if self.previous_active_line != active_line {
+                    if self.previous_active_line.is_some() {
+                        self.departing_line = self.previous_active_line;
+                        self.departure = self.departure.wrapping_add(1);
+                        self.departed = std::time::Instant::now();
+                    }
+                    if active_line.is_some() {
+                        self.arrival = self.arrival.wrapping_add(1);
+                        self.arrived = std::time::Instant::now();
+                    }
+                    self.previous_active_line = active_line;
+                }
+                if self.departing_line.is_some() && self.departed.elapsed() >= Motion::Base.span() {
+                    self.departing_line = None;
+                }
+                let instrumental_line = active_instrumental(lines, position);
+                let hazing = effects()
+                    && self.pinned
+                    && (blur_lyrics || fade_lyrics || distance_scale_lyrics);
+                let breathing = breathing_lyrics && singing && animations;
+                if breathing && active_line.is_some() {
+                    window.request_animation_frame();
+                }
+                let blur = verse * BLUR * lyrics_blur_amount;
+                let sharpen = self.sharpen_progress(window);
+                // with motion turned down a press is simply on or off
+                let sink = match animations {
+                    true => self.sink_progress(window),
+                    false => 1.,
+                };
+                // rows are kept and hazed down to the sheet's own foot, under a translucent bar too,
+                // while the sung line is pinned within the part above it
+                let full = scroll.bounds().size.height;
+                let view = self.shown(scroll.bounds(), window, cx);
+                let pin_lift = self.lyric_line_height(window, cx) * PIN_LIFT_LINES;
+                if hazing && scroll.bounds_for_item(0).is_none() {
+                    window.request_animation_frame();
+                }
+                // the line being sung never turns; every other line turns away from it by how
+                // many rows it sits away over the room above or below the pinned line
+                let mut rendered = Vec::with_capacity(lyric_row_count(lines) + 1);
+
+                for (index, line) in lines.iter().enumerate() {
+                    let seek = line.start;
+                    let gap = instrumental_gap_before(lines, index);
+                    let instrumental_start = line.start.saturating_sub(gap);
+                    let has_instrumental = gap >= INSTRUMENTAL_BREAK;
+                    let instrumental_progress = if has_instrumental {
+                        progress_between(instrumental_start, line.start, position)
+                    } else {
+                        0.
+                    };
+                    let instrumental_has_passed = position >= line.start;
+
+                    let verse_touch = self.touch(Warm::Verse(index), sharpen, sink);
+                    let notes_touch = self.touch(Warm::Break(index), sharpen, sink);
+                    let warmth = verse_touch.warmth;
+                    let depth = verse_touch.depth;
+                    // whatever the pointer rests on comes back into focus
+                    let clearing = |touch: Touch, depth: f32| match (touch.waking, touch.settling) {
+                        (true, _) => 0.,
+                        (false, true) => depth * sharpen,
+                        (false, false) => depth,
+                    };
+                    let haze = |depth: f32| clearing(verse_touch, depth);
+                    if has_instrumental {
+                        let notes_row = rendered.len();
+                        self.settled.push(false);
+                        if singing && instrumental_line == Some(index) {
+                            window.request_animation_frame();
+                        }
+                        let notes_along = viewport_along(&scroll, notes_row, view, drag.downward);
+                        let notes_drift = self.dragged(notes_row, notes_along, drag);
+                        drifting |= notes_drift.is_some();
+                        let notes_translation = presentation + notes_drift.unwrap_or_default();
+                        let softness = match (hazing && instrumental_line != Some(index), unlaid) {
+                            (true, true) => clearing(notes_touch, 1.),
+                            (true, false) => clearing(
+                                notes_touch,
+                                viewport_haze(
+                                    &scroll,
+                                    notes_row,
+                                    view,
+                                    blur,
+                                    notes_translation,
+                                    pin_lift,
+                                ),
+                            ),
+                            (false, _) => 0.,
+                        };
+                        // Like a verse, the hover tint sits on the notes so it ends where they do.
+                        let glyphs = instrumental_row(
+                            instrumental_progress,
+                            instrumental_has_passed,
+                            verse,
+                            &theme,
+                            gap_dots_lyrics,
+                        )
+                        .px(verse_pad)
+                        .rounded(theme.radius)
+                        .when(notes_touch.warmth > 0., |this| {
+                            this.bg(theme.table_hover.opacity(notes_touch.warmth))
+                        });
+                        let notes = div()
+                            .id(("instrumental", index))
+                            .role(Role::Button)
+                            .aria_label(t!("lyrics-instrumental-break"))
+                            .when(instrumental_line == Some(index), |this| {
+                                this.aria_selected(true)
+                            })
+                            .w_full()
+                            .flex()
+                            .cursor_pointer()
+                            .child(glyphs)
+                            .when(notes_touch.depth > 0., |this| {
+                                this.layer_scale(1. - (1. - PRESSED) * notes_touch.depth)
+                            })
+                            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                                this.set_hovered(Warm::Break(index), *over, cx)
+                            }))
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.press_verse(Warm::Break(index), true, cx)
+                                }),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.seek_verse(notes_row, instrumental_start, cx);
+                            }))
+                            .when(distance_scale_lyrics && softness > 0., |this| {
+                                this.layer_scale(1. - DISTANCE_SCALE_AMOUNT * softness)
+                            })
+                            .when(fade_lyrics && softness > 0., |this| {
+                                this.opacity(1. - VEIL * softness)
+                            })
+                            .map(|this| match (blur_lyrics, stepped(blur * softness)) {
+                                (true, soft) if soft > HAZE_LEAST => this.blur(soft),
+                                _ => this,
+                            });
+                        rendered.push(adrift(notes, notes_translation, false, window));
+                    }
+
+                    let row = rendered.len();
+                    let along = viewport_along(&scroll, row, view, drag.downward);
+                    let drift = self.dragged(row, along, drag);
+                    drifting |= drift.is_some();
+                    let translation = presentation + drift.unwrap_or_default();
+                    let active = Some(index) == active_line;
+                    let departing = Some(index) == self.departing_line;
+                    let karaoke = karaoke_effects
+                        && line.worded()
+                        && primary_karaoke_visible(line, active, position);
+                    let primary_karaoke = karaoke && line.words.is_some();
+                    if let std::collections::hash_map::Entry::Vacant(slot) =
+                        self.lyrics_wraps.entry(index)
+                    {
+                        let parts = lyrics_parts(&line.text, line.words.as_deref());
+                        if let Some(wrapped) =
+                            lyrics_wrap_rows(&parts, wrap_size, wrap_width, window)
+                        {
+                            slot.insert(wrapped);
+                        }
+                    }
+                    // A settled row far off screen is only a spacer of the height it had last frame,
+                    // which is the height it would have now.
+                    let settled =
+                        !active && !departing && !karaoke && !self.handled(Warm::Verse(index));
+                    let spared = (measured && settled && self.was_settled.get(row) == Some(&true))
+                        .then(|| viewport_place(&scroll, row, view, translation, px(0.)))
+                        .flatten()
+                        .filter(|place| {
+                            place.top + place.height < -full * SPARE_MARGIN
+                                || place.top > full * (1. + SPARE_MARGIN)
+                        });
+                    self.settled.push(settled);
+                    if let Some(place) = spared {
+                        rendered.push(
+                            div()
+                                .flex_none()
+                                .w_full()
+                                .h(place.height)
+                                .into_any_element(),
+                        );
+                        continue;
+                    }
+                    let wrapped = self.lyrics_wraps.get(&index);
+                    let line_has_ended = active_line.is_some_and(|active| index < active)
+                        || line_has_passed(line, position);
+                    let worded = karaoke_effects && line.worded() && line.words.is_some();
+                    let shade = |singing: bool| match (singing, line_has_ended) {
+                        (true, _) if worded => quiet(&theme),
+                        (true, _) => theme.foreground,
+                        (false, true) => quiet(&theme).opacity(PAST),
+                        (false, false) => quiet(&theme).opacity(AHEAD),
+                    };
+                    let tint = shade(Some(index) == active_line);
+
+                    let dimming = (animations && departing).then_some(self.departure);
+                    let growing =
+                        animations && active && self.arrived.elapsed() < Motion::Base.span();
+                    let shrinking = dimming.is_some();
+                    let active_size = active_verse_size(verse);
+                    // A verse growing into the lead or shrinking out of it is drawn as text at
+                    // each size in between rather than scaled as a layer, which would soften it
+                    // and then snap sharp once the layer is gone. Both ways land on the exact
+                    // size the verse rests at.
+                    let size = match (growing, shrinking && !active) {
+                        (true, _) => {
+                            verse + stepped_size((active_size - verse) * ramp(self.arrived, window))
+                        }
+                        (_, true) => {
+                            verse
+                                + stepped_size(
+                                    (active_size - verse) * (1. - ramp(self.departed, window)),
+                                )
+                        }
+                        _ if active => active_size,
+                        _ => verse,
+                    };
+                    // A risen letter keeps its height until the verse is left behind or its last word has rung out,
+                    // whichever comes later, and then settles with the line.
+                    let rung_out = own_sung_end(line).map_or(1., |end| {
+                        progress_between(end, end + Motion::Control.span(), position)
+                    });
+                    let leaving = match shrinking {
+                        true => 1. - ramp(self.departed, window),
+                        false => 0.,
+                    };
+                    let settle = match active {
+                        true => 1.,
+                        false => (1. - ease_out_cubic(rung_out)).max(leaving),
+                    };
+                    let sung_through = own_sung_end(line).is_some_and(|end| position >= end);
+                    let rise = match animations && worded && (primary_karaoke || sung_through) {
+                        true => letter_rise(verse, window.scale_factor()) * settle,
+                        false => px(0.),
+                    };
+                    let paint = match (growing, shrinking) {
+                        (true, _) => mix(shade(false), tint, ramp(self.arrived, window)),
+                        (_, true) => mix(shade(true), tint, ramp(self.departed, window)),
+                        _ => tint,
+                    };
+                    let sung = Sung {
+                        karaoke_tint: karaoke_tint(accent, line, active, position),
+                        rise,
+                        swell: animations && worded,
+                        off_grid: animations && worded,
+                        fit: size / active_size,
+                        size,
+                        rise_steps: (rise.as_f32() * window.scale_factor() / RISE_STEP)
+                            .ceil()
+                            .max(1.),
+                        ..sung
+                    };
+
+                    let primary = match (primary_karaoke, line.words.as_ref(), wrapped) {
+                        (true, Some(words), Some(plan)) => karaoke_lane(
+                            plan, line.start, words, position, verse, line.voice, &sung,
+                        )
+                        .into_any_element(),
+                        (_, _, Some(plan)) => {
+                            fixed_lyrics_lane(&plan.text, line.voice, &sung).into_any_element()
+                        }
+                        _ => div()
+                            .child(SharedString::from(line.text.clone()))
+                            .into_any_element(),
+                    };
+                    let fade = match (line.secondary.is_empty(), active, departing) {
+                        (true, _, _) => None,
+                        (_, true, _) => Some(("lane-in", self.arrival, growing)),
+                        (_, _, true) => Some(("lane-out", self.departure, animations)),
+                        _ => None,
+                    };
+                    let room = fade.map(|_| match self.lane_rooms.get(&index) {
+                        Some(room) => *room,
+                        None => {
+                            let room = lanes_room(
+                                &line.secondary,
+                                romanization_scripts,
+                                lane_size,
+                                line_height,
+                                wrap_width,
+                                window,
+                            );
+                            self.lane_rooms.insert(index, room);
+                            room
+                        }
+                    });
+                    // gpui wraps a lane by assuming each glyph sits right of the one before
+                    // it, which right-to-left text breaks, so such a lane is measured here
+                    let lane_plans = match fade.is_some() {
+                        true => line
+                            .secondary
+                            .iter()
+                            .map(|lane| {
+                                has_right_to_left(&lane.text)
+                                    .then(|| {
+                                        let parts = lyrics_parts(&lane.text, lane.words.as_deref());
+                                        lyrics_wrap_rows(&parts, lane_size, wrap_width, window)
+                                    })
+                                    .flatten()
+                            })
+                            .collect::<Vec<_>>(),
+                        false => Vec::new(),
+                    };
+                    let lanes = fade.zip(room).map(|((tag, take, animated), room)| {
+                        let arriving = tag == "lane-in";
+                        let group = div().flex().flex_col().gap_1().children(
+                            line.secondary.iter().zip(&lane_plans).map(|(lane, plan)| {
+                                let sung_by_end = line
+                                    .sung_end()
+                                    .is_some_and(|end| secondary_lane_started(lane, end));
+                                secondary_lyrics_lane(
+                                    lane,
+                                    plan.as_ref(),
+                                    line_has_ended,
+                                    position,
+                                    dimming.filter(|_| sung_by_end),
+                                    line.voice,
+                                    &sung,
+                                )
+                            }),
+                        );
+                        match animated {
+                            true => group
+                                .overflow_hidden()
+                                .with_animation(
+                                    (tag, take as usize),
+                                    Animation::new(Motion::Base.span()).with_easing(ease_in_out),
+                                    move |this, t| {
+                                        let shown = match arriving {
+                                            true => t,
+                                            false => 1. - t,
+                                        };
+                                        this.opacity(shown).max_h(room * shown)
+                                    },
+                                )
+                                .into_any_element(),
+                            false => group.into_any_element(),
+                        }
+                    });
+                    // The hover tint sits on the content rather than the row, so a one-row verse
+                    // ends it where the words do. A wrapped verse spans the row instead of
+                    // ending at its longest row. A turned line carries no bar at all: the
+                    // highlight would sit square behind text that swings out of it.
+                    let spans_row = wrapped.is_some_and(|plan| plan.text.len() > 1);
+                    let content = div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .min_w_0()
+                        .px(verse_pad)
+                        .when(spans_row, |this| this.w_full())
+                        .py(verse * VERSE_PADDING)
+                        .rounded(theme.radius)
+                        .when(warmth > 0., |this| {
+                            this.bg(theme.table_hover.opacity(warmth))
+                        })
+                        .when(hugs_end(line.voice, sung.mirrored), |this| {
+                            this.items_end().text_right()
+                        })
+                        .child(primary)
+                        .when_some(
+                            selected_romanization(&line.romanized, romanization_scripts),
+                            |this, text| this.child(romanized_lyrics_lane(text, lane_size, &theme)),
+                        )
+                        .children(lanes)
+                        .when(depth > 0., |this| {
+                            this.layer_scale(1. - (1. - PRESSED) * depth)
+                        });
+
+                    let softness = match (hazing && Some(index) != active_line, unlaid) {
+                        (true, true) => haze(1.),
+                        (true, false) => haze(viewport_haze(
+                            &scroll,
+                            row,
+                            view,
+                            blur,
+                            translation,
+                            pin_lift,
+                        )),
+                        (false, _) => 0.,
+                    };
+                    let row_blur =
+                        match (blur_lyrics, background_line_singing(line, active, position)) {
+                            (true, true) => BACKGROUND_SINGING_BLUR * lyrics_blur_amount,
+                            (true, false) => blur,
+                            (false, _) => Pixels::ZERO,
+                        };
+                    let breath = match (breathing, active, departing) {
+                        (true, true, _) => {
+                            1. + BREATH_MAX_OFFSET
+                                * self.breath_energy
+                                * breath_weight(self.arrived.elapsed(), true)
+                        }
+                        (true, false, true) => {
+                            1. + BREATH_MAX_OFFSET
+                                * self.breath_energy
+                                * breath_weight(self.departed.elapsed(), false)
+                        }
+                        _ => 1.,
+                    };
+                    let traded = index
+                        .checked_sub(1)
+                        .is_some_and(|previous| lines[previous].voice != line.voice);
+                    // the romanization and the backing vocals under a line are read after it
+                    let lanes_spoken = selected_romanization(&line.romanized, romanization_scripts)
+                        .into_iter()
+                        .chain(line.secondary.iter().map(|lane| lane.text.clone()))
+                        .filter(|text| !text.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let verse_line = div()
+                        .id(("verse", index))
+                        .role(Role::Button)
+                        .aria_label(SharedString::from(line.text.clone()))
+                        .when(!lanes_spoken.is_empty(), |this| {
+                            this.aria_description(SharedString::from(lanes_spoken))
+                        })
+                        .when(active, |this| this.aria_selected(true))
+                        .aria_position_in_set(index + 1)
+                        .aria_size_of_set(lines.len())
+                        .w_full()
+                        .flex()
+                        .when(hugs_end(line.voice, sung.mirrored), |this| {
+                            this.justify_end()
+                        })
+                        .when(traded, |this| this.mt(phrase_gap * 0.5))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.press_verse(Warm::Verse(index), true, cx)
+                            }),
+                        )
+                        .text_size(verse)
+                        .line_height(line_height)
+                        .text_color(tint)
+                        .font_weight(FontWeight::NORMAL)
+                        .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                            this.set_hovered(Warm::Verse(index), *over, cx)
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.seek_verse(row, seek, cx);
+                        }))
+                        .child(content);
+
+                    let distance_scale = match (distance_scale_lyrics, softness > 0.) {
+                        (true, true) => 1. - DISTANCE_SCALE_AMOUNT * softness,
+                        _ => 1.,
+                    };
+                    let opacity = match (fade_lyrics, softness > 0.) {
+                        (true, true) => 1. - VEIL * softness,
+                        _ => 1.,
+                    };
+                    let scale = distance_scale * breath;
+                    let verse_line = verse_line
+                        .when(opacity < 1., |this| this.opacity(opacity))
+                        .when(scale != 1., |this| this.layer_scale(scale))
+                        .map(|this| match stepped(row_blur * softness) {
+                            soft if soft > HAZE_LEAST => this.blur(soft),
+                            _ => this,
+                        });
+                    let verse_line = match growing || shrinking || active {
+                        true => verse_line.text_size(size).text_color(paint),
+                        false => verse_line,
+                    };
+                    rendered.push(adrift(verse_line, translation, traded, window));
+                }
+
+                rendered
+            }
+            (None, LyricsState::Ready) => {
+                match self.lyrics.read(cx).current().map(|hit| &hit.lyrics) {
+                    Some(music::Lyrics::Plain { text, romanized }) => {
+                        let romanized = selected_romanization(romanized, romanization_scripts);
+                        let romanized_lines = romanized
+                            .as_deref()
+                            .map_or_else(Vec::new, |text| text.lines().collect::<Vec<_>>());
+                        let plain_size = (lane_size * PLAIN_LYRICS_GROWTH).round();
+                        // gpui wraps text by assuming each glyph sits right of the one before it,
+                        // which right-to-left text breaks, so such lyrics are wrapped here
+                        let rows = has_right_to_left(text).then(|| {
+                            text.lines()
+                                .map(|line| {
+                                    lyrics_wrap_rows(
+                                        &lyrics_parts(line, None),
+                                        plain_size,
+                                        wrap_width,
+                                        window,
+                                    )
+                                    .filter(|plan| !plan.text.is_empty())
+                                    .map_or_else(
+                                        || vec![SharedString::from(line.to_owned())],
+                                        |plan| plan.text,
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                        });
+                        vec![
+                            div()
+                                .id("plain-lyrics")
+                                .role(Role::Paragraph)
+                                .aria_label(SharedString::from(text.clone()))
+                                .w_full()
+                                .px(verse_pad)
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .text_size(plain_size)
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(theme.foreground)
+                                .when(sung.mirrored, |this| this.text_right())
+                                .map(|this| match (&rows, romanized.is_some()) {
+                                    (None, false) => this.child(SharedString::from(text.clone())),
+                                    _ => this.children(text.lines().enumerate().map(
+                                        |(index, line)| {
+                                            let spoken = match &rows {
+                                                Some(rows) => fixed_lyrics_lane(
+                                                    &rows[index],
+                                                    Voice::Lead,
+                                                    &sung,
+                                                ),
+                                                None => {
+                                                    div().child(SharedString::from(line.to_owned()))
+                                                }
+                                            };
+                                            div().flex().flex_col().child(spoken).when_some(
+                                                romanized_lines
+                                                    .get(index)
+                                                    .filter(|line| !line.is_empty()),
+                                                |this, line| {
+                                                    this.child(
+                                                        romanized_lyrics_lane(
+                                                            (*line).to_owned(),
+                                                            lane_size,
+                                                            &theme,
+                                                        )
+                                                        .font_weight(FontWeight::NORMAL),
+                                                    )
+                                                },
+                                            )
+                                        },
+                                    )),
+                                })
+                                .into_any_element(),
+                        ]
+                    }
+                    _ => vec![wordless("lyrics-missing", "icons/mic-off.svg")],
+                }
+            }
+            (None, LyricsState::Idle) => vec![empty("lyrics-idle", cx)],
+            (None, LyricsState::Loading) => vec![empty("lyrics-loading", cx)],
+            (None, LyricsState::Instrumental) => {
+                vec![wordless("lyrics-instrumental", "icons/guitar.svg")]
+            }
+            (None, LyricsState::Missing) => {
+                vec![wordless("lyrics-missing", "icons/mic-off.svg")]
+            }
+            (None, LyricsState::Failed(reason)) => {
+                match Network::lost(cx) || music::trouble::offline(reason) {
+                    true => vec![wordless("trouble-offline", "icons/wifi-off.svg")],
+                    false => vec![empty("lyrics-failed", cx)],
+                }
+            }
+        };
+
+        if state == LyricsState::Ready
+            && shown
+            && let Some((from, by)) = self.credit.as_ref().map(|credit| credit.lines.clone())
+        {
+            let credit = body.len();
+            let along = viewport_along(&scroll, credit, scroll.bounds(), drag.downward);
+            let drift = self.dragged(credit, along, drag);
+            drifting |= drift.is_some();
+            let translation = match lines.is_some() {
+                true => presentation + drift.unwrap_or_default(),
+                false => px(0.),
+            };
+            let note = div()
+                .w_full()
+                .px(verse_pad)
+                .pt_2()
+                .flex()
+                .flex_col()
+                .text_size(theme.text(Text::Small))
+                .text_color(quiet(&theme))
+                .child(ui::spoken("lyrics-credit-source", from))
+                .children(by.map(|by| ui::spoken("lyrics-credit-writers", by)));
+            body.push(adrift(note, translation, false, window));
+        }
+        if drifting {
+            window.request_animation_frame();
+        }
+
+        let (over, under) = match &lines {
+            Some(lines) => self.verse_slack(lyric_row_count(lines), window, cx),
+            None => (px(REST), px(REST)),
+        };
+
+        let sheet = Scroller::new("lyrics", &self.verse_bar)
+            .font(typeface::lyrics())
+            .hold_while(!self.pinned)
+            .reflowed(rewrapped)
+            .bottom_inset(self.bottom(cx))
+            .bar_bottom(self.bar_clearance)
+            .when(lines.is_some(), Scroller::manual_presentation)
+            .when(lines.is_some(), |this| {
+                this.capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                    if event.button == gpui::MouseButton::Left {
+                        this.release_verse(cx);
+                    }
+                }))
+                .on_mouse_up_out(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.release_verse(cx)),
+                )
+            })
+            .flex()
+            .flex_col()
+            .items_center()
+            .when(shown, |this| this.items_start())
+            .gap(phrase_gap)
+            .flex_1()
+            .min_h_0()
+            .px(sheet_padding)
+            .pt(over)
+            .pb(under)
+            .when(effects() && edge_feather_lyrics, |this| {
+                let fade = verse * VERSE_FADE;
+                this.fade_edges(fade, fade)
+            })
+            .children(body);
+        let sheet = sheet.when(parallax_lyrics && animations, |this| {
+            this.layer_translate(parallax).layer_scale(1.01)
+        });
+
+        // A sheet only ever replaces another once, when every source has
+        // answered, and that is the one change worth showing.
+        let sheet = match self.resolving && ui::motion::animates(cx) {
+            true => sheet
+                .with_animation(
+                    ("verse-sheet", self.verse_take as usize),
+                    Animation::new(Motion::Base.span()).with_easing(ui::ease_in_out_cubic),
+                    move |this, t| {
+                        this.blur(verse * RESOLVE_BLUR * (1. - t))
+                            .opacity(1. - RESOLVE_FADE * (1. - t))
+                    },
+                )
+                .into_any_element(),
+            false => sheet.into_any_element(),
+        };
+        sheet
+    }
+
+    /// An empty element that marks the sheet as laid out once the frame it renders in has been.
+    pub(super) fn witness(&self) -> impl IntoElement {
+        let laid = self.laid.clone();
+        canvas(move |_, _, _| laid.set(true), |_, _, _, _| {})
+            .absolute()
+            .size_0()
+    }
+
+    pub(super) fn verse_slack(&self, count: usize, window: &Window, cx: &App) -> (Pixels, Pixels) {
+        let scroll = self.verse_bar.read(cx).scroll().clone();
+        let view = self.shown(scroll.bounds(), window, cx).size.height;
+        if view <= px(0.) {
+            window.request_animation_frame();
+            return (px(REST), px(REST));
+        }
+        let tail = count
+            .checked_sub(1)
+            .and_then(|last| scroll.bounds_for_item(last))
+            .map_or(px(0.), |item| item.size.height);
+        let lift = self.lyric_line_height(window, cx) * PIN_LIFT_LINES;
+        let pin = (view * PIN - lift).max(px(REST));
+
+        (
+            snapped(pin, window),
+            snapped((view - pin - tail).max(px(REST)), window),
+        )
+    }
+
+    pub(super) fn lyric_line_height(&self, window: &Window, cx: &App) -> Pixels {
+        let theme = *cx.theme();
+        let frame_scale = match self.titled {
+            true => 1.,
+            false => lyrics_frame_scale(window.viewport_size()),
+        };
+        let scale = match self.titled {
+            true => self.settings.read(cx).panel_lyrics_scale(),
+            false => self.settings.read(cx).fullscreen_lyrics_scale(),
+        } * frame_scale;
+        let (verse, _) = verse_sizes(self.titled, scale, &theme);
+        active_verse_size(verse) * ui::LEADING
+    }
+
+    pub(super) fn anchor_verse(&mut self) {
+        self.pinned = true;
+        self.aiming = false;
+        self.rested = None;
+        self.followed = None;
+        self.nudged = None;
+        self.plain_shift = Pixels::ZERO;
+        self.plain_at = None;
+    }
+
+    /// Scrolls a plain sheet along with the song, so its end comes into view `PLAIN_TAIL` before
+    /// the song ends. A reader who scrolls it moves it off that place, and it goes on at the same
+    /// pace from where they left it until the follow button brings it back.
+    pub(super) fn scroll_plain(
+        &mut self,
+        position: std::time::Duration,
+        singing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (_, total) = self.playback.read(cx).shown_time(cx);
+        let (nudges, gliding, scroll) = {
+            let bar = self.verse_bar.read(cx);
+            (bar.nudges(), bar.gliding(), bar.scroll().clone())
+        };
+        // A new sheet is laid out only after this frame, so its reach is read again on the next.
+        if self.plain_at.is_none() {
+            window.request_animation_frame();
+        }
+        let reach = scroll.max_offset().y;
+        if reach <= Pixels::ZERO || total.is_zero() {
+            self.nudges = nudges;
+            self.plain_at = Some(Pixels::ZERO);
+            return;
+        }
+        let span = total.saturating_sub(PLAIN_TAIL);
+        let along = match span.is_zero() {
+            true => 1.,
+            false => (position.as_secs_f32() / span.as_secs_f32()).min(1.),
+        };
+        if singing && along < 1. {
+            self.keep_moving(window, cx);
+        }
+        let at = -scroll.offset().y;
+        let due = reach * along;
+        let stirred = self.nudges != nudges;
+        self.nudges = nudges;
+        // A wheel glide goes on moving the sheet for a while after the last nudge.
+        let moved = !self.pinned
+            && (gliding
+                || self
+                    .plain_at
+                    .is_some_and(|was| f32::from(at - was).abs() > PLAIN_REST));
+        if stirred || moved {
+            self.pinned = false;
+            self.plain_shift = at - due;
+            self.plain_at = Some(at);
+            return;
+        }
+        let goal = snapped((due + self.plain_shift).clamp(Pixels::ZERO, reach), window);
+        let gap = f32::from(goal - at).abs();
+        let glide = self.pinned
+            && gap > PLAIN_STEP
+            && px(gap) < scroll.bounds().size.height
+            && !cx.reduce_motion();
+        self.verse_bar.update(cx, |bar, _| match glide {
+            true => bar.aim(-goal, window),
+            false if gap > 0. => bar.place(-goal),
+            false => {}
+        });
+        self.plain_at = Some(goal);
+    }
+
+    /// Seeks to a verse and holds the panel on the row it was asked for. The
+    /// clock takes a moment to report the new position, and until it does the
+    /// verse being sung is still the old one, which is where the panel would
+    /// otherwise fly off to.
+    pub(super) fn seek_verse(&mut self, row: usize, position: std::time::Duration, cx: &mut Context<Self>) {
+        self.pinning = Some(row);
+        self.seek_lyrics(position, cx);
+    }
+
+    pub(super) fn seek_lyrics(&mut self, position: std::time::Duration, cx: &mut Context<Self>) {
+        self.anchor_verse();
+        self.playback
+            .update(cx, |playback, cx| playback.seek(position, cx));
+        cx.notify();
+    }
+
+    pub(super) fn pin_verse(&mut self, sung: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let scroll = self.verse_bar.read(cx).scroll().clone();
+        let resting = scroll.offset().y;
+        let nudges = self.verse_bar.read(cx).nudges();
+        // A sheet that was off screen while the song went on, behind the fullscreen player or
+        // a closed sidebar, comes back to a verse far from the one it left. It is put there
+        // rather than scrolled across everything in between.
+        let away = self.drawn.elapsed() >= AWAY;
+        self.drawn = std::time::Instant::now();
+        let far =
+            matches!((self.followed, sung), (Some(left), Some(now)) if left.abs_diff(now) > 1);
+        if away && far {
+            self.flying = false;
+            self.drifts.clear();
+            self.placing = true;
+        }
+        if self.nudges != nudges {
+            self.nudges = nudges;
+            self.pinned = false;
+            self.flying = false;
+            self.put = None;
+            self.drifts.clear();
+            self.nudged = Some(std::time::Instant::now());
+        }
+        if !self.pinned {
+            self.followed = sung;
+            // Keep the reader in charge for as long as they keep moving: the timer counts from the
+            // last scroll, not from the first one.
+            if self.rested != Some(resting) {
+                self.rested = Some(resting);
+                self.nudged = Some(std::time::Instant::now());
+            }
+            if self.nudged.is_some_and(|at| at.elapsed() >= SETTLE) {
+                self.anchor_verse();
+            } else {
+                return;
+            }
+        }
+        if sung.is_none() {
+            return;
+        }
+        // The rows a verse sits among change on the very frame it starts being sung, and their
+        // bounds only settle once that frame has been laid out. Aim on the next one.
+        if self.followed != sung {
+            self.followed = sung;
+            self.aiming = true;
+            window.request_animation_frame();
+            return;
+        }
+        let Some((row, item)) =
+            sung.and_then(|index| Some((index, scroll.bounds_for_item(index)?)))
+        else {
+            return;
+        };
+        let view = self.shown(scroll.bounds(), window, cx);
+        // Preserve the fractional target. Spring scrolls are presented by the compositor, so the
+        // text never has to walk the raster grid while the layer is settling.
+        let goal = anchored_lyrics_offset(
+            view.origin.y,
+            item.origin.y,
+            view.size.height,
+            scroll.max_offset().y,
+            self.lyric_line_height(window, cx) * PIN_LIFT_LINES,
+        );
+        if !self.aiming {
+            // The verse was put before its rows had their final sizes, so the place it belongs
+            // has moved under it. Put it again, without dragging the rows along.
+            let moved = self
+                .put
+                .is_some_and(|(put, at)| put == row && f32::from(goal - at).abs() > PUT_REST);
+            if moved {
+                self.flying = false;
+                self.put = Some((row, goal));
+                self.verse_bar.update(cx, |bar, _| bar.place(goal));
+            }
+            return;
+        }
+        self.aiming = false;
+        self.flown(goal, scroll.offset().y);
+        match std::mem::take(&mut self.placing) || cx.reduce_motion() {
+            true => {
+                self.put = Some((row, goal));
+                self.verse_bar.update(cx, |bar, _| bar.place(goal));
+            }
+            false => {
+                self.put = None;
+                self.verse_bar.update(cx, |bar, _| bar.aim(goal, window));
+            }
+        }
+    }
+
+    pub(super) fn pin(&mut self, sections: &Sections, window: &Window, cx: &Context<Self>) {
+        let Some(index) = sections.current_index() else {
+            self.anchor = false;
+            return;
+        };
+
+        let handle = self.scroll.0.borrow().base_handle.clone();
+        if handle.bounds().size.height <= px(0.) {
+            window.request_animation_frame();
+            return;
+        }
+
+        let goal = Self::pinned_offset(index, window, cx);
+        handle.set_offset(gpui::point(handle.offset().x, -goal));
+        self.queue_pin = Some(Pinned {
+            goal,
+            rows: sections.len(),
+            rested: None,
+            nudges: self.scrollbar.read(cx).nudges(),
+        });
+        self.anchor = false;
+    }
+
+    /// Applies the last pin again when rows arrive under it, as when the upcoming songs load
+    /// after the restored one and gpui clamped the pin short. It lets go once the pin lands or
+    /// the queue is scrolled away from where it rested.
+    pub(super) fn settle_pin(&mut self, sections: &Sections, cx: &App) {
+        let Some(pinned) = self.queue_pin else {
+            return;
+        };
+        let handle = self.scroll.0.borrow().base_handle.clone();
+        let at = -handle.offset().y;
+        let moved = self.scrollbar.read(cx).nudges() != pinned.nudges
+            || pinned
+                .rested
+                .is_some_and(|rested| (at - rested).abs() > px(0.5));
+        if at >= pinned.goal - px(0.5) || moved {
+            self.queue_pin = None;
+            return;
+        }
+        self.queue_pin = Some(match sections.len() == pinned.rows {
+            true => Pinned {
+                rested: Some(at),
+                ..pinned
+            },
+            false => {
+                handle.set_offset(gpui::point(handle.offset().x, -pinned.goal));
+                Pinned {
+                    rows: sections.len(),
+                    rested: None,
+                    ..pinned
+                }
+            }
+        });
+    }
+
+    /// How far `pin` scrolls the queue so the previous song is the only history row left above
+    /// the now-playing heading. A queue without history stays at the top. gpui clamps the
+    /// offset when it lays the list out, so a queue too short to scroll stays where it fits.
+    pub(super) fn pinned_offset(index: usize, window: &Window, cx: &App) -> Pixels {
+        let row = snapped(cx.theme().metrics.list_row, window);
+        row * index.saturating_sub(2) as f32
+    }
+
+    /// Where the queue rests once `pin` has placed the now-playing row, in scrolled pixels,
+    /// clamped the way gpui clamps the list. Zero while nothing is playing, so a recall falls
+    /// back to the top, and None before the list has been laid out.
+    pub(super) fn resting_offset(&self, sections: &Sections, window: &Window, cx: &App) -> Option<Pixels> {
+        let handle = self.scroll.0.borrow().base_handle.clone();
+        if handle.bounds().size.height <= px(0.) {
+            return None;
+        }
+        let Some(index) = sections.current_index() else {
+            return Some(Pixels::ZERO);
+        };
+        let goal = Self::pinned_offset(index, window, cx);
+        Some(goal.clamp(Pixels::ZERO, handle.max_offset().y))
+    }
+}
