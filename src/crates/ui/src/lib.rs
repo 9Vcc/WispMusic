@@ -89,9 +89,7 @@ pub use filters::{
 };
 pub use flight::{Flight, Zoom};
 pub use form::{FORM_CONTEXT, Field, Form, NextField, PreviousField, Submit, step_focus};
-pub use glass::{
-    GLASS_BLUR, GLASS_FILL, bar_surface, blurring, frost, glass, popover_fill, popover_surface,
-};
+pub use glass::{GLASS_BLUR, GLASS_FILL, Glass, blurring, popover_fill};
 pub use glide::{Glide, ScrollPosition};
 pub use hold::{Held, Hold, held};
 pub use info_card::{Fact, InfoCard};
@@ -100,8 +98,7 @@ pub use input::{
     Backspace, BackspaceToStart, BackspaceWord, Copy, Cut, Delete, DeleteToEnd, DeleteWord,
     Dismiss, End, Home, INPUT_CONTEXT, Input, Left, Paste, Right, SelectAll, SelectEnd, SelectHome,
     SelectLeft, SelectRight, SelectWordLeft, SelectWordRight, ShowCharacterPalette, Space,
-    WordLeft, WordRight, focus_after_frame, focus_fallback, refresh_primary_paste, release_focus,
-    set_focus_fallback, single_line,
+    FocusAfterFrame, FocusFallback, WordLeft, WordRight, refresh_primary_paste, single_line,
 };
 pub use kbd::Kbd;
 pub use label::{
@@ -120,7 +117,7 @@ pub use motion::{
     Entrance, Fading, Glow, Glowed, Glowing, HoverFade, Motion, Motioned, PRESS_SCALE,
     PRESS_SCALE_CARD, Pace, Rising, Saver, Springs, Sprung, Stillness, css_ease, css_ease_out,
     dim_span, ease_in_out_cubic, ease_in_out_expo, ease_out_cubic, ease_out_expo, ease_out_quad,
-    entering, entrance_span, glow_fill, glowing, growing, growing_with, mix, paced, pressing, spring, veiled,
+    Pressing, Veiled, entrance_span, glow_fill, glowing, growing, growing_with, mix, paced, spring,
 };
 pub use notice::Notice;
 pub use option_card::OptionCard;
@@ -138,16 +135,14 @@ pub use response_graph::{
     GraphEdit, ResponseAxes, ResponseGraph, ResponseGraphState, ResponseNode, ResponsePoint,
 };
 pub use response_sketch::ResponseSketch;
-pub use scrollbar::{
-    Scrollbar, cancel_middle_scroll, release_middle_scroll, scrolled, update_middle_scroll,
-};
+pub use scrollbar::{MiddleScrollTarget, Scrollbar, scrolled};
 pub use scroller::{Scroller, middle_scroll, perch_room, perched, return_to, return_top};
 pub use scrubber::{Scrubber, ScrubberState};
 pub use separator::Separator;
 pub use shield::Shield;
 pub use skeleton::{Initials, Skeleton};
 pub use spinner::{Spin, Spinner};
-pub use swipe::{hold_swipe, swipe_pull, swiped};
+pub use swipe::Swipe;
 pub use switch::Switch;
 pub use table::{
     Activate, Cell, ColumnSpec, Deselect, Layout, Listing, MoveRowDown, MoveRowUp, PageDown,

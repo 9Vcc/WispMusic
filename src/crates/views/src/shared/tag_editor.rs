@@ -1,3 +1,4 @@
+use ui::FocusAfterFrame as _;
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, FocusHandle, Global, Render, SharedString, Window, div};
@@ -433,7 +434,7 @@ impl Render for TagEditor {
         let tags = self.tags.read(cx);
         let Some(track) = tags.track().cloned() else {
             if let Some(focus) = self.restore.take() {
-                ui::focus_after_frame(&focus, window, cx);
+                focus.focus_after_frame(window, cx);
             }
             return div().into_any_element();
         };

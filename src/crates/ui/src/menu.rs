@@ -17,7 +17,7 @@ use crate::input::Input;
 use crate::label::Tails as _;
 use crate::linger::Linger;
 use crate::metrics::snapped;
-use crate::motion::{Fading as _, Glow, PRESS_SCALE, Rising as _, glow_fill, pressing};
+use crate::motion::{Fading as _, Glow, PRESS_SCALE, Rising as _, glow_fill, Pressing as _};
 use crate::scrollbar::Scrollbar;
 use crate::scroller::middle_scroll;
 use crate::separator::Separator;
@@ -322,7 +322,7 @@ impl MenuSearch {
         };
         match restore {
             Some(focus) => window.focus(&focus, cx),
-            None => crate::release_focus(window, cx),
+            None => crate::FocusFallback::release(window, cx),
         }
     }
 
@@ -334,7 +334,7 @@ impl MenuSearch {
         };
         window.defer(cx, move |window, cx| match restore {
             Some(focus) => window.focus(&focus, cx),
-            None => crate::release_focus(window, cx),
+            None => crate::FocusFallback::release(window, cx),
         });
     }
 
@@ -1183,7 +1183,7 @@ impl RenderOnce for Menu {
                 });
             // A row that can be picked shrinks under the pointer the way a button does.
             match pressable {
-                true => pressing(row, &row_id, PRESS_SCALE, row_window, row_cx).into_any_element(),
+                true => row.pressed(&row_id, PRESS_SCALE, row_window, row_cx).into_any_element(),
                 false => row.into_any_element(),
             }
         });

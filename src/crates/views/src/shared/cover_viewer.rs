@@ -2,6 +2,7 @@
 //! cover flies out of the page into the middle of the window, the provider's original fades in
 //! over it when it lands, the wheel and the buttons zoom it, a drag pans it, and Escape or a
 //! click on the backdrop flies it back.
+use ui::FocusAfterFrame as _;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -294,7 +295,7 @@ impl CoverViewer {
         self.open = None;
         self.grab = false;
         if let (Some(window), Some(focus)) = (window, self.restore.take()) {
-            ui::focus_after_frame(&focus, window, cx);
+            focus.focus_after_frame(window, cx);
         }
         self.restore = None;
         cx.notify();
@@ -436,7 +437,7 @@ impl Render for CoverViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.grab {
             self.restore = window.focused(cx);
-            ui::focus_after_frame(&self.focus, window, cx);
+            self.focus.focus_after_frame(window, cx);
             self.grab = false;
         }
         let Some(closing) = self.open.as_ref().map(|open| open.closing) else {

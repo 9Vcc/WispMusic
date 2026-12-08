@@ -366,7 +366,7 @@ impl Root {
         // A focused element that leaves the page takes the focus with it, and the shell takes it
         // up again.
         cx.on_focus_lost(window, |_, window, cx| {
-            if let Some(fallback) = ui::focus_fallback(cx) {
+            if let Some(fallback) = ui::FocusFallback::get(cx) {
                 window.focus(&fallback, cx);
             }
         })
@@ -652,7 +652,7 @@ impl Root {
             (false, RootView::Workspace) => Some(self.shells.workspace.read(cx).focus_handle()),
             (false, RootView::Fullscreen) => Some(self.shells.fullscreen.read(cx).focus_handle()),
         };
-        ui::set_focus_fallback(fallback, cx);
+        ui::FocusFallback::set(fallback, cx);
     }
 
     fn toggle_fullscreen(&mut self, cx: &mut Context<Self>) {
@@ -1684,7 +1684,7 @@ impl Render for Root {
                             return;
                         }
                     }
-                    if ui::cancel_middle_scroll(cx) {
+                    if ui::MiddleScrollTarget::cancel(cx) {
                         window.refresh();
                         cx.stop_propagation();
                     }
@@ -1692,13 +1692,13 @@ impl Render for Root {
             ))
             .capture_any_mouse_up(|event, window, cx| {
                 if event.button == MouseButton::Middle
-                    && ui::release_middle_scroll(event.position, cx)
+                    && ui::MiddleScrollTarget::release(event.position, cx)
                 {
                     window.refresh();
                 }
             })
             .on_mouse_up_out(MouseButton::Middle, |event, window, cx| {
-                if ui::release_middle_scroll(event.position, cx) {
+                if ui::MiddleScrollTarget::release(event.position, cx) {
                     window.refresh();
                 }
             })
@@ -1709,13 +1709,13 @@ impl Render for Root {
                         return;
                     }
                 }
-                if event.keystroke.key == "escape" && ui::cancel_middle_scroll(cx) {
+                if event.keystroke.key == "escape" && ui::MiddleScrollTarget::cancel(cx) {
                     window.refresh();
                     cx.stop_propagation();
                 }
             }))
             .on_mouse_move(|event, window, cx| {
-                ui::update_middle_scroll(event.position, window, cx);
+                ui::MiddleScrollTarget::follow(event.position, window, cx);
             })
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),

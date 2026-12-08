@@ -5,9 +5,9 @@ use gpui::{
 };
 
 use crate::button::Button;
-use crate::glass::{blurring, glass};
+use crate::glass::{Glass as _, blurring};
 use crate::hold::{Hold, held};
-use crate::scrollbar::{Scrollbar, activate_middle_scroll, cancel_middle_scroll};
+use crate::scrollbar::{MiddleScrollTarget, Scrollbar};
 use crate::theme::ActiveTheme as _;
 use crate::veil::effects;
 
@@ -319,7 +319,7 @@ pub fn middle_scroll(surface: Div, bar: &Entity<Scrollbar>) -> Div {
         .capture_any_mouse_down(|event, window, cx| {
             if event.button == MouseButton::Middle {
                 window.prevent_default();
-            } else if cancel_middle_scroll(cx) {
+            } else if MiddleScrollTarget::cancel(cx) {
                 window.refresh();
                 cx.stop_propagation();
             }
@@ -331,9 +331,9 @@ pub fn middle_scroll(surface: Div, bar: &Entity<Scrollbar>) -> Div {
                     bar.middle_scroll_start(event.position, window, cx)
                 });
                 if started {
-                    activate_middle_scroll(&gliding, cx);
+                    MiddleScrollTarget::activate(&gliding, cx);
                 } else {
-                    cancel_middle_scroll(cx);
+                    MiddleScrollTarget::cancel(cx);
                 }
                 window.refresh();
                 cx.stop_propagation();
@@ -355,7 +355,7 @@ pub fn middle_scroll(surface: Div, bar: &Entity<Scrollbar>) -> Div {
 pub fn perched(button: Button, cx: &App) -> Div {
     let theme = *cx.theme();
     let button = match blurring(cx) {
-        true => glass(button, cx),
+        true => button.glass(cx),
         false => button.bg(theme.popover),
     };
 

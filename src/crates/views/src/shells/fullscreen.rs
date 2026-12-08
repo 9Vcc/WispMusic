@@ -1,3 +1,4 @@
+use ui::{FocusAfterFrame as _, Glass as _};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -22,7 +23,7 @@ use ui::{
     ActiveTheme as _, Artwork, Badge, Button, Fading as _, Flight, Form, Input, Linger, Modal,
     Motion, Motioned as _, Popovers, Popup, Rising as _, Room, Scrollbar, Scroller, Scrubber,
     ScrubberState, Springs, Sprung, TabBar, Tails as _, Text, Tipped as _, Visualizer, Zoom,
-    clock, entering, growing_with, snapped,
+    clock, growing_with, snapped, Veiled as _,
 };
 use ui::{Perch, tabular};
 
@@ -1714,7 +1715,7 @@ impl FullscreenView {
                                     input.set_invalid(false, cx);
                                 });
                                 let focus = input.read(cx).focus_handle(cx);
-                                ui::focus_after_frame(&focus, window, cx);
+                                focus.focus_after_frame(window, cx);
                                 // 失焦不再留一个没有光标的输入框：合法数值按 Enter 落定，
                                 // 非法输入退回步进值。
                                 this.fan_blur = Some(cx.on_blur(&focus, window, move |this, window, cx| {
@@ -2547,7 +2548,7 @@ impl FullscreenView {
             .when_some(radius, |this, radius| this.rounded_b(radius))
             .when_else(
                 transparent,
-                |this| ui::bar_surface(this, cx).text_color(theme.popover_foreground),
+                |this| this.bar_surface(cx).text_color(theme.popover_foreground),
                 |this| this.when(!theme.transparent, |this| this.bg(theme.secondary)),
             )
             .border_t_1()
@@ -2617,7 +2618,7 @@ impl FullscreenView {
             .border_color(theme.border)
             .bg(theme.secondary);
         let capsule = match frosted {
-            true => ui::glass(capsule, cx).shadow_sm(),
+            true => capsule.glass(cx).shadow_sm(),
             false => capsule,
         };
         capsule.child(self.output.clone())
@@ -3124,7 +3125,7 @@ impl Render for FullscreenView {
                         .map(|this| glide(this, shift, bleed, window))
                         // A split column carries the pill in its dock, and its cover
                         // holds still while the panel beside it enters.
-                        .when(!split, |this| entering(this, switching))
+                        .when(!split, |this| this.entering(switching))
                         .child(self.artwork(side, raster_side, cover_scale, cx))
                         // The title and artist travel with the cover when a panel
                         // comes or goes. Below `Room::Wide` the bar along the bottom carries
@@ -3195,10 +3196,13 @@ impl Render for FullscreenView {
                             .absolute()
                             .size_full()
                         })
-                        .child(entering(
-                            div().size_full().min_h_0().child(self.aside.clone()),
-                            switching,
-                        ))
+                        .child(
+                            div()
+                                .size_full()
+                                .min_h_0()
+                                .child(self.aside.clone())
+                                .entering(switching),
+                        )
                         .into_any_element()
                 });
                 let row = div()
@@ -3242,16 +3246,16 @@ impl Render for FullscreenView {
             .when(!perches.is_empty(), |this| {
                 let at = self.panel_bounds.get();
                 let origin = at.origin - self.root_origin.get();
-                this.child(entering(
+                this.child(
                     div()
                         .absolute()
                         .left(origin.x)
                         .top(origin.y)
                         .w(at.size.width)
                         .h(at.size.height)
-                        .children(perches),
-                    switching,
-                ))
+                        .children(perches)
+                        .entering(switching),
+                )
             })
             .when(!narrow && !split && self.panel.is_some(), |this| {
                 this.child(self.strip(hide, true, window, cx))

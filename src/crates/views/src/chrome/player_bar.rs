@@ -1,3 +1,4 @@
+use ui::Glass as _;
 use router::{Destination, Link, navigate};
 use std::time::Duration;
 use ui::ActiveTheme as _;
@@ -1073,7 +1074,7 @@ impl Render for PlayerBar {
             })
             .when_else(
                 transparent,
-                |this| ui::bar_surface(this, cx).text_color(theme.popover_foreground),
+                |this| this.bar_surface(cx).text_color(theme.popover_foreground),
                 |this| match floating {
                     true => this.bg(theme.popover).text_color(theme.popover_foreground),
                     false => this.when(!theme.transparent, |this| this.bg(theme.sidebar)),

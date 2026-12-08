@@ -1,3 +1,4 @@
+use ui::FocusAfterFrame as _;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -1926,7 +1927,7 @@ impl Render for SettingsView {
             taken || sign_in_for.is_some() || theme_delete.is_some() || plugin_install.is_some();
         match (dialog, self.grabbed) {
             (true, false) => {
-                ui::focus_after_frame(&self.focus, window, cx);
+                self.focus.focus_after_frame(window, cx);
                 self.grabbed = true;
             }
             (false, true) => self.grabbed = false,

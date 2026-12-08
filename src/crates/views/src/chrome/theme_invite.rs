@@ -2,6 +2,7 @@
 //! name in the title, a miniature of the window cut into its variants, their names under it, and
 //! Install or Cancel.
 //! `state::Links` holds the offer and does the installing. This only draws it.
+use ui::FocusAfterFrame as _;
 
 use gpui::prelude::*;
 use gpui::{Context, Entity, FocusHandle, Pixels, Render, Window, div, px};
@@ -87,7 +88,7 @@ impl Render for ThemeInvite {
         };
         if !self.shown {
             self.restore = window.focused(cx);
-            ui::focus_after_frame(&self.focus, window, cx);
+            self.focus.focus_after_frame(window, cx);
             self.shown = true;
         }
 

@@ -1,3 +1,4 @@
+use ui::Glass as _;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Div, Hsla, Pixels, Window, div, linear_color_stop, linear_gradient,
@@ -258,7 +259,7 @@ fn sketch(
             false => panel.bottom_0().w_full().px(gap).border_t_1(),
         })
         .map(|panel| match transparent {
-            true => ui::popover_surface(panel, cx),
+            true => panel.popover_surface(cx),
             false => panel.bg(theme.secondary),
         });
     let panel = match layout {

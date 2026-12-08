@@ -13,7 +13,7 @@ const PAUSE: Duration = Duration::from_millis(150);
 
 /// The touchpad gesture under way, as far as a sideways swipe across the page is concerned.
 #[derive(Default)]
-struct Swipe {
+pub struct Swipe {
     travel: Point<Pixels>,
     last: Option<Instant>,
     /// Whether the platform said when the fingers landed, so it will say when they lift too and
@@ -28,23 +28,24 @@ struct Swipe {
 
 impl Global for Swipe {}
 
-/// Claims the touchpad gesture under way for a sideways scroller with somewhere to go, so moving
-/// a rail never turns the page as well. Call it from the scroller's own wheel listener, which
-/// runs before the page's.
-pub fn hold_swipe(event: &ScrollEvent, scroll: &ScrollHandle, cx: &mut App) {
-    if event.delta.precise()
-        && event.delta.pixel_delta(px(1.)).x != Pixels::ZERO
-        && scroll.max_offset().x > Pixels::ZERO
-    {
-        cx.default_global::<Swipe>().held = true;
+impl Swipe {
+    /// Claims the touchpad gesture under way for a sideways scroller with somewhere to go, so
+    /// moving a rail never turns the page as well. Call it from the scroller's own wheel
+    /// listener, which runs before the page's.
+    pub fn hold(event: &ScrollEvent, scroll: &ScrollHandle, cx: &mut App) {
+        if event.delta.precise()
+            && event.delta.pixel_delta(px(1.)).x != Pixels::ZERO
+            && scroll.max_offset().x > Pixels::ZERO
+        {
+            cx.default_global::<Swipe>().held = true;
+        }
     }
-}
 
-/// Follows a two-finger touchpad swipe across the page and returns where it turns the page, once
-/// per gesture. Swiping right goes back, as in a browser. Where the platform reports the fingers
-/// lifting, the page turns then, and only if they are still far enough out, so pulling back
-/// cancels it. Elsewhere it turns the moment the fingers have gone far enough.
-pub fn swiped(event: &ScrollEvent, cx: &mut App) -> Option<NavigationDirection> {
+    /// Follows a two-finger touchpad swipe across the page and returns where it turns the page,
+    /// once per gesture. Swiping right goes back, as in a browser. Where the platform reports the
+    /// fingers lifting, the page turns then, and only if they are still far enough out, so pulling
+    /// back cancels it. Elsewhere it turns the moment the fingers have gone far enough.
+    pub fn turned(event: &ScrollEvent, cx: &mut App) -> Option<NavigationDirection> {
     let swipe = cx.default_global::<Swipe>();
     let held = std::mem::take(&mut swipe.held);
     if !event.delta.precise() {
@@ -94,16 +95,17 @@ pub fn swiped(event: &ScrollEvent, cx: &mut App) -> Option<NavigationDirection> 
 }
 
 /// Where a swipe still under the fingers points and how far it has got towards turning the page,
-/// for drawing a cue. 1 is where letting go turns the page, and the fingers may go on past it.
-/// `None` once the fingers lift, or where the platform never says when they do, since there the
-/// page turns without waiting.
-pub fn swipe_pull(cx: &App) -> Option<(NavigationDirection, f32)> {
-    let swipe = cx.try_global::<Swipe>()?;
-    let x = swipe.travel.x;
-    if !swipe.phased || swipe.spent || x == Pixels::ZERO {
-        return None;
+    /// for drawing a cue. 1 is where letting go turns the page, and the fingers may go on past it.
+    /// `None` once the fingers lift, or where the platform never says when they do, since there the
+    /// page turns without waiting.
+    pub fn pull(cx: &App) -> Option<(NavigationDirection, f32)> {
+        let swipe = cx.try_global::<Swipe>()?;
+        let x = swipe.travel.x;
+        if !swipe.phased || swipe.spent || x == Pixels::ZERO {
+            return None;
+        }
+        Some((direction(x), x.abs() / REACH))
     }
-    Some((direction(x), x.abs() / REACH))
 }
 
 fn direction(x: Pixels) -> NavigationDirection {

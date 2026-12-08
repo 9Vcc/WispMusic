@@ -3,7 +3,7 @@ use gpui::{
     AnimationExt as _, App, Context, Entity, Pixels, Render, StyleRefinement, Window, div, px,
 };
 use state::{AppSettings, Playback, Queue, SideTab, Wisp};
-use ui::{ActiveTheme as _, Entrance, MIN_CONTENT, Panel, Room, Side, entering, veiled};
+use ui::{ActiveTheme as _, Entrance, MIN_CONTENT, Panel, Room, Side, Veiled as _};
 
 use crate::chrome::Aside;
 use crate::chrome::sidebar_motion::SidebarMotion;
@@ -257,8 +257,8 @@ impl Render for SidebarRight {
                             // At rest the tab is drawn bare, outside any layer, so whatever
                             // frosts in it keeps its backdrop.
                             .when(hidden > 0., |this| match theme.transparent {
-                                true => entering(this, hidden),
-                                false => veiled(this, hidden),
+                                true => this.entering(hidden),
+                                false => this.veiled(hidden),
                             })
                             .child(tab),
                     )

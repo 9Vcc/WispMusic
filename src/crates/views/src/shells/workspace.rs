@@ -10,7 +10,7 @@ use input::WORKSPACE_CONTEXT;
 use state::{AppSettings, Playback, Queue, SideTab, Wisp};
 use ui::{
     Activate, ActiveTheme as _, Deselect, Entrance, PageDown, PageUp, Remove, SelectAllRows,
-    SelectFirst, SelectLast, SelectNext, SelectPrevious, Sprung, entering, shown_listing, veiled,
+    SelectFirst, SelectLast, SelectNext, SelectPrevious, Sprung, Veiled as _, shown_listing,
 };
 
 use crate::chrome::{
@@ -475,8 +475,8 @@ impl Render for Workspace {
                                             .flex()
                                             .flex_col()
                                             .map(|this| match dissolving {
-                                                true => entering(this, hidden),
-                                                false => veiled(this, hidden),
+                                                true => this.entering(hidden),
+                                                false => this.veiled(hidden),
                                             })
                                             .child(content),
                                     )

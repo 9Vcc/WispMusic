@@ -10,9 +10,9 @@ use gpui::{
     svg,
 };
 
-use crate::glass::{GLASS_BLUR, blurring, frost};
+use crate::glass::{GLASS_BLUR, Glass as _, blurring};
 use crate::metrics::{Text, text_width};
-use crate::motion::{Glow, PRESS_SCALE, Springs, Sprung, glow_fill, pressing, solid_fill};
+use crate::motion::{Glow, PRESS_SCALE, Springs, Sprung, glow_fill, Pressing as _, solid_fill};
 use crate::panel::Side;
 use crate::theme::ActiveTheme as _;
 use crate::tooltip::{Perch, Tipped as _};
@@ -682,7 +682,7 @@ impl RenderOnce for Button {
         // stays in the hover style, and its blur with it.
         if frosting && hover_fill.is_none() {
             hovered = hovered.map(|style| match style.background.is_some() {
-                true => frost(style),
+                true => style.frost(),
                 false => style,
             });
         }
@@ -1061,7 +1061,7 @@ impl RenderOnce for Button {
             });
 
         let mut button = match interactive && !steady {
-            true => pressing(button, &id, PRESS_SCALE, window, cx),
+            true => button.pressed(&id, PRESS_SCALE, window, cx),
             false => button,
         };
         button.style().refine(&overrides);
@@ -1133,7 +1133,7 @@ fn state_style(
     if let Some(background) = background {
         let filled = style.bg(background);
         style = match frosted {
-            true => frost(filled),
+            true => filled.frost(),
             false => filled,
         };
     }

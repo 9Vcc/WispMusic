@@ -1,3 +1,4 @@
+use ui::FocusAfterFrame as _;
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, FocusHandle, Global, Render, SharedString, Window, div};
 use i18n::t;
@@ -186,7 +187,7 @@ impl Render for Confirm {
         };
         if self.grab {
             self.restore = window.focused(cx);
-            ui::focus_after_frame(&self.focus, window, cx);
+            self.focus.focus_after_frame(window, cx);
             self.grab = false;
         }
 

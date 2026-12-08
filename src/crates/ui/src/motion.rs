@@ -267,23 +267,28 @@ fn entrance() -> Animation {
     Animation::new(entrance_span()).with_easing(ease_out_expo)
 }
 
-pub fn veiled<E: Styled>(element: E, hidden: f32) -> E {
-    let hidden = hidden.clamp(0., 1.);
+/// The entrance's veil and fade, worn by an element on its way in.
+pub trait Veiled: Styled + Sized {
+    fn veiled(self, hidden: f32) -> Self {
+        let hidden = hidden.clamp(0., 1.);
 
-    element
-        .layer_scale(1. - ENTRANCE_ZOOM * hidden)
-        .blur(ENTRANCE_BLUR * hidden)
+        self.layer_scale(1. - ENTRANCE_ZOOM * hidden)
+            .blur(ENTRANCE_BLUR * hidden)
+    }
+
+    /// The whole entrance: the veil plus the fade that goes with it. Use this where
+    /// the element has to carry its own opacity; where a scrim can stand in for the
+    /// fade, prefer [`veiled`], which stays out of the way of a cached layout. Never
+    /// put this over a cached view: opacity is baked into primitives as they are
+    /// painted, and a cached view replays them, so the fade freezes at whatever
+    /// frame the cache was filled on.
+    fn entering(self, hidden: f32) -> Self {
+        let hidden = hidden.clamp(0., 1.);
+        self.veiled(hidden).opacity(1. - hidden)
+    }
 }
 
-/// The whole entrance: the veil plus the fade that goes with it. Use this where
-/// the element has to carry its own opacity; where a scrim can stand in for the
-/// fade, prefer [`veiled`], which stays out of the way of a cached layout. Never
-/// put this over a cached view: opacity is baked into primitives as they are
-/// painted, and a cached view replays them, so the fade freezes at whatever
-/// frame the cache was filled on.
-pub fn entering<E: Styled>(element: E, hidden: f32) -> E {
-    veiled(element, hidden).opacity(1. - hidden.clamp(0., 1.))
-}
+impl<E: Styled> Veiled for E {}
 
 /// The entrance's fade with none of its filter, for the one thing that cannot ride the
 /// entrance itself. `veiled` and `entering` are paint filters, and the renderer drops a
@@ -308,7 +313,7 @@ pub trait Rising: Sized {
 impl<E: Styled + IntoElement + 'static> Rising for E {
     fn rising(self, id: impl Into<ElementId>) -> AnimationElement<Self> {
         self.with_animation(id, entrance(), |element, delta| {
-            entering(element, 1. - delta)
+            element.entering(1. - delta)
         })
     }
 }
@@ -951,13 +956,9 @@ struct GrowState {
     scale: Sprung,
 }
 
-pub fn pressing<E: InteractiveElement + Styled + ParentElement>(
-    element: E,
-    id: &ElementId,
-    depth: f32,
-    window: &mut Window,
-    cx: &mut App,
-) -> E {
+pub trait Pressing: InteractiveElement + Styled + ParentElement + Sized {
+    /// Scales the element down while it is held, springing back on release.
+    fn pressed(self, id: &ElementId, depth: f32, window: &mut Window, cx: &mut App) -> Self {
     let key = ElementId::NamedChild(Arc::new(id.clone()), "press".into());
     let held = window.use_keyed_state(key, cx, |window, cx| {
         let activation = cx.observe_window_activation(window, |held: &mut Held, window, cx| {
@@ -1008,11 +1009,11 @@ pub fn pressing<E: InteractiveElement + Styled + ParentElement>(
     let (down, up, out, moved, exited) =
         (held.clone(), held.clone(), held.clone(), held.clone(), held);
 
-    let element = match (scale - 1.).abs() > SCALE_REST {
-        true => element.layer_scale(scale),
-        false => element,
+    let this = match (scale - 1.).abs() > SCALE_REST {
+        true => self.layer_scale(scale),
+        false => self,
     };
-    element
+    this
         .child(
             canvas(
                 move |bounds, _, _| length.set(bounds.size.width.max(bounds.size.height)),
@@ -1042,7 +1043,10 @@ pub fn pressing<E: InteractiveElement + Styled + ParentElement>(
             }
         })
         .on_mouse_exit(move |_, _, cx| release(&exited, cx))
+    }
 }
+
+impl<E: InteractiveElement + Styled + ParentElement> Pressing for E {}
 
 pub(crate) struct Movement {
     drawn: bool,

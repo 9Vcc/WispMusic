@@ -400,7 +400,7 @@ impl Shelves {
                     .on_scroll({
                         let scroll = handle.clone();
                         move |event: &ScrollEvent, window, cx| {
-                            ui::hold_swipe(event, &scroll, cx);
+                            ui::Swipe::hold(event, &scroll, cx);
                             if !sideways(event) {
                                 return;
                             }
@@ -701,7 +701,7 @@ impl Rail {
                     .restrict_scroll_to_axis()
                     .track_scroll(&scroll)
                     .on_scroll(move |event: &ScrollEvent, window, cx| {
-                        ui::hold_swipe(event, &scrolled, cx);
+                        ui::Swipe::hold(event, &scrolled, cx);
                         if !sideways(event) {
                             return;
                         }

@@ -15,7 +15,7 @@ use crate::button::Button;
 use crate::glass::{GLASS_BLUR, blurring};
 use crate::label::{TAILS, Tails as _};
 use crate::metrics::{Text, snapped};
-use crate::motion::{PRESS_SCALE, PRESS_SCALE_CARD, glow_fill, glowing, pressing, solid_fill};
+use crate::motion::{PRESS_SCALE, PRESS_SCALE_CARD, glow_fill, glowing, Pressing as _, solid_fill};
 use crate::skeleton::Skeleton;
 use crate::table::STACKED_LEADING;
 use crate::theme::ActiveTheme as _;
@@ -592,7 +592,7 @@ impl RenderOnce for Card {
                                     }
                                 })
                             });
-                        pressing(cover, &held, PRESS_SCALE, window, cx).into_any_element()
+                        cover.pressed(&held, PRESS_SCALE, window, cx).into_any_element()
                     }
                 }
             }
@@ -794,7 +794,7 @@ impl RenderOnce for Card {
             }));
 
         let mut card = match pressable {
-            true => pressing(card, &id, PRESS_SCALE_CARD, window, cx),
+            true => card.pressed(&id, PRESS_SCALE_CARD, window, cx),
             false => card,
         };
         card.style().refine(&overrides);
