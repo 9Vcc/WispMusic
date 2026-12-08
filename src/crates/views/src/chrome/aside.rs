@@ -421,6 +421,9 @@ pub(crate) struct Aside {
     /// in for while the bounds the scroll handle holds are the last frame's.
     laid: Rc<Cell<bool>>,
     sheet_layout: Option<SheetLayout>,
+    /// Whether the sheet put up last has not been laid out yet, so the bounds the scroll handle
+    /// holds are still the previous sheet's. Its rows are hazed in full until it has been.
+    unlaid: bool,
     /// Which rows this frame drew with nothing about them in motion, by row.
     settled: Vec<bool>,
     /// The same for the frame before, which the scroll handle's bounds describe.
@@ -575,6 +578,7 @@ impl Aside {
             credit: None,
             laid: Rc::new(Cell::new(false)),
             sheet_layout: None,
+            unlaid: false,
             settled: Vec::new(),
             was_settled: Vec::new(),
             cover: None,
@@ -796,6 +800,8 @@ impl Aside {
         self.previous_active_line = None;
         self.departing_line = None;
         self.placing = true;
+        self.unlaid = true;
+        self.laid.set(false);
         self.forget_measurements();
     }
 
@@ -1744,7 +1750,13 @@ impl Aside {
             scale: window.scale_factor(),
             font: font_key(self.settings.read(cx).font()),
         };
-        let measured = self.laid.replace(false) && self.sheet_layout == Some(layout);
+        let laid = self.laid.replace(false);
+        let measured = laid && self.sheet_layout == Some(layout);
+        self.unlaid &= !laid;
+        let unlaid = self.unlaid;
+        if unlaid {
+            window.request_animation_frame();
+        }
         self.sheet_layout = Some(layout);
         std::mem::swap(&mut self.settled, &mut self.was_settled);
         self.settled.clear();
@@ -1837,8 +1849,9 @@ impl Aside {
                         let notes_drift = self.dragged(notes_row, notes_along, drag);
                         drifting |= notes_drift.is_some();
                         let notes_translation = presentation + notes_drift.unwrap_or_default();
-                        let softness = match hazing && instrumental_line != Some(index) {
-                            true => clearing(
+                        let softness = match (hazing && instrumental_line != Some(index), unlaid) {
+                            (true, true) => clearing(notes_touch, 1.),
+                            (true, false) => clearing(
                                 notes_touch,
                                 viewport_haze(
                                     &scroll,
@@ -1849,7 +1862,7 @@ impl Aside {
                                     pin_lift,
                                 ),
                             ),
-                            false => 0.,
+                            (false, _) => 0.,
                         };
                         // Like a verse, the hover tint sits on the notes so it ends where they do.
                         let glyphs = instrumental_row(
@@ -2132,8 +2145,9 @@ impl Aside {
                             this.layer_scale(1. - (1. - PRESSED) * depth)
                         });
 
-                    let softness = match hazing && Some(index) != active_line {
-                        true => haze(viewport_haze(
+                    let softness = match (hazing && Some(index) != active_line, unlaid) {
+                        (true, true) => haze(1.),
+                        (true, false) => haze(viewport_haze(
                             &scroll,
                             row,
                             view,
@@ -2141,7 +2155,7 @@ impl Aside {
                             translation,
                             pin_lift,
                         )),
-                        false => 0.,
+                        (false, _) => 0.,
                     };
                     let row_blur =
                         match (blur_lyrics, background_line_singing(line, active, position)) {
@@ -4713,6 +4727,8 @@ fn viewport_place(
     })
 }
 
+/// A row not laid out yet is hazed in full, so it comes in hazed rather than sharp for a
+/// frame before its haze lands.
 fn viewport_haze(
     scroll: &ScrollHandle,
     row: usize,
@@ -4722,7 +4738,7 @@ fn viewport_haze(
     lift: Pixels,
 ) -> f32 {
     let Some(place) = viewport_place(scroll, row, view, drift, lift) else {
-        return 0.;
+        return 1.;
     };
     // `view` may stop above a translucent bar, and the rows under it still show through
     if place.top + place.height + margin < px(0.)
