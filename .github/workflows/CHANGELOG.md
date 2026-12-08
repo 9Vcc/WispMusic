@@ -13,6 +13,7 @@ update.json 的 `notes` 字段；匹配不到时回落「未发布」段落，�
 ### 新增
 
 - 把 banner.jpg、banner.jpeg、banner.png 或 banner.webp 放进本地歌手的文件夹，歌手页就用它作横幅
+- 打开 .m3u/.m3u8 歌单文件或用文件夹启动时，直接按其中歌曲开播；安装器登记了歌单的「打开方式」
 
 ### 修复
 

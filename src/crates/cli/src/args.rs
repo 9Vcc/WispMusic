@@ -34,7 +34,7 @@ use crate::item;
 struct Args {
     #[command(subcommand)]
     command: Option<Sub>,
-    /// Files to play or links to open
+    /// A file to play, a playlist or folder of them, or a link to open
     #[arg(value_name = "FILE_OR_LINK", value_hint = ValueHint::AnyPath)]
     items: Vec<String>,
     /// Print the answer as JSON, for a script.

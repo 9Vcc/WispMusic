@@ -131,10 +131,49 @@ impl MusicProvider for LocalProvider {
 
     fn track_from_path(&self, path: &Path) -> Option<Track> {
         let mut track = wire::track_from_file(path, None, None, &self.cache_dir)?.track;
+        if !track.playable {
+            return None;
+        }
         if track.cover.is_none() {
             track.cover = wire::art_beside(path);
         }
         Some(track)
+    }
+
+    fn files_from_folder(&self, path: &Path) -> Option<Vec<PathBuf>> {
+        if !path.is_dir() {
+            return None;
+        }
+        let listing = match std::fs::read_dir(path) {
+            Ok(listing) => listing,
+            Err(error) => {
+                log::warn!("local: cannot read folder {}: {error}", path.display());
+                return None;
+            }
+        };
+        let mut files: Vec<PathBuf> = listing
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                match scan::is_folder(&entry, &path) {
+                    true => None,
+                    false if scan::is_audio_file(&path) => Some(path),
+                    false => None,
+                }
+            })
+            .collect();
+        files.sort();
+        Some(files)
+    }
+
+    fn files_from_playlist(&self, path: &Path) -> Option<Vec<PathBuf>> {
+        let extension = path.extension()?.to_str()?;
+        if !extension.eq_ignore_ascii_case("m3u") && !extension.eq_ignore_ascii_case("m3u8") {
+            return None;
+        }
+        let bytes = std::fs::read(path).ok()?;
+        let beside = path.parent().unwrap_or_else(|| Path::new(""));
+        Some(m3u::read(&bytes, beside))
     }
 
     fn listening_to(&self) -> &'static str {
@@ -168,4 +207,80 @@ impl MusicProvider for LocalProvider {
     }
 
     fn sign_out(&self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn provider(dir: &Path) -> LocalProvider {
+        LocalProvider::new(
+            dir.join("cache"),
+            Database::at(dir.join("state.sqlite")),
+            Cache::at(dir.join("cache.sqlite")),
+        )
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("{name}-{}", fastrand::u64(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_folder_opens_with_the_music_files_directly_inside_it() {
+        let dir = scratch("wisp-open-folder");
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        std::fs::write(dir.join("b.flac"), b"x").unwrap();
+        std::fs::write(dir.join("A.mp3"), b"x").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+        std::fs::write(dir.join("nested").join("c.ogg"), b"x").unwrap();
+
+        let files = provider(&dir).files_from_folder(&dir).unwrap();
+
+        assert_eq!(files, [dir.join("A.mp3"), dir.join("b.flac")]);
+        assert!(provider(&dir).files_from_folder(&dir.join("A.mp3")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_playlist_opens_with_the_files_it_names_in_order() {
+        let dir = scratch("wisp-open-playlist");
+        std::fs::write(dir.join("01 - One.flac"), b"x").unwrap();
+        std::fs::write(dir.join("02 - Two.flac"), b"x").unwrap();
+        std::fs::write(
+            dir.join("list.m3u8"),
+            "#EXTM3U\n02 - Two.flac\n01 - One.flac\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+
+        let playlist = dir.join("list.M3U8");
+        std::fs::rename(dir.join("list.m3u8"), &playlist).unwrap();
+        let files = provider(&dir).files_from_playlist(&playlist).unwrap();
+
+        assert_eq!(
+            files,
+            [dir.join("02 - Two.flac"), dir.join("01 - One.flac")]
+        );
+        assert!(
+            provider(&dir)
+                .files_from_playlist(&dir.join("notes.txt"))
+                .is_none()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_is_not_music_opens_as_nothing() {
+        let dir = scratch("wisp-open-not-music");
+        std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+
+        assert!(
+            provider(&dir)
+                .track_from_path(&dir.join("notes.txt"))
+                .is_none()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

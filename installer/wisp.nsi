@@ -248,6 +248,28 @@ Section "安装 ${APP_NAME}"
     WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
     WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
 
+    ; 把 WispMusic 加进 .m3u/.m3u8 的「打开方式」候选，不抢默认程序；用户在系统设置里
+    ; 选成默认后，双击歌单文件就交给 WispMusic 按清单开播。
+    WriteRegStr HKCU "Software\Classes\.m3u\OpenWithProgids" "WispMusic.m3u" ""
+    WriteRegStr HKCU "Software\Classes\WispMusic.m3u" "" "M3U Playlist"
+    WriteRegStr HKCU "Software\Classes\WispMusic.m3u" "MultiSelectModel" "Player"
+    WriteRegStr HKCU "Software\Classes\WispMusic.m3u\DefaultIcon" "" "$INSTDIR\${APP_EXE},0"
+    WriteRegStr HKCU "Software\Classes\WispMusic.m3u\shell\open\command" "" "$\"$INSTDIR\${APP_EXE}$\" $\"%1$\""
+    WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".m3u" ""
+
+    WriteRegStr HKCU "Software\Classes\.m3u8\OpenWithProgids" "WispMusic.m3u8" ""
+    WriteRegStr HKCU "Software\Classes\WispMusic.m3u8" "" "M3U8 Playlist"
+    WriteRegStr HKCU "Software\Classes\WispMusic.m3u8" "MultiSelectModel" "Player"
+    WriteRegStr HKCU "Software\Classes\WispMusic.m3u8\DefaultIcon" "" "$INSTDIR\${APP_EXE},0"
+    WriteRegStr HKCU "Software\Classes\WispMusic.m3u8\shell\open\command" "" "$\"$INSTDIR\${APP_EXE}$\" $\"%1$\""
+    WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".m3u8" ""
+
+    ; 「默认应用」页登记的能力，系统设置里可以把 WispMusic 设为歌单的默认程序。
+    WriteRegStr HKCU "Software\WispMusic\Capabilities" "ApplicationName" "${APP_NAME}"
+    WriteRegStr HKCU "Software\WispMusic\Capabilities\FileAssociations" ".m3u" "WispMusic.m3u"
+    WriteRegStr HKCU "Software\WispMusic\Capabilities\FileAssociations" ".m3u8" "WispMusic.m3u8"
+    WriteRegStr HKCU "Software\RegisteredApplications" "${APP_NAME}" "Software\WispMusic\Capabilities"
+
     ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
     IntFmt $0 "0x%08X" $0
     WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" "$0"
@@ -266,6 +288,21 @@ Section "Uninstall"
     Delete "$DESKTOP\${APP_NAME}.lnk"
 
     DeleteRegKey HKCU "${UNINST_KEY}"
+
+    ; 只撤掉自己登记的打开方式；.m3u 键本身和用户选的默认程序留给系统处理。
+    DeleteRegValue HKCU "Software\Classes\.m3u\OpenWithProgids" "WispMusic.m3u"
+    DeleteRegValue HKCU "Software\Classes\.m3u8\OpenWithProgids" "WispMusic.m3u8"
+    DeleteRegKey HKCU "Software\Classes\WispMusic.m3u"
+    DeleteRegKey HKCU "Software\Classes\WispMusic.m3u8"
+    DeleteRegValue HKCU "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".m3u"
+    DeleteRegValue HKCU "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".m3u8"
+    DeleteRegKey /ifempty HKCU "Software\Classes\Applications\${APP_EXE}\SupportedTypes"
+    DeleteRegKey /ifempty HKCU "Software\Classes\Applications\${APP_EXE}"
+    DeleteRegValue HKCU "Software\WispMusic\Capabilities" "ApplicationName"
+    DeleteRegKey HKCU "Software\WispMusic\Capabilities\FileAssociations"
+    DeleteRegKey /ifempty HKCU "Software\WispMusic\Capabilities"
+    DeleteRegKey /ifempty HKCU "Software\WispMusic"
+    DeleteRegValue HKCU "Software\RegisteredApplications" "${APP_NAME}"
 
     ; $INSTDIR\wisp（设置、插件、缓存、下载）是用户数据，保留；只删空目录。
     RMDir "$INSTDIR"
