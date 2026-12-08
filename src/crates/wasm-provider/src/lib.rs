@@ -39,6 +39,8 @@ pub struct PluginInfo {
     pub abi: String,
     pub publisher: String,
     pub icon: Option<String>,
+    /// Where the plugin checks for a newer version, as its manifest declares.
+    pub update: Option<String>,
     /// The path the UI gives the image loader: an embedded icon path, or a runtime asset key
     /// for an installed package's own file.
     pub icon_asset: Option<&'static str>,
@@ -78,6 +80,7 @@ impl PluginInfo {
             abi: format!("{}.{}", manifest.abi.major, manifest.abi.minor),
             publisher: manifest.publisher.name.clone(),
             icon: manifest.assets.icon.clone(),
+            update: manifest.update.clone(),
             icon_asset,
             icon_file,
             icon_bytes: None,
@@ -119,6 +122,7 @@ impl PluginInfo {
             abi: format!("{}.{}", manifest.abi.major, manifest.abi.minor),
             publisher: manifest.publisher.name.clone(),
             icon: manifest.assets.icon.clone(),
+            update: manifest.update.clone(),
             icon_asset,
             icon_file: None,
             icon_bytes: icon,

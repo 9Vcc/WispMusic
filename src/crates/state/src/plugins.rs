@@ -24,13 +24,19 @@ pub enum PluginsEvent {
 pub struct Plugins {
     dir: PathBuf,
     catalog: Catalog,
+    /// Whether an update check is already running, so a second ask joins nothing.
+    checking: bool,
 }
 
 impl EventEmitter<PluginsEvent> for Plugins {}
 
 impl Plugins {
     pub fn new(dir: PathBuf, catalog: Catalog) -> Self {
-        let this = Self { dir, catalog };
+        let this = Self {
+            dir,
+            catalog,
+            checking: false,
+        };
         this.register_icons();
         this
     }
@@ -262,6 +268,222 @@ impl Plugins {
     }
 }
 
+/// The update index a plugin's `update` address answers.
+#[derive(serde::Deserialize)]
+struct UpdateIndex {
+    plugins: Vec<UpdateEntry>,
+}
+
+/// One plugin's newest release in the index. `url` may stand relative to the index's own
+/// address; `sha256` is the digest of the package file, lowercase hex.
+#[derive(serde::Deserialize)]
+struct UpdateEntry {
+    slug: String,
+    version: String,
+    url: String,
+    sha256: String,
+}
+
+/// How large a plugin package download may grow before it is refused.
+const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
+/// How large an update index may grow before it is refused.
+const MAX_INDEX_BYTES: u64 = 2 * 1024 * 1024;
+
+impl Plugins {
+    /// Checks every installed plugin's update address and installs the newer releases, each
+    /// after its digest matches the index. `user` says the listener asked, so a run that finds
+    /// nothing to do or fails says so; the startup run stays quiet.
+    pub fn check_updates_async(&mut self, user: bool, cx: &mut Context<Self>) {
+        if self.checking {
+            return;
+        }
+        // One fetch per address, since a shared index serves several plugins.
+        let mut by_url: HashMap<String, Vec<(String, Version)>> = HashMap::new();
+        for plugin in self.catalog.installed() {
+            let Some(url) = plugin.update.clone() else {
+                continue;
+            };
+            let Ok(version) = Version::parse(&plugin.version) else {
+                log::warn!("plugins: {} has no semantic version", plugin.slug);
+                continue;
+            };
+            by_url
+                .entry(url)
+                .or_default()
+                .push((plugin.slug.clone(), version));
+        }
+        if by_url.is_empty() {
+            if user {
+                Toasts::show(Outcome::Done, "toast-plugin-up-to-date", cx);
+            }
+            return;
+        }
+        if crate::Network::lost(cx) {
+            log::debug!("plugins: update check skipped, the network is gone");
+            if user {
+                Toasts::show(Outcome::Failed, "toast-plugin-update-failed", cx);
+            }
+            return;
+        }
+
+        self.checking = true;
+        let http = music::tls::preconfigure(reqwest::Client::builder())
+            .timeout(Duration::from_secs(20))
+            .build()
+            .expect("the plugin update client builds");
+        cx.spawn(async move |this, cx| {
+            let mut packages = Vec::new();
+            let mut failed = false;
+            for (url, installed) in by_url {
+                match fetch_updates(&http, &url, &installed).await {
+                    Ok(mut downloaded) => packages.append(&mut downloaded),
+                    Err(error) => {
+                        failed = true;
+                        log::warn!("plugins: cannot check {url}: {error:#}");
+                    }
+                }
+            }
+            this.update(cx, |this, cx| {
+                this.checking = false;
+                match (packages.is_empty(), failed) {
+                    (false, _) => {
+                        log::info!("plugins: installing {} update(s)", packages.len());
+                        this.install_many_async(packages, cx);
+                    }
+                    (true, false) if user => {
+                        Toasts::show(Outcome::Done, "toast-plugin-up-to-date", cx)
+                    }
+                    (true, true) if user => {
+                        Toasts::show(Outcome::Failed, "toast-plugin-update-failed", cx)
+                    }
+                    _ => {}
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+/// Reads the index `url` answers and downloads every package newer than what is installed,
+/// digest-checked and kept in the temporary folder.
+async fn fetch_updates(
+    http: &reqwest::Client,
+    url: &str,
+    installed: &[(String, Version)],
+) -> Result<Vec<PathBuf>> {
+    let response = http
+        .get(url)
+        .send()
+        .await
+        .context("cannot reach the update index")?
+        .error_for_status()
+        .context("the update index is missing")?;
+    let bytes = response
+        .bytes()
+        .await
+        .context("cannot read the update index")?;
+    if bytes.len() as u64 > MAX_INDEX_BYTES {
+        bail!("the update index is too large");
+    }
+    let index: UpdateIndex =
+        serde_json::from_slice(&bytes).context("cannot parse the update index")?;
+    let folder = std::env::temp_dir().join("wisp").join("plugin-updates");
+    fs::create_dir_all(&folder).context("cannot make the update folder")?;
+
+    let mut packages = Vec::new();
+    for entry in index.plugins {
+        let Some((slug, current)) = installed.iter().find(|(slug, _)| slug == &entry.slug) else {
+            continue;
+        };
+        let Ok(version) = Version::parse(&entry.version) else {
+            log::warn!(
+                "plugins: index names a bad version for {slug}: {}",
+                entry.version
+            );
+            continue;
+        };
+        if version <= *current {
+            continue;
+        }
+        if entry.sha256.len() != 64 || !entry.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+            log::warn!(
+                "plugins: the index names no digest for {slug} {}",
+                entry.version
+            );
+            continue;
+        }
+        let package_url = resolve_url(url, &entry.url);
+        let path = folder.join(format!("{slug}-{}.wisp", entry.version));
+        match download_package(http, &package_url, &path, &entry.sha256).await {
+            Ok(()) => {
+                log::info!("plugins: fetched {slug} {} from {package_url}", entry.version);
+                packages.push(path);
+            }
+            Err(error) => log::warn!("plugins: cannot fetch {slug} {}: {error:#}", entry.version),
+        }
+    }
+    Ok(packages)
+}
+
+/// Joins `url` to the index's address when it stands relative.
+fn resolve_url(index: &str, url: &str) -> String {
+    if url.starts_with("http://") || url.starts_with("https://") {
+        return url.to_owned();
+    }
+    match index.rsplit_once('/') {
+        Some((folder, _)) => format!("{folder}/{url}"),
+        None => url.to_owned(),
+    }
+}
+
+/// Streams the package to `path` and keeps it only when its digest matches `sha256`.
+async fn download_package(
+    http: &reqwest::Client,
+    url: &str,
+    path: &Path,
+    sha256: &str,
+) -> Result<()> {
+    use sha2::Digest as _;
+
+    let mut response = http
+        .get(url)
+        .send()
+        .await
+        .context("cannot reach the package")?
+        .error_for_status()
+        .context("the package is missing")?;
+    let mut hasher = sha2::Sha256::new();
+    let mut written = 0u64;
+    let mut file = tokio::fs::File::create(path)
+        .await
+        .context("cannot create the package file")?;
+    while let Some(chunk) = response.chunk().await.context("cannot read the package")? {
+        written += chunk.len() as u64;
+        if written > MAX_PACKAGE_BYTES {
+            bail!("the package is too large");
+        }
+        hasher.update(&chunk);
+        tokio::io::AsyncWriteExt::write_all(&mut file, &chunk)
+            .await
+            .context("cannot write the package file")?;
+    }
+    tokio::io::AsyncWriteExt::flush(&mut file)
+        .await
+        .context("cannot finish the package file")?;
+    drop(file);
+    let digest = hasher.finalize();
+    let hex = digest.iter().fold(String::new(), |mut out, byte| {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+        out
+    });
+    if !hex.eq_ignore_ascii_case(sha256) {
+        let _ = std::fs::remove_file(path);
+        bail!("the package digest does not match the index");
+    }
+    Ok(())
+}
 fn known_versions(catalog: &Catalog) -> Vec<(String, Version)> {
     catalog
         .installed()

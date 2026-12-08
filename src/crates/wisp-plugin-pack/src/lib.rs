@@ -604,6 +604,12 @@ fn validate_manifest(manifest: &Manifest) -> Result<()> {
             manifest.min_app_version
         )
     })?;
+    if let Some(update) = &manifest.update {
+        ensure!(
+            update.starts_with("https://") || update.starts_with("http://"),
+            "`update` must be an http or https address"
+        );
+    }
     validate_entry_name(&manifest.entry)?;
     ensure!(
         !manifest.declares.kind.is_empty()

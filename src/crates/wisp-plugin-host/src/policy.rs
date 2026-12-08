@@ -435,6 +435,7 @@ mod tests {
             },
             license: "MIT".to_owned(),
             homepage: None,
+        update: None,
             declares: Declares::default(),
             network: NetworkPolicy {
                 hosts: hosts.iter().map(|host| (*host).to_owned()).collect(),

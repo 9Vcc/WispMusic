@@ -276,6 +276,19 @@ pub fn init(
     });
     let plugins = cx.new(|_| Plugins::new(plugins_dir, plugins));
     plugins.update(cx, |plugins, cx| plugins.watch(cx));
+    // One quiet check shortly after start, so a newly shipped plugin reaches the machine
+    // without a settings visit; it speaks up only once an update installs.
+    {
+        let plugins = plugins.clone();
+        cx.spawn(async move |cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(10))
+                .await;
+            plugins
+                .update(cx, |plugins, cx| plugins.check_updates_async(false, cx));
+        })
+        .detach();
+    }
     let initial_unblock = session.read(cx).provider_slug() == Some("netease");
     settings.update(cx, |settings, cx| {
         settings.set_unblock_enabled(initial_unblock, cx)

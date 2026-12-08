@@ -24,6 +24,7 @@ pub(crate) fn manifest(slug: &str) -> Manifest {
         },
         license: "AGPL-3.0-or-later".to_owned(),
         homepage: None,
+        update: None,
         declares: Declares {
             kind: vec!["provider".to_owned()],
             ops: vec!["sign_in".to_owned()],

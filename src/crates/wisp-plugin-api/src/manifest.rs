@@ -148,6 +148,11 @@ pub struct Manifest {
     pub license: String,
     #[serde(default)]
     pub homepage: Option<String>,
+    /// Where this plugin checks for a newer version. The URL answers an update index naming
+    /// versions, package addresses and their hashes; the app checks it at startup and when the
+    /// listener asks, and installs only packages whose digest matches.
+    #[serde(default)]
+    pub update: Option<String>,
     pub declares: Declares,
     pub network: NetworkPolicy,
     #[serde(default)]
