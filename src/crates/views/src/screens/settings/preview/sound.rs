@@ -17,7 +17,7 @@ use ui::{ActiveTheme as _, Text, tabular};
 
 use crate::screens::settings::SettingsView;
 use crate::shared::equalizer::sound_name;
-use crate::shared::{provider_brand, provider_logo};
+use crate::shared::marks::ProviderMark;
 
 /// How large a step's icon draws, and the chevron between two steps.
 const ICON: Pixels = px(16.);
@@ -106,8 +106,8 @@ pub(in crate::screens::settings) fn preview(
 
     let mut steps = Vec::new();
     steps.push(Step {
-        icon: slug.map_or("icons/music.svg", |slug| provider_logo(slug, cx)),
-        tint: slug.map(|slug| provider_brand(slug, cx)),
+        icon: slug.map_or("icons/music.svg", |slug| ProviderMark::of(slug).logo(cx)),
+        tint: slug.map(|slug| ProviderMark::of(slug).brand(cx)),
         label: name.map_or_else(|| t!("settings-signal-source"), SharedString::from),
         detail: Some(track.as_ref().map_or_else(
             || t!("settings-output-idle"),

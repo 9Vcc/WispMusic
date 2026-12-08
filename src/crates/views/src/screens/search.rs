@@ -21,14 +21,14 @@ use state::{
 };
 use ui::ActiveTheme as _;
 use ui::{
-    Activate, Button, Card, Cascade, Deck, Deselect, Dismiss, Dropdown, InlineLink, InlineLinks,
+    Activate, Button, Card, Cascade, Deck, Deselect, Dismiss, Dropdown,
     Pinnable, Popup, Room, Scrollbar, Scroller, SelectLeft, SelectNext, SelectPrevious,
-    SelectRight, Separator, Submit, Text, Theme, Unfold, VAST, clock, eyebrow, scrolled, snapped,
-    tabular, vacant,
+    SelectRight, Separator, Submit, Text, Unfold, VAST, eyebrow, scrolled, snapped, vacant,
 };
 
 use crate::shared::cards;
 use crate::shared::cells;
+use crate::shared::hits::{HitCard as _, KindName as _};
 use crate::shared::pins::Pinned as _;
 use crate::shared::shelves;
 use crate::shared::trouble;
@@ -39,7 +39,6 @@ const FADE: Pixels = gpui::px(12.);
 /// How many placeholder rows stand in while the first suggestions load.
 const SUGGESTED_WAITING: usize = 3;
 const ROW_GAP: f32 = 0.25;
-const BULLET: SharedString = SharedString::new_static("·");
 const SONGS: &[Kind] = &[Kind::Song];
 const ARTISTS: &[Kind] = &[Kind::Artist];
 const RELEASES: &[Kind] = &[Kind::Album, Kind::Playlist];
@@ -891,7 +890,7 @@ impl SearchView {
         };
 
         let refused = matches!(hit, Hit::Song(track) if !track.playable);
-        hit_card(hit, place, compact, current, cx)
+        hit.card(place, compact, current, cx)
             // 面板容器自己也有 on_click（关面板），GPUI 的 click 自顶向下分派——
             // 行内先拦住冒泡，否则容器先把面板关了，行的打开动作就被吞掉。
             .when(opens(hit) && !refused, |card| {
@@ -974,7 +973,7 @@ impl SearchView {
         };
 
         let me = cx.entity().downgrade();
-        let card = cards::marked_local(Card::new("best", title), marks_local(hit, cx))
+        let card = cards::marked_local(Card::new("best", title), hit.marks_local(cx))
             .art(theme.metrics.cover * 0.45)
             .cover(cover(hit))
             .when(matches!(hit, Hit::Song(track) if track.paid), |card| {
@@ -984,14 +983,14 @@ impl SearchView {
                 card.opacity(0.55)
             })
             .when(matches!(kind, Kind::Artist), Card::circle)
-            .eyebrow(noun(kind))
+            .eyebrow(kind.noun())
             .size(Text::Title)
             .weight(FontWeight::BOLD)
             .bare_meta(
                 cells::artist_links(
                     "best-artist-link",
                     artists,
-                    meta(hit, false),
+                    hit.meta(false),
                     theme.muted_foreground,
                 )
                 .text_size(theme.text(Text::Small))
@@ -1015,7 +1014,7 @@ impl SearchView {
             .when_some(HitMenu::of(hit), |card, target| {
                 card.on_mouse_down(MouseButton::Right, menu(target, &me))
             })
-            .aria_description(noun(kind))
+            .aria_description(kind.noun())
             .into_any_element();
 
         Some(
@@ -1454,169 +1453,6 @@ fn cover(hit: &Hit) -> Option<String> {
     }
 }
 
-fn meta(hit: &Hit, compact: bool) -> SharedString {
-    match hit {
-        Hit::Song(track) => SharedString::from(track.artists.clone()),
-        Hit::Album(album) => SharedString::from(album.artists.clone()),
-        Hit::Artist(artist) => match compact {
-            true => noun(Kind::Artist),
-            false => held(artist.saved),
-        },
-        Hit::Playlist(list) => match list.owner.is_empty() {
-            true => noun(Kind::Playlist),
-            false => SharedString::from(list.owner.clone()),
-        },
-    }
-}
-
-/// The card for one hit, shared by the search page and the quick search so a hit looks and
-/// links the same in both. `compact` is the mixed list, where the subtitle leads with the kind
-/// and a song names its album. The caller decides what a press and the play button do.
-pub(crate) fn hit_card(hit: &Hit, place: usize, compact: bool, current: bool, cx: &App) -> Card {
-    let theme = cx.theme();
-    let local = marks_local(hit, cx);
-    let meta = subtitle(hit, place, compact, theme);
-    let card = match hit {
-        Hit::Song(track) => Card::new(("song", place), track.name.clone())
-            .cover(track.cover.clone())
-            .fallback("icons/music.svg")
-            .when(current, |card| card.tint(theme.primary))
-            .when(track.paid, |card| card.paid())
-            .when(!track.playable, |card| {
-                card.opacity(0.55).tint(theme.muted_foreground)
-            })
-            .when(track.explicit, |card| card.explicit())
-            .trailing(
-                div()
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .text_size(theme.text(Text::Small))
-                    .text_color(theme.muted_foreground)
-                    .font_features(tabular())
-                    .child(clock(track.duration)),
-            ),
-        Hit::Artist(artist) => Card::new(("artist", place), artist.name.clone())
-            .cover(artist.cover.clone())
-            .fallback("icons/user.svg")
-            .circle()
-            .underline(),
-        Hit::Album(album) => Card::new(("album", place), album.name.clone())
-            .cover(album.cover.clone())
-            .fallback("icons/disc-3.svg")
-            .underline(),
-        Hit::Playlist(list) => Card::new(("playlist", place), list.name.clone())
-            .cover(list.cover.clone())
-            .fallback("icons/list.svg")
-            .underline(),
-    };
-
-    cards::marked_local(card, local)
-        .meta(meta)
-        .when_some(hit.pin(), Pinnable::pin)
-        .when(compact, Card::tucked)
-        // The mixed list tags each row with its kind, which the card's name leaves out.
-        .when(compact, |card| card.aria_description(noun(hit.kind())))
-}
-
-/// Whether `hit` carries the local file badge. A local hit does unless the session plays local
-/// files alone, when every hit is local and the badge would tell nothing apart.
-fn marks_local(hit: &Hit, cx: &App) -> bool {
-    Wisp::global(cx).session.read(cx).client().is_some() && hit.id().is_some_and(music::is_local_id)
-}
-
-/// The line under a hit's name, where every artist, owner and album links to its page.
-fn subtitle(hit: &Hit, place: usize, compact: bool, theme: &Theme) -> AnyElement {
-    if let (Hit::Album(album), false) = (hit, compact) {
-        return cards::released(
-            format!("album-artist-{place}"),
-            album.year,
-            None,
-            &album.artist_refs,
-            album.artists.clone(),
-            theme,
-        )
-        .into_any_element();
-    }
-
-    let muted = theme.muted_foreground;
-    let (kind, id, artists, fallback) = match hit {
-        Hit::Song(track) => (
-            Kind::Song,
-            format!("song-artist-{place}"),
-            track.artist_refs.clone(),
-            track.artists.clone(),
-        ),
-        Hit::Album(album) => (
-            Kind::Album,
-            format!("album-artist-{place}"),
-            album.artist_refs.clone(),
-            album.artists.clone(),
-        ),
-        Hit::Playlist(list) if !list.owner.is_empty() => (
-            Kind::Playlist,
-            format!("playlist-owner-{place}"),
-            Vec::new(),
-            list.owner.clone(),
-        ),
-        Hit::Artist(_) | Hit::Playlist(_) => {
-            return meta(hit, compact).into_any_element();
-        }
-    };
-
-    let links = cells::artist_links(id, artists, fallback, muted).truncate();
-    if !compact {
-        return links.into_any_element();
-    }
-
-    let album = match hit {
-        Hit::Song(track) if !track.album.is_empty() => Some(
-            InlineLinks::new(
-                format!("song-album-{place}"),
-                [InlineLink::new(
-                    track.album.clone(),
-                    track.album_id.clone().map(Into::into),
-                )],
-                track.album.clone(),
-                muted,
-            )
-            .truncate()
-            .on_click(|id, cx| navigate(Destination::Album(id), cx)),
-        ),
-        _ => None,
-    };
-
-    div()
-        .flex()
-        .min_w_0()
-        .gap_1()
-        .child(div().flex_none().child(tag(kind)))
-        .child(links)
-        .when_some(album, |this, album| {
-            this.child(div().flex_none().child(BULLET)).child(album)
-        })
-        .into_any_element()
-}
-
-pub(crate) fn tag(kind: Kind) -> SharedString {
-    let noun = noun(kind);
-    t!("search-tag", kind = &noun)
-}
-
-fn held(saved: usize) -> SharedString {
-    match saved {
-        0 => noun(Kind::Artist),
-        count => t!("search-saved", count = count),
-    }
-}
-
-pub(crate) fn noun(kind: Kind) -> SharedString {
-    match kind {
-        Kind::Song => t!("kind-song"),
-        Kind::Artist => t!("kind-artist"),
-        Kind::Album => t!("kind-album"),
-        Kind::Playlist => t!("kind-playlist"),
-    }
-}
 
 impl Focusable for SearchView {
     fn focus_handle(&self, _: &App) -> FocusHandle {

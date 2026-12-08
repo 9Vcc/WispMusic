@@ -15,7 +15,7 @@ use ui::{
     popover_fill, snapped, spoken_vacant,
 };
 
-use crate::screens::search::hit_card;
+use crate::shared::hits::HitCard as _;
 use crate::shared::tracks::{PlaybackStatus, playback_status};
 use crate::shared::trouble;
 
@@ -382,7 +382,7 @@ impl Powerbar {
             _ => false,
         };
 
-        hit_card(hit, item_idx, true, current, cx)
+        hit.card(item_idx, true, current, cx)
             .chosen(chosen)
             .aria_position_in_set(item_idx + 1)
             .aria_size_of_set(total)

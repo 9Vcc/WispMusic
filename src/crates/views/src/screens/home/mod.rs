@@ -293,7 +293,7 @@ impl HomeView {
                 .tip_label(info.name.clone(), Perch::Below)
                 .child(
                     Button::new(("home-provider", place))
-                        .icon(crate::shared::provider_logo(info.slug.as_ref(), cx))
+                        .icon(crate::shared::marks::ProviderMark::of(info.slug.as_ref()).logo(cx))
                         .name(info.name.clone())
                         .size(px(SWITCH_ICON))
                         .ghost()

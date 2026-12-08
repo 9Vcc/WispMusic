@@ -469,8 +469,8 @@ impl SettingsView {
 
         ProviderRow {
             id: SharedString::from(format!("account-{slug}")),
-            logo: crate::shared::provider_logo(slug.as_ref(), cx),
-            brand: crate::shared::provider_brand(slug.as_ref(), cx),
+            logo: crate::shared::marks::ProviderMark::of(slug.as_ref()).logo(cx),
+            brand: crate::shared::marks::ProviderMark::of(slug.as_ref()).brand(cx),
             active,
             name: name.into(),
             status,

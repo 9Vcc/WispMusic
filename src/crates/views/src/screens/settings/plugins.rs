@@ -9,7 +9,7 @@ use wasm_provider::{PluginHealth, PluginInfo};
 
 use super::SettingsView;
 use crate::shared::confirm::{Confirm, Kind};
-use crate::shared::{provider_brand, provider_logo};
+use crate::shared::marks::ProviderMark;
 
 impl SettingsView {
     /// The installed provider plugins, with the built-in fallback marked as such. Installing
@@ -27,8 +27,8 @@ impl SettingsView {
         let mut rows = Vec::new();
         for plugin in entries {
             let name = localized(plugin.name, &plugin.name_i18n.others);
-            let mark = provider_logo(&plugin.slug, cx);
-            let brand = provider_brand(&plugin.slug, cx);
+            let mark = ProviderMark::of(&plugin.slug).logo(cx);
+            let brand = ProviderMark::of(&plugin.slug).brand(cx);
             let mut meta = match Wisp::global(cx).plugins.read(cx).health(&plugin.slug) {
                 Some(PluginHealth::Quarantined(_)) => format!(
                     "v{} · ABI {} · {}",

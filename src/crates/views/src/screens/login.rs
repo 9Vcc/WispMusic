@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use crate::shared::device_code::device_code;
 use crate::shared::popups::{AccountPicker, CookiePrompt, PasswordPrompt, PhonePrompt, QrPrompt};
+use crate::shared::sign_in::SignInChoice as _;
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
@@ -381,7 +382,7 @@ impl LoginView {
         else {
             return;
         };
-        let methods: Vec<SignIn> = info.options.into_iter().filter(offered).collect();
+        let methods: Vec<SignIn> = info.options.into_iter().filter(|method| method.offered()).collect();
         match methods.first() {
             Some(SignIn::Secret) if !info.web_sign_in => {
                 self.start_manual(slug, info.name.clone(), cx)
@@ -493,9 +494,9 @@ impl LoginView {
             let slug = info.slug.clone();
             let busy = waiting && info.pending;
             let group = SharedString::from(format!("login-row-{slug}"));
-            let brand = crate::shared::provider_brand(slug.as_ref(), cx);
+            let brand = crate::shared::marks::ProviderMark::of(slug.as_ref()).brand(cx);
             let mark = svg()
-                .path(icons::path(crate::shared::provider_logo(slug.as_ref(), cx)))
+                .path(icons::path(crate::shared::marks::ProviderMark::of(slug.as_ref()).logo(cx)))
                 .size(MARK)
                 .flex_none()
                 .text_color(theme.muted_foreground)
@@ -738,9 +739,9 @@ impl LoginView {
                     .gap_1()
                     .child(
                         svg()
-                            .path(icons::path(crate::shared::provider_logo(slug, cx)))
+                            .path(icons::path(crate::shared::marks::ProviderMark::of(slug).logo(cx)))
                             .size(px(40.))
-                            .text_color(crate::shared::provider_brand(slug, cx)),
+                            .text_color(crate::shared::marks::ProviderMark::of(slug).brand(cx)),
                     )
                     .child(
                         div()
@@ -911,15 +912,7 @@ impl LoginView {
     ) -> AnyElement {
         let theme = *cx.theme();
         let selected = index == active;
-        let (label, icon) = match method {
-            SignIn::Qr if slug == "kugou" => {
-                (t!("login-kugou-method-kugou"), "icons/login-qrcode.svg")
-            }
-            SignIn::Qr => (t!("login-sign-in-qr"), "icons/login-qrcode.svg"),
-            SignIn::Phone => (t!("login-kugou-method-phone"), "icons/login-phone.svg"),
-            SignIn::Qq => (t!("login-kugou-method-qq"), "icons/brand-qq.svg"),
-            _ => (t!("login-kugou-method-wechat"), "icons/brand-wechat.svg"),
-        };
+        let (label, icon) = method.tab(slug);
         let accent = provider_method_accent(slug, method, cx);
         let chosen = method.clone();
         let owner = SharedString::from(slug);
@@ -1275,7 +1268,7 @@ impl Render for LoginView {
 
         let theme = *cx.theme();
         let lamp = match &self.hovered {
-            Some(slug) => crate::shared::provider_brand(slug.as_ref(), cx),
+            Some(slug) => crate::shared::marks::ProviderMark::of(slug.as_ref()).brand(cx),
             None => self.lamp,
         };
         let animates = ui::motion::animates(cx);
@@ -1466,7 +1459,7 @@ fn card_methods(options: &[SignIn]) -> Vec<SignIn> {
 /// accent, while QQ and WeChat keep their brand colours.
 fn provider_method_accent(slug: &str, method: &SignIn, cx: &App) -> Hsla {
     match method {
-        SignIn::Qr => crate::shared::provider_brand(slug, cx),
+        SignIn::Qr => crate::shared::marks::ProviderMark::of(slug).brand(cx),
         SignIn::Phone => cx.theme().primary,
         SignIn::Qq => rgb(0x12B7F5).into(),
         _ => rgb(0x07C160).into(),
@@ -1482,17 +1475,3 @@ fn valid_code(code: &str) -> bool {
     (4..=6).contains(&code.len()) && code.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-/// Which sign-in methods a provider offers on this screen. Guest mode has a button of its own,
-/// and a local path is not a way to sign in.
-fn offered(method: &SignIn) -> bool {
-    matches!(
-        method,
-        SignIn::Default
-            | SignIn::Secret
-            | SignIn::Qr
-            | SignIn::Phone
-            | SignIn::Password
-            | SignIn::Qq
-            | SignIn::WeChat
-    )
-}

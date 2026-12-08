@@ -327,7 +327,7 @@ impl TitleBar {
         let mut services: Vec<MenuItem> = Vec::new();
         for info in infos {
             let slug = info.slug.clone();
-            let logo = crate::shared::provider_logo(slug.as_ref(), cx);
+            let logo = crate::shared::marks::ProviderMark::of(slug.as_ref()).logo(cx);
             if info.stored && !info.guest {
                 // The flat list a held button shows holds the same rows as the menu's account
                 // section, so one drag reaches any stored account without opening the menu.
