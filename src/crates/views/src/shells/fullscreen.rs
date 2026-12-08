@@ -1107,24 +1107,28 @@ impl FullscreenView {
                 false => CLOCK_SHORT,
             };
         let stack = div().flex().flex_col().items_center().gap_3().w_full();
+        // [wisp] 进度条与音量条右侧留一点空，整行视觉上略向左站，与上方居中控件读起来更稳。
+        const SLIDE: Pixels = px(32.);
         let stack = match centred {
             // [wisp] 音量改成 transport 下方的常驻水平滑块；播放模式键与 transport 同尺寸、
             // 同间距地排成一排，两端（模式/火焰）等宽对称，播放键回到正中。
-            true => stack.child(self.seek(cx)).child(
-                div()
-                    .flex()
-                    .w_full()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(12.))
-                    .child(play_mode(&self.playback, true, ambient::shown(cx), cx))
-                    .child(
-                        self.transport_row("fullscreen-transport", true, cx)
-                            .flex_none(),
-                    ),
-            )
+            true => stack
+                .child(div().w_full().pr(SLIDE).child(self.seek(cx)))
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(12.))
+                        .child(play_mode(&self.playback, true, ambient::shown(cx), cx))
+                        .child(
+                            self.transport_row("fullscreen-transport", true, cx)
+                                .flex_none(),
+                        ),
+                )
             .child(
-                div().w_full().child(inline_volume(
+                div().w_full().pr(SLIDE).child(inline_volume(
                     &self.volume,
                     &self.playback,
                     ambient::shown(cx),
