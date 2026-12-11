@@ -27,6 +27,7 @@ impl Aside {
         let play_uid = uid.clone();
         let press_uid = uid.clone();
         let current = position == QueuePosition::Current;
+        let removable = !current;
         let title = match position {
             QueuePosition::Past(_) => theme.muted_foreground,
             QueuePosition::Current => theme.primary,
@@ -106,7 +107,7 @@ impl Aside {
                 }
             }))
         })
-        .when(queue_index.is_some(), |card| {
+        .when(removable, |card| {
             card.collapsed_action(
                 Button::new(SharedString::from(format!("remove-queued-track-{key}")))
                     .ghost()
