@@ -128,6 +128,8 @@ menu-remove-playlist-from-library = Remove from Library
 menu-make-playlist-public = Make public
 menu-make-playlist-private = Make private
 menu-play-artist = Play artist
+menu-play-album = Play album
+menu-play-playlist = Play playlist
 
 # playlist editor
 playlist-name-placeholder = Playlist name

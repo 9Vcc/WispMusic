@@ -614,6 +614,20 @@ fn open_item(destination: Destination, key: &'static str, cx: &App) -> Vec<MenuI
     ]
 }
 
+/// The entry that plays `origin` from its start, named by the Fluent `key`.
+fn play_item(
+    id: &'static str,
+    key: &'static str,
+    origin: Origin,
+    playback: Entity<Playback>,
+) -> MenuItem {
+    MenuItem::new(id, i18n::lookup(key, None))
+        .icon("icons/play.svg")
+        .on_click(move |_, _, cx| {
+            playback.update(cx, |playback, cx| playback.play_origin(origin.clone(), cx));
+        })
+}
+
 /// One toggle of the tile row on top of an item menu. A tile with no click is drawn disabled.
 struct Tile {
     id: &'static str,
@@ -878,6 +892,12 @@ pub(crate) fn album_menu(
     sections(
         item_shell("album-context-menu", album_tiles(&album, cx)),
         vec![
+            vec![play_item(
+                "play-album",
+                "menu-play-album",
+                from.clone(),
+                playback.clone(),
+            )],
             open_item(
                 Destination::Album(album_id.clone().into()),
                 "menu-go-to-album",
@@ -1113,6 +1133,12 @@ pub(crate) fn playlist_menu(playlist: Playlist, playback: Entity<Playback>, cx: 
     sections(
         item_shell("playlist-context-menu", tiles),
         vec![
+            vec![play_item(
+                "play-playlist",
+                "menu-play-playlist",
+                from.clone(),
+                playback.clone(),
+            )],
             open_item(Destination::Playlist(id.into()), "menu-go-to-playlist", cx),
             radio_item(
                 RadioSeed::Playlist,
@@ -1146,6 +1172,12 @@ pub(crate) fn liked_menu(playback: Entity<Playback>, cx: &App) -> Menu {
     sections(
         Menu::new("liked-context-menu").min_w(ITEM_MENU_WIDTH),
         vec![
+            vec![play_item(
+                "play-liked",
+                "menu-play-playlist",
+                from.clone(),
+                playback.clone(),
+            )],
             open_item(Destination::from(&pin), "menu-go-to-playlist", cx),
             collection_queue_items(from, playback, cx),
             vec![pin_action(&pin, cx)],

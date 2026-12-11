@@ -54,6 +54,8 @@ menu-remove-playlist-from-library = 从音乐库中移除
 menu-make-playlist-public = 设为公开
 menu-make-playlist-private = 设为私密
 menu-play-artist = 播放歌手
+menu-play-album = 播放专辑
+menu-play-playlist = 播放歌单
 
 # playlist editor
 playlist-name-placeholder = 播放列表名称
