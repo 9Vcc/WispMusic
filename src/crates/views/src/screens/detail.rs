@@ -29,6 +29,7 @@ use crate::chrome::tools::{self, Sliders};
 use crate::chrome::{Chrome, Searchable, Toolbar, Tooled};
 use crate::shared::album_grid::CardGrid;
 use crate::shared::blend::Joined;
+use crate::shared::stage::Stage;
 use crate::shared::cards;
 use crate::shared::cover_viewer::CoverViewer;
 use crate::shared::hero::{
@@ -519,6 +520,7 @@ impl DetailView {
         PageHero::new("detail-hero", title)
             .pending(header.is_none() && self.detail.read(cx).is_loading())
             .pin(pin)
+            .when(cover.is_some() && Stage::shown(cx), PageHero::shadowed)
             .cover(cover)
             .cover_away(self.cover_viewer.read(cx).is_open())
             .when_some(view_cover, |hero, on_cover| hero.on_cover_click(on_cover))
@@ -534,6 +536,19 @@ impl DetailView {
                 .ok();
             })
             .into_any_element()
+    }
+
+    /// The hero with its cover washed down to its colours behind it. The banner's room is kept
+    /// while the header loads, so the skeleton stands where the hero will, and a header with no
+    /// cover goes without.
+    fn stage(&self, window: &Window, cx: &Context<Self>) -> Stage {
+        let header = self.detail.read(cx).header();
+        let cover = header.map(|header| header.cover.clone());
+        let stage = Stage::new(self.header(window, cx), &self.scrollbar);
+        match cover {
+            Some(None) => stage,
+            cover => stage.cover(cover.flatten(), None),
+        }
     }
 
     /// Opens the album's or the playlist's `large` cover in the viewer.
@@ -811,7 +826,7 @@ impl Render for DetailView {
                     .hold()
                     .pt(inset)
                     .pb(inset)
-                    .child(div().px(inset).child(self.header(window, cx)))
+                    .child(self.stage(window, cx))
                     .table(&self.table)
                     .children(self.notices(cx))
                     .child(

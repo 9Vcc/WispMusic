@@ -33,6 +33,7 @@ use crate::shared::menus::{ItemMenu, artist_menu};
 use crate::shared::page::{Page, Seat};
 use crate::shared::picks::{Picks, Shape};
 use crate::shared::shelves::{Rail, RailSpec};
+use crate::shared::stage::Stage;
 use crate::shared::table_memory::TableMemory;
 use crate::shared::tracks::{PlaybackStatus, TrackSource, TrackTable as _, Tracks, playback_status};
 use crate::shared::trouble;
@@ -406,6 +407,7 @@ impl ArtistView {
         PageHero::new("artist-hero", title)
             .pending(artist.is_none() && self.detail.read(cx).is_loading())
             .pin(pin)
+            .when(Stage::shown(cx), PageHero::shadowed)
             .cover(cover)
             .cover_away(self.cover_viewer.read(cx).is_open())
             .when_some(view_cover, |hero, on_cover| hero.on_cover_click(on_cover))
@@ -433,6 +435,9 @@ impl ArtistView {
         hero: Pixels,
         cx: &App,
     ) -> Option<AnyElement> {
+        if !Stage::shown(cx) {
+            return None;
+        }
         let artist = self.detail.read(cx).artist()?;
         let (url, wash) = match &artist.banner {
             Some(banner) => (banner.clone(), None),

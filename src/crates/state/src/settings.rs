@@ -769,6 +769,9 @@ struct Appearance {
     theme_overrides: ThemeOverrides,
     fullscreen_controls_autohide: String,
     os_fullscreen: bool,
+    /// Whether pages lay a banner, a washed cover or a darkened accent behind the hero, with
+    /// the hero standing lower to leave it room. Set only in settings.json.
+    backdrops: bool,
 }
 
 /// Which watched sources may have changed in one filesystem event.
@@ -1176,6 +1179,7 @@ impl Default for Appearance {
             theme_overrides: ThemeOverrides::default(),
             fullscreen_controls_autohide: FullscreenControlsAutohide::Automatic.id().to_owned(),
             os_fullscreen: false,
+            backdrops: true,
         }
     }
 }
@@ -1963,6 +1967,11 @@ impl AppSettings {
     /// Whether fullscreen paints the ambient background sampled from the cover.
     pub fn ambient(&self) -> bool {
         self.values.appearance.ambient
+    }
+
+    /// Whether pages lay a banner, a washed cover or a darkened accent behind the hero.
+    pub fn backdrops(&self) -> bool {
+        self.values.appearance.backdrops
     }
 
     /// Whether the ambient background drifts. Off leaves it a still gradient, which is what

@@ -368,6 +368,7 @@ pub(crate) struct PageHero {
     cover_away: bool,
     pin: Option<Pin>,
     pending: bool,
+    shadowed: bool,
 }
 
 impl PageHero {
@@ -388,6 +389,7 @@ impl PageHero {
             cover_away: false,
             pin: None,
             pending: false,
+            shadowed: false,
         }
     }
 
@@ -431,6 +433,13 @@ impl PageHero {
     }
 
     /// The corner radius of the hero cover, which a cover flying to or from it eases towards.
+    /// Draws the page colour under the cover tile, so a banner behind the hero cannot show
+    /// through a placeholder's see-through artwork.
+    pub(crate) fn shadowed(mut self) -> Self {
+        self.shadowed = true;
+        self
+    }
+
     pub(crate) fn cover_radius(theme: &Theme) -> Pixels {
         theme.radius * 1.5
     }
@@ -547,6 +556,15 @@ impl RenderOnce for PageHero {
                     .when(self.circle, Artwork::circle)
                     .when_some(self.fallback, Artwork::fallback)
                     .when(self.accent, Artwork::accent);
+                // A placeholder tile is see-through, so over a banner the page colour under it
+                // keeps the banner from showing through.
+                let artwork = div()
+                    .map(|this| match self.circle {
+                        true => this.rounded_full(),
+                        false => this.rounded(Self::cover_radius(&theme)),
+                    })
+                    .when(self.shadowed, |this| this.bg(theme.background))
+                    .child(artwork);
                 let cover =
                     div()
                         .flex_none()
