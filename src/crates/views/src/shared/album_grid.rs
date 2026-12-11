@@ -284,6 +284,7 @@ impl RenderOnce for AlbumGrid {
                             .w(layout.card)
                             .h(height),
                     )
+                    .movable()
                     .into_any_element(),
             });
 
