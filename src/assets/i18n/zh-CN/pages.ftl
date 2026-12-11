@@ -156,6 +156,7 @@ daily-loading = 正在准备今天的推荐…
 daily-refresh = 刷新
 # tags
 tags-edit-title = 编辑标签
+tags-keep-dates = 保留文件的修改时间
 tags-sheet-song = 歌曲
 tags-sheet-album = 专辑
 tags-sheet-details = 详情

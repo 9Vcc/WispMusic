@@ -1015,6 +1015,39 @@ mod tests {
         (dir, Index::new(storage::Cache::at(database)))
     }
 
+    /// A tag edit that keeps the file's dates is read on the next scan all the same, since the
+    /// edit drops the file from the index instead of waiting for its time to move.
+    #[test]
+    fn an_edit_keeping_the_file_dates_is_read_again() {
+        let _scanning = alone();
+        let (dir, index) = scratch("wisp-scan-test-keep-dates");
+        let track = dir.join("track.flac");
+        fs::create_dir_all(&dir).unwrap();
+        flac(&track, &["TITLE=Old"]);
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&track)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        let roots = std::slice::from_ref(&dir);
+        assert_eq!(scan(roots, &dir, &index, false).tracks[0].added_at, Some(1_000_000));
+
+        let mut edited = super::super::tags::read(&track).unwrap();
+        edited.title = "New".to_owned();
+        super::super::tags::rewrite(&track, true, |path| {
+            super::super::tags::write(path, &edited)
+        })
+        .unwrap();
+        index.forget(std::slice::from_ref(&track));
+
+        assert_eq!(fs::metadata(&track).unwrap().modified().unwrap(), long_ago);
+        let rescanned = scan(roots, &dir, &index, false);
+        assert_eq!(rescanned.tracks[0].name, "New");
+        assert_eq!(rescanned.tracks[0].added_at, Some(1_000_000));
+    }
+
     #[test]
     fn audio_files_exclude_appledouble_sidecars() {
         for (name, expected) in [

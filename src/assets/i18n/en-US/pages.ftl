@@ -179,6 +179,7 @@ daily-loading = Preparing today’s picks…
 daily-refresh = Refresh
 # tags
 tags-edit-title = Edit tags
+tags-keep-dates = Keep the files' dates
 tags-sheet-song = Song
 tags-sheet-album = Album
 tags-sheet-details = Details

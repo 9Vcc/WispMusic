@@ -1,4 +1,4 @@
-use std::fs::File;
+use std::fs::{File, FileTimes};
 use std::io::Read as _;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -293,6 +293,29 @@ pub fn write(path: &Path, tags: &TrackTags) -> Result<()> {
 
 pub fn write_date(path: &Path, value: &str) -> Result<()> {
     update(path, |tag| set_date(tag, value))
+}
+
+/// Runs `write` on the file at `path`. With `keep_dates` the file gets back the access and
+/// modification times it had before, so its date added in the library stays where it was.
+pub fn rewrite(
+    path: &Path,
+    keep_dates: bool,
+    write: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    if !keep_dates {
+        return write(path);
+    }
+    let before = std::fs::metadata(path)
+        .with_context(|| format!("cannot read the dates of {}", path.display()))?;
+    write(path)?;
+    let times = FileTimes::new()
+        .set_accessed(before.accessed()?)
+        .set_modified(before.modified()?);
+    File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_times(times))
+        .with_context(|| format!("cannot restore the dates of {}", path.display()))
 }
 
 /// Applies `change` to a copy of the file and moves the copy over it, so a decoder playing the file

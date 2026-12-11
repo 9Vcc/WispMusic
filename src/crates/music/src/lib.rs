@@ -204,7 +204,14 @@ pub trait MusicApi: Send + Sync {
         anyhow::bail!("this provider cannot edit tags")
     }
 
-    async fn set_track_tags(&self, _track_id: &str, _tags: TrackTags) -> Result<()> {
+    /// Writes `tags` into the track's file. With `keep_dates` every file the edit rewrites
+    /// keeps the modification time it had, so a library sorted by date added holds its order.
+    async fn set_track_tags(
+        &self,
+        _track_id: &str,
+        _tags: TrackTags,
+        _keep_dates: bool,
+    ) -> Result<()> {
         anyhow::bail!("this provider cannot edit tags")
     }
     async fn track(&self, track_id: &str) -> Result<Track>;

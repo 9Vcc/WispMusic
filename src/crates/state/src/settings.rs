@@ -1006,6 +1006,9 @@ struct StateValues {
     /// [wisp] 手动选定的歌词版本（歌曲 id → 源名），没有记录即按优先级自动选。
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     lyric_versions: HashMap<String, String>,
+    /// Whether the tag editor puts back the dates of the files it rewrites, as the listener
+    /// last left its checkbox.
+    keep_tag_dates: bool,
 }
 
 impl Default for StateValues {
@@ -1047,6 +1050,7 @@ impl Default for StateValues {
             picks: Vec::new(),
             lyric_offsets: HashMap::new(),
             lyric_versions: HashMap::new(),
+            keep_tag_dates: false,
         }
     }
 }
@@ -1361,6 +1365,19 @@ impl AppSettings {
         if changed {
             self.save_state_quietly(cx);
         }
+    }
+
+    /// Whether a tag edit leaves the modification time of the files it rewrites as it was.
+    pub fn keep_tag_dates(&self) -> bool {
+        self.state.keep_tag_dates
+    }
+
+    pub fn set_keep_tag_dates(&mut self, keep: bool, cx: &mut Context<Self>) {
+        if self.state.keep_tag_dates == keep {
+            return;
+        }
+        self.state.keep_tag_dates = keep;
+        self.save_state_quietly(cx);
     }
 
     /// [wisp] 新曲目的默认歌词偏移；正在播放的曲目保持它自己的值。

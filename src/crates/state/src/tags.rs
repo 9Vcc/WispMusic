@@ -3,7 +3,7 @@ use std::sync::Arc;
 use gpui::{Context, Entity, SharedString, Task};
 use music::{MusicApi, Track, TrackTags};
 
-use crate::{Io, Library, Outcome, Session, Target, Toasts, join};
+use crate::{Io, Library, Outcome, Session, Target, Toasts, Wisp, join};
 
 pub enum TagState {
     Loading,
@@ -112,10 +112,13 @@ impl Tags {
         let name = tags.title.clone();
         let target = Some(Target::Song(SharedString::from(id.clone())));
         let has_local_folder = !self.session.read(cx).local_paths().is_empty();
+        let keep_dates = Wisp::global(cx).settings.read(cx).keep_tag_dates();
         let library = self.library.clone();
         self.task = Some(cx.spawn(async move |this, cx| {
-            let written =
-                join(io.spawn(async move { client.set_track_tags(&id, tags).await })).await;
+            let written = join(io.spawn(async move {
+                client.set_track_tags(&id, tags, keep_dates).await
+            }))
+            .await;
 
             this.update(cx, |this, cx| {
                 this.saving = false;

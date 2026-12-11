@@ -6,8 +6,8 @@ use i18n::t;
 use music::{Track, TrackTags};
 use state::{Io, TagState, Tags, Wisp};
 use ui::{
-    ActiveTheme as _, Button, Dismiss, FORM_CONTEXT, Form, Input, Modal, NextField, Submit, TabBar,
-    Text,
+    ActiveTheme as _, Button, Checkbox, Dismiss, FORM_CONTEXT, Form, Input, Modal, NextField,
+    Submit, TabBar, Text,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -478,6 +478,21 @@ impl Render for TagEditor {
                     .w(theme.metrics.cover * 3.2)
                     .h(theme.metrics.cover * 3.6)
                     .detail(SharedString::from(track.name))
+                    .aside(
+                        Checkbox::new(
+                            "tag-editor-keep-dates",
+                            Wisp::global(cx).settings.read(cx).keep_tag_dates(),
+                        )
+                        .label(t!("tags-keep-dates"))
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            let settings = Wisp::global(cx).settings.clone();
+                            let keep = !settings.read(cx).keep_tag_dates();
+                            settings.update(cx, |settings, cx| {
+                                settings.set_keep_tag_dates(keep, cx)
+                            });
+                            cx.notify();
+                        })),
+                    )
                     .when(ready, |modal| {
                         modal.child(self.sheets(cx)).child(self.form(cx))
                     })
