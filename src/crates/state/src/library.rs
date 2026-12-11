@@ -4065,9 +4065,20 @@ impl Library {
             self.read_playlists(shelf, cx);
             if shelf == Shelf::Streaming {
                 self.build_mosaics(cx);
+                self.warm_pages(cx);
             }
         }
         cx.notify();
+    }
+
+    /// Reads every streaming playlist whose kept page is out of date ahead of time, so opening
+    /// any of them shows its rows at once rather than after the provider has listed them.
+    fn warm_pages(&mut self, cx: &mut Context<Self>) {
+        let Some(catalog) = self.session.read(cx).catalog_of(Shelf::Streaming) else {
+            return;
+        };
+        let rows = self.state(Shelf::Streaming).playlists().to_vec();
+        drop(self.io.spawn(async move { catalog.warm_playlists(rows).await }));
     }
 
     fn land_starred(&mut self, shelf: Shelf, landed: Landed, cx: &mut Context<Self>) {

@@ -20,6 +20,7 @@ mod overload;
 mod pins;
 mod playback;
 mod playlist_import;
+mod playlist_pages;
 mod plugins;
 mod profile;
 mod queue;

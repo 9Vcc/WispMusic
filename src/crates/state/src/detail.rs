@@ -8,6 +8,7 @@ use music::{
 };
 use tokio::task::AbortHandle;
 
+use crate::catalog::CatalogSource;
 use crate::{
     Io, Library, LibraryEvent, Network, Outcome, Session, SessionEvent, SessionState, Shelf,
     Toasts, join, mosaic,
@@ -110,6 +111,9 @@ pub struct Detail {
     /// Whether a load of the playlist was put off while its new order waits to be written, so it
     /// runs once the order is written.
     reload_after_order: bool,
+    /// Whether the rows are the kept copy, or the rows from before a change, while the whole
+    /// playlist is read again behind them. They play, and edits wait for the fresh rows.
+    stale: bool,
 }
 
 impl EventEmitter<DetailEvent> for Detail {}
@@ -199,6 +203,7 @@ impl Detail {
             {
                 this.tracks
                     .retain(|shown| shown.id.as_deref() != Some(track.as_str()));
+                this.keep_page(cx);
                 cx.notify();
             }
             LibraryEvent::TracksHidden(ids) => {
@@ -257,6 +262,7 @@ impl Detail {
             filling_request: None,
             mosaic: None,
             reload_after_order: false,
+            stale: false,
         }
     }
 
@@ -352,6 +358,9 @@ impl Detail {
                             },
                         ));
                         this.continuation = continuation;
+                        if this.continuation.is_none() {
+                            this.keep_page(cx);
+                        }
                         if let Some(playlist) = this.playlist.as_mut()
                             && playlist.track_count < this.tracks.len() as u32
                         {
@@ -382,6 +391,7 @@ impl Detail {
             && !self.loading
             && !self.loading_more
             && self.continuation.is_none()
+            && !self.stale
             && !offline;
         Reorder::of(self.playlist.as_ref(), capabilities, whole)
     }
@@ -413,6 +423,7 @@ impl Detail {
             library.reorder_playlist(playlist_id, seen, wanted, cx);
         });
         music::order::move_item(&mut self.tracks, from, to);
+        self.keep_page(cx);
         cx.notify();
         true
     }
@@ -577,7 +588,104 @@ impl Detail {
             return;
         };
         self.reload_after_order = self.library.read(cx).reordering(&id);
+        self.error = None;
+        if kind == Collection::Playlist && !self.tracks.is_empty() {
+            self.renew(id, catalog, cx);
+            return;
+        }
+        if kind == Collection::Playlist && !fresh {
+            self.open_kept(id, catalog, cx);
+            return;
+        }
+        self.fetch(kind, id, fresh, catalog, cx);
+    }
 
+    /// Opens a playlist from the page kept after its last whole read and reads it again behind
+    /// that. Without a kept page the provider is asked as usual.
+    fn open_kept(&mut self, id: String, catalog: Arc<CatalogSource>, cx: &mut Context<Self>) {
+        self.loading = true;
+        cx.notify();
+        let read = self.io.spawn({
+            let (catalog, id) = (catalog.clone(), id.clone());
+            async move { Ok(catalog.kept_playlist(&id).await) }
+        });
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let kept = join(read).await.ok().flatten();
+            this.update(cx, |this, cx| match kept {
+                Some(kept) => {
+                    this.loading = false;
+                    this.adopt(Loaded::Playlist(Arc::new(kept)), cx);
+                    this.renew(id, catalog, cx);
+                }
+                None => this.fetch(Collection::Playlist, id, false, catalog, cx),
+            })
+            .ok();
+        }));
+    }
+
+    /// Reads the whole playlist behind the rows the page shows, which stay playable, and puts
+    /// it in their place once every row is in. A failure leaves the rows as they are.
+    fn renew(&mut self, id: String, catalog: Arc<CatalogSource>, cx: &mut Context<Self>) {
+        self.loading = false;
+        self.stale = true;
+        cx.notify();
+        let request = self.io.spawn(async move { catalog.whole_playlist(&id).await });
+        self.request = Some(request.abort_handle());
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let loaded = join(request).await;
+            this.update(cx, |this, cx| {
+                this.request = None;
+                match crate::settled(loaded, cx) {
+                    Ok(detail) => {
+                        this.stale = false;
+                        this.adopt(Loaded::Playlist(Arc::new(detail)), cx);
+                    }
+                    Err(reason) => log::warn!("detail: cannot load the playlist again: {reason}"),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Keeps the playlist for the next time it opens once the page holds every row of it,
+    /// fresh, which is after it listed the playlist to the end or changed it.
+    fn keep_page(&self, cx: &App) {
+        let (Some(id), Some(playlist)) = (self.id.clone(), self.playlist.clone()) else {
+            return;
+        };
+        if !self.playlist_tracks_complete() {
+            return;
+        }
+        let Some(catalog) = self.session.read(cx).catalog(&id) else {
+            return;
+        };
+        let tracks = self.tracks.clone();
+        drop(
+            self.io
+                .spawn(async move { catalog.keep_playlist(playlist, tracks).await }),
+        );
+    }
+
+    /// Whether the page holds every row of its playlist, fresh, so it may be kept as the page
+    /// the playlist opens with next time.
+    fn playlist_tracks_complete(&self) -> bool {
+        self.kind == Some(Collection::Playlist)
+            && self.loaded
+            && !self.loading
+            && !self.loading_more
+            && self.continuation.is_none()
+            && !self.stale
+    }
+
+    fn fetch(
+        &mut self,
+        kind: Collection,
+        id: String,
+        fresh: bool,
+        catalog: Arc<CatalogSource>,
+        cx: &mut Context<Self>,
+    ) {
         self.loading = true;
         self.error = None;
         cx.notify();
@@ -623,7 +731,10 @@ impl Detail {
                 this.loading = false;
                 this.request = None;
                 match crate::settled(loaded, cx) {
-                    Ok(Some(detail)) => this.adopt(detail, cx),
+                    Ok(Some(detail)) => {
+                        this.adopt(detail, cx);
+                        this.keep_page(cx);
+                    }
                     Ok(None) => {
                         this.clear();
                         cx.emit(DetailEvent::AlbumGone(id));
@@ -726,6 +837,7 @@ impl Detail {
             request.abort();
         }
         self.mosaic = None;
+        self.stale = false;
         self.id = None;
         self.header = None;
         self.kind = None;

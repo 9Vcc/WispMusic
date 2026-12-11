@@ -427,6 +427,14 @@ impl Session {
         }
     }
 
+    /// The catalog of a shelf, whatever ids it holds.
+    pub(crate) fn catalog_of(&self, shelf: Shelf) -> Option<Arc<CatalogSource>> {
+        match shelf {
+            Shelf::Streaming => self.catalog.clone(),
+            Shelf::Local => self.local_catalog.clone(),
+        }
+    }
+
     pub fn local_playback(&self) -> Option<Arc<dyn PlaybackFactory>> {
         self.local_playback.clone()
     }
@@ -561,7 +569,7 @@ impl Session {
         self.checkin_busy = false;
 
         self.active = Some(index);
-        self.catalog = Some(Arc::new(CatalogSource::new(cached.api.clone())));
+        self.catalog = Some(self.streaming_catalog(cached.api.clone()));
         self.client = Some(cached.api);
         self.playback = Some(cached.playback);
         self.shape = cached.shape;
@@ -1361,7 +1369,7 @@ impl Session {
                 profile: session.profile.clone(),
             },
         );
-        self.catalog = Some(Arc::new(CatalogSource::new(session.api.clone())));
+        self.catalog = Some(self.streaming_catalog(session.api.clone()));
         self.client = Some(session.api);
         self.playback = Some(session.playback);
         self.shape = session.shape;
@@ -1509,9 +1517,18 @@ impl Session {
         true
     }
 
+    /// The catalog of the active streaming provider, which keeps every playlist it reads whole.
+    fn streaming_catalog(&self, api: Arc<dyn MusicApi>) -> Arc<CatalogSource> {
+        let catalog = CatalogSource::new(api);
+        Arc::new(match self.provider_slug() {
+            Some(slug) => catalog.keeping_playlists(slug),
+            None => catalog,
+        })
+    }
+
     fn reconnected(&mut self, session: ProviderSession, cx: &mut Context<Self>) {
         self.attempt = 0;
-        self.catalog = Some(Arc::new(CatalogSource::new(session.api.clone())));
+        self.catalog = Some(self.streaming_catalog(session.api.clone()));
         if let Some(slug) = self
             .active
             .and_then(|active| self.providers.get(active))

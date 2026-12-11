@@ -3,11 +3,14 @@ use std::sync::{Arc, Weak};
 
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
+use futures::StreamExt as _;
 use moka::{future::Cache, sync::Cache as SyncCache};
 use music::{
     AlbumCatalogue, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, GenreDetail, MusicApi,
-    PlaylistDetail, Track,
+    Playlist, PlaylistDetail, Track,
 };
+
+use crate::playlist_pages::{self, PlaylistPages, Stamp};
 
 const ARTISTS: usize = 32;
 const ARTIST_PROFILES: usize = 64;
@@ -16,6 +19,8 @@ const ALBUM_CATALOGUES: usize = 48;
 const PLAYLISTS: usize = 16;
 const SONGS: usize = 64;
 const GENRES: usize = 24;
+/// How many playlists [`CatalogSource::warm_playlists`] reads at once.
+const WARM_AT_ONCE: usize = 2;
 
 #[async_trait]
 trait CatalogBackend: Send + Sync {
@@ -160,6 +165,8 @@ pub(crate) struct CatalogSource {
     playlists: CatalogCache<PlaylistDetail>,
     songs: CatalogCache<SongPage>,
     genres: CatalogCache<GenreDetail>,
+    /// Where every whole playlist read is kept, for a provider whose playlists are worth it.
+    pages: Option<PlaylistPages>,
 }
 
 impl CatalogSource {
@@ -178,7 +185,15 @@ impl CatalogSource {
             playlists: CatalogCache::new(PLAYLISTS),
             songs: CatalogCache::new(SONGS),
             genres: CatalogCache::new(GENRES),
+            pages: None,
         }
+    }
+
+    /// Keeps every whole playlist this catalog reads under the provider's `slug`, so its page
+    /// opens with its rows at once the next time.
+    pub(crate) fn keeping_playlists(mut self, slug: impl Into<String>) -> Self {
+        self.pages = Some(PlaylistPages::new(storage::Cache::standard(), slug));
+        self
     }
 
     #[cfg(test)]
@@ -270,6 +285,72 @@ impl CatalogSource {
 
     pub(crate) async fn invalidate_playlist(&self, id: &str) {
         self.playlists.invalidate(id).await;
+    }
+
+    /// The page `id` was kept as after its last whole read, or `None` when none is kept.
+    pub(crate) async fn kept_playlist(&self, id: &str) -> Option<PlaylistDetail> {
+        let pages = self.pages.clone()?;
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || pages.read(&id))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// Keeps rows a page made whole itself, by listing the playlist to the end or editing it.
+    pub(crate) async fn keep_playlist(&self, playlist: Playlist, tracks: Vec<Track>) {
+        let Some(pages) = self.pages.clone() else {
+            return;
+        };
+        let stamp = Stamp::of(&playlist);
+        let _ = tokio::task::spawn_blocking(move || {
+            pages.keep(stamp, &playlist, &tracks, playlist_pages::now())
+        })
+        .await;
+    }
+
+    /// Every row of a playlist, its continuations followed to the end, kept for the next time
+    /// it opens.
+    pub(crate) async fn whole_playlist(&self, id: &str) -> Result<PlaylistDetail> {
+        self.read_whole(id).await
+    }
+
+    /// Reads each of `rows` whose kept page no longer matches it, [`WARM_AT_ONCE`] at a time, so
+    /// any of them opens with its rows at once. A playlist that fails is left for its page.
+    pub(crate) async fn warm_playlists(&self, rows: Vec<Playlist>) {
+        let Some(pages) = self.pages.clone() else {
+            return;
+        };
+        let ids: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
+        let count = ids.len();
+        let kept = tokio::task::spawn_blocking(move || pages.stamps(&ids))
+            .await
+            .unwrap_or_else(|_| vec![None; count]);
+        let due = rows
+            .into_iter()
+            .zip(kept)
+            .filter(|(row, kept)| *kept != Some(Stamp::of(row)));
+        futures::stream::iter(due)
+            .for_each_concurrent(WARM_AT_ONCE, |(row, _)| async move {
+                if let Err(error) = self.read_whole(&row.id).await {
+                    log::debug!("catalog: cannot read {} ahead of time: {error:#}", row.id);
+                }
+            })
+            .await;
+    }
+
+    async fn read_whole(&self, id: &str) -> Result<PlaylistDetail> {
+        let mut detail = self.backend.playlist(id).await?;
+        while let Some(next) = detail.continuation.take() {
+            let (mut tracks, continuation) = self.backend.playlist_continuation(&next).await?;
+            detail.tracks.append(&mut tracks);
+            detail.continuation = continuation;
+        }
+        if self.pages.is_some() {
+            self.keep_playlist(detail.playlist.clone(), detail.tracks.clone())
+                .await;
+        }
+        Ok(detail)
     }
 
     pub(crate) async fn playlist_continuation(

@@ -85,6 +85,43 @@ impl Cache {
         Ok(())
     }
 
+    /// Writes `value` under `key` only when it is at least as new as the value already kept,
+    /// so a read that started before a newer one never replaces what that one wrote.
+    pub fn write_newer(&self, key: &str, value: &str, saved_at: i64) -> Result<()> {
+        let connection = self.open()?;
+        connection
+            .execute(
+                "INSERT INTO snapshots (key, value, saved_at) VALUES (?, ?, ?)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, saved_at = excluded.saved_at
+                 WHERE excluded.saved_at >= snapshots.saved_at",
+                params![key, value, saved_at],
+            )
+            .context("cannot write a cached value")?;
+        Ok(())
+    }
+
+    /// The value under each of `keys`, in order, `None` where none is stored, as `read` makes
+    /// of it.
+    pub fn read_all<T>(
+        &self,
+        keys: &[String],
+        read: impl Fn(&str) -> T,
+    ) -> Result<Vec<Option<T>>> {
+        let connection = self.open()?;
+        let mut statement = connection
+            .prepare("SELECT value FROM snapshots WHERE key = ?")
+            .context("cannot read cached values")?;
+        let mut values = Vec::with_capacity(keys.len());
+        for key in keys {
+            let value: Option<String> = statement
+                .query_row(params![key], |row| row.get(0))
+                .optional()
+                .context("cannot read a cached value")?;
+            values.push(value.map(|value| read(&value)));
+        }
+        Ok(values)
+    }
+
     /// Drops every key under `prefix`, which is how a whole provider is forgotten at once.
     pub fn forget(&self, prefix: &str) -> Result<()> {
         let connection = self.open()?;
