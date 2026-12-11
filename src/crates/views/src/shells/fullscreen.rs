@@ -30,7 +30,7 @@ use ui::{Perch, tabular};
 use crate::chrome::{Aside, OutputPicker, PlayerBar, SpeedButton, TitleBarOptions};
 use crate::shared::menus::{CardMenu, ItemMenu};
 use crate::shared::transport::{
-    Backdrops, COVER_FLIGHT, CoverFade, ShellSwap, fraction, like, moved, play_mode, transport,
+    COVER_FLIGHT, CoverFade, ShellSwap, fraction, like, moved, play_mode, transport,
 };
 use crate::shared::visualizer::VisualizerDrive;
 use crate::shared::volume::{
@@ -2960,9 +2960,6 @@ impl Render for FullscreenView {
         // behind the transport, while the bars painted after it stay crisp. The band fades with
         // the controls, so a hidden set takes it along, and with the spectrum, so it lasts for
         // as long as bars still show under the controls.
-        let backdrops = cx
-            .try_global::<Backdrops>()
-            .map_or(1., |backdrops| backdrops.0);
         if visualizer_presence > 0. && shown && shared::effects() {
             let band = viewport.height * VEIL;
             spectrum.push(
@@ -2972,7 +2969,7 @@ impl Render for FullscreenView {
                     .right_0()
                     .bottom_0()
                     .h(band)
-                    .opacity(backdrops * (1. - hide) * (visualizer_presence * VEIL_LEAD).min(1.))
+                    .opacity((1. - hide) * (visualizer_presence * VEIL_LEAD).min(1.))
                     .child(veil(
                         VeilEdge::Bottom,
                         band,

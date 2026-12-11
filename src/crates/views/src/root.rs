@@ -36,7 +36,7 @@ use crate::shared::powerbar::{Powerbar, PowerbarEvent};
 use crate::shared::smart_playlist::SmartPlaylistEditor;
 use crate::shared::tag_editor::TagEditor;
 use crate::shared::tracks::{LIBRARY_COLUMNS, album_columns};
-use crate::shared::transport::{Backdrops, CoverAway, CoverFade, CoverRoom, ShellSwap};
+use crate::shared::transport::{CoverAway, CoverFade, CoverRoom, ShellSwap};
 use crate::shared::typeface::{UI_FONT, ui_font};
 use crate::shells::Shell;
 use crate::shells::workspace::{Workspace, WorkspaceHeader};
@@ -1473,9 +1473,8 @@ impl Render for Root {
         // A see-through workspace paints its chrome and sheet itself; another page colour below
         // them would stack a second alpha over the desktop.
         let grounded = dissolving && !show_sign_in && matches!(self.view, RootView::Workspace);
-        // Opening fullscreen fades the player in while it zooms up from a little smaller. The zoom is a paint filter, which drops the backdrop
-        // blurs inside it, so it lets go as soon as what is left of it is under half a pixel and
-        // the frosted controls get their blur back while the fade finishes.
+        // Opening fullscreen fades the player in while it zooms up from a little smaller. The zoom
+        // lets go as soon as what is left of it is under half a pixel.
         let zooming = self.fullscreen_hidden(window, cx);
         let left = self.fullscreen_left(window, cx);
         let away = (zooming > 0. || left.is_some_and(|left| left > 0.))
@@ -1515,16 +1514,6 @@ impl Render for Root {
         let grows = ui::Room::of(viewport.width).fits(ui::Room::Wide);
         let spread = zooming * SHELL_ZOOM * reach;
         let zoom = (grows && spread / 2. >= 0.5).then_some(1. - SHELL_ZOOM * zooming);
-        let backdrops = match grows {
-            true => (1. - spread).clamp(0., 1.),
-            false => 1.,
-        };
-        if cx
-            .try_global::<Backdrops>()
-            .is_none_or(|was| was.0 != backdrops)
-        {
-            cx.set_global(Backdrops(backdrops));
-        }
         let shell = match self.view {
             RootView::Workspace => self.shells.workspace.clone().into_any_element(),
             RootView::Fullscreen => self.shells.fullscreen.clone().into_any_element(),
