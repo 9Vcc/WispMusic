@@ -19,6 +19,7 @@ use ui::{
 };
 
 use crate::chrome::Chrome;
+use crate::shared::ahead::LinkAhead as _;
 use crate::shared::artist_links::artist_links;
 use crate::shared::menus::{CardMenu, Item};
 
@@ -350,7 +351,7 @@ impl RenderOnce for LinkCell {
             .role(Role::Link)
             .aria_label(value.clone())
             .hover(|style| style.underline())
-            .link(self.to)
+            .link_ahead(self.to)
             .when_some(menu.as_ref().and_then(Item::pin), Pinnable::pin)
             .when_some(menu, |this, item| {
                 this.on_mouse_down(MouseButton::Right, move |event, window, cx| {

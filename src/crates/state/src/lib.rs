@@ -1,3 +1,4 @@
+mod ahead;
 mod artist;
 mod autostart;
 mod catalog;
@@ -42,6 +43,7 @@ mod vault;
 mod wake;
 mod window_shape;
 
+pub use ahead::{Ahead, Peek, Spot};
 pub use artist::{ArtistDetail, ArtistDetailEvent};
 pub use autostart::Autostart;
 pub use climax::Climax;
@@ -213,6 +215,7 @@ pub(crate) fn settled<T>(result: Result<T>, cx: &mut gpui::App) -> std::result::
 
 pub struct Wisp {
     pub session: Entity<Session>,
+    pub ahead: Entity<Ahead>,
     pub control: Entity<Control>,
     pub cover: Entity<Cover>,
     pub climax: Entity<Climax>,
@@ -331,6 +334,7 @@ pub fn init(
     .detach();
     let cache = storage::Cache::standard();
     let library = cx.new(|cx| Library::new(session.clone(), io.clone(), cache, cx));
+    let ahead = cx.new(|cx| Ahead::new(session.clone(), library.clone(), cx));
     let queue = cx.new(|cx| Queue::new(session.clone(), settings.clone(), cx));
     // Playback starts no engine until a provider is up, so the saved device is handed over
     // before any stream opens.
@@ -399,6 +403,7 @@ pub fn init(
 
     cx.set_global(Wisp {
         session,
+        ahead,
         autostart,
         control,
         cover,

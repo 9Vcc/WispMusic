@@ -627,6 +627,22 @@ pub fn glowing<E: StatefulInteractiveElement>(
     (hearing(element, glow, None), level)
 }
 
+/// [`glowing`], also telling `heard` when the pointer comes onto the element and again with
+/// `false` when it leaves.
+pub fn glowing_hearing<E: StatefulInteractiveElement>(
+    element: E,
+    id: &ElementId,
+    on: bool,
+    hover: f32,
+    heard: Option<Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (E, f32) {
+    let glow = Glow::keyed(id, window, cx);
+    let level = glow.update(cx, |glow, cx| glow.peaked(on, hover, window, cx));
+    (hearing(element, glow, heard), level)
+}
+
 /// The colour a highlight shows at `level`, on its way from `rest` to `fill`. `None` means the
 /// element keeps what it has. A highlight over nothing fades by its own opacity.
 pub fn glow_fill(rest: Option<Hsla>, fill: Hsla, level: f32) -> Option<Hsla> {

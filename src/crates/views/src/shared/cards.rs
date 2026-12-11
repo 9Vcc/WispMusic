@@ -3,9 +3,10 @@ use gpui::{App, ElementId, Entity, FontWeight, SharedString, div};
 use i18n::t;
 use music::{Album, ArtistRef, Genre, GenreItem, Playlist, ReleaseType, SavedArtist, Track};
 use router::{Destination, navigate};
-use state::{Origin, Playback};
+use state::{Origin, Peek, Playback};
 use ui::{ActiveTheme as _, Card, InlineLinks, Pinnable, Text, Theme};
 
+use crate::shared::ahead::CardAhead as _;
 use crate::shared::menus::{CardMenu, Item};
 use crate::shared::pins::Pinned as _;
 
@@ -71,6 +72,7 @@ pub(crate) fn told_album_card(
         })
         .warm(move |_, cx| warmed.update(cx, |playback, cx| playback.warm_origin(&origin, cx)))
         .press(move |_, _, cx| navigate(Destination::Album(opened.clone()), cx))
+        .reads_ahead(Peek::Album(album.id.clone()))
         .menu(CardMenu::opener(
             Item::Album(album.clone()),
             playback.clone(),
@@ -105,6 +107,7 @@ pub(crate) fn playlist_card(
         })
         .warm(move |_, cx| warmed.update(cx, |playback, cx| playback.warm_origin(&origin, cx)))
         .press(move |_, _, cx| navigate(Destination::Playlist(opened.clone()), cx))
+        .reads_ahead(Peek::Playlist(playlist.id.clone(), playlist.track_count))
         .menu(CardMenu::opener(
             Item::Playlist(playlist.clone()),
             playback.clone(),
@@ -436,6 +439,7 @@ pub(crate) fn artist_card(
         })
         .warm(move |_, cx| warmed.update(cx, |playback, cx| playback.warm_origin(&origin, cx)))
         .press(move |_, _, cx| navigate(Destination::Artist(opened.clone()), cx))
+        .reads_ahead(Peek::Artist(artist.id.clone()))
         .menu(CardMenu::opener(
             Item::Artist(artist.clone()),
             playback.clone(),

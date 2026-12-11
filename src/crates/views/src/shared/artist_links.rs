@@ -1,9 +1,10 @@
 use gpui::{App, Hsla, MouseDownEvent, SharedString, Window};
 use music::SavedArtist;
 use router::{Destination, navigate};
-use state::Wisp;
+use state::{Peek, Spot, Wisp};
 use ui::{InlineLink, InlineLinks, Pin, PinKind};
 
+use crate::shared::ahead::rest;
 use crate::shared::menus::{CardMenu, Item};
 
 /// The artist links a row shows, each opening its artist's page and carrying its menu.
@@ -33,6 +34,7 @@ pub(crate) fn linked(
 ) -> InlineLinks {
     InlineLinks::new(id, links, fallback, color)
         .on_click(|id, cx| navigate(Destination::Artist(id), cx))
+        .on_rest(|id, resting, cx| rest(Peek::Artist(id.to_string()), Spot::Link, resting, cx))
         .on_secondary(artist_menu_at)
         .pin_with(|link, cx| {
             let id = link.value.as_deref()?;

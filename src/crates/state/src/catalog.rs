@@ -24,6 +24,12 @@ const WARM_AT_ONCE: usize = 2;
 
 #[async_trait]
 trait CatalogBackend: Send + Sync {
+    /// Whether a page of `kind` may be read before anyone asks for it, see
+    /// [`MusicApi::reads_ahead`].
+    fn reads_ahead(&self, _kind: music::MediaKind) -> bool {
+        true
+    }
+
     async fn artist(&self, id: &str) -> Result<Artist>;
 
     async fn artist_catalogue(&self, _id: &str, _known: &[Track]) -> Result<ArtistCatalogue> {
@@ -59,6 +65,10 @@ struct ApiBackend(Arc<dyn MusicApi>);
 
 #[async_trait]
 impl CatalogBackend for ApiBackend {
+    fn reads_ahead(&self, kind: music::MediaKind) -> bool {
+        self.0.reads_ahead(kind)
+    }
+
     async fn artist(&self, id: &str) -> Result<Artist> {
         self.0.artist(id).await
     }
@@ -199,6 +209,11 @@ impl CatalogSource {
     #[cfg(test)]
     fn test(backend: Arc<dyn CatalogBackend>) -> Self {
         Self::from_backend(backend)
+    }
+
+    /// Whether a page of `kind` is cheap enough on this provider to read ahead of a press.
+    pub(crate) fn reads_ahead(&self, kind: music::MediaKind) -> bool {
+        self.backend.reads_ahead(kind)
     }
 
     pub(crate) fn peek_artist(&self, id: &str) -> Option<Arc<Artist>> {
