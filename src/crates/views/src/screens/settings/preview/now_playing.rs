@@ -144,7 +144,7 @@ pub(in crate::screens::settings) fn preview(
 ) -> Option<AnyElement> {
     let width = Layout::of(window, cx).width;
     let height = (width * ASPECT).round();
-    let sample = view.previews.playing_or_picked(cx);
+    let sample = view.previews.sample(cx);
     let cover = sample.large_cover(cx);
     let settings = view.settings.read(cx);
     let ambient = settings.ambient();

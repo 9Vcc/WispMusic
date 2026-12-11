@@ -2,7 +2,7 @@
 //! file here holding the preview's own state and the function that draws it, framed by `framed`.
 //! The tab lays it across its column, under the page's title and above its first group.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::hash::{BuildHasher as _, RandomState};
 use std::time::Duration;
 
@@ -43,11 +43,6 @@ pub(super) struct Previews {
     ambient: Entity<Ambient>,
     /// The colour key of the ambient field last seen, so only a new palette redraws the page.
     ambient_theme: Cell<Option<ThemeKey>>,
-    /// A random number drawn each time settings open, which picks the track from history.
-    seed: Cell<u64>,
-    /// The track from history the previews show while nothing plays, kept from the moment it
-    /// is picked until settings open again.
-    picked: RefCell<Option<Sample>>,
 }
 
 type ThemeKey = (Hsla, Hsla, Hsla, Option<Hsla>, Option<Hsla>);
@@ -103,14 +98,9 @@ pub(super) struct Sample {
 
 impl Previews {
     pub(super) fn new(cx: &mut Context<SettingsView>) -> Self {
-        // history may still be loading when settings first draw, and a pick waits for it
+        // history may still be loading when settings first draw, and the last play waits for it
         let history = Wisp::global(cx).history.clone();
-        cx.observe(&history, |this, _, cx| {
-            if this.previews.picked.borrow().is_none() {
-                cx.notify();
-            }
-        })
-        .detach();
+        cx.observe(&history, |_, _, cx| cx.notify()).detach();
 
         // the previews over the field take their colours from the cover it samples, so they
         // redraw once that lands; the field animates every frame, so only a new colour key
@@ -134,15 +124,7 @@ impl Previews {
             now_playing_view,
             ambient,
             ambient_theme: Cell::new(None),
-            seed: Cell::new(random()),
-            picked: RefCell::new(None),
         }
-    }
-
-    /// Settings opened: the next track from history is a new pick.
-    pub(super) fn opened(&self) {
-        self.seed.set(random());
-        self.picked.replace(None);
     }
 
     /// Settings closed: whatever a preview keeps running only for itself stops.
@@ -157,31 +139,16 @@ impl Previews {
         }
     }
 
-    /// The track playing, or while nothing is loaded the one picked from history this time
-    /// settings opened, or a placeholder while history is empty.
-    pub(super) fn playing_or_picked(&self, cx: &App) -> Sample {
-        match Wisp::global(cx).playback.read(cx).track() {
+    /// The track playing, or while nothing is loaded the last one played, or a placeholder
+    /// while history is empty.
+    pub(super) fn sample(&self, cx: &App) -> Sample {
+        let wisp = Wisp::global(cx);
+        let playback = wisp.playback.read(cx);
+        let history = wisp.history.read(cx);
+        match playback.track().or_else(|| history.tracks().first()) {
             Some(track) => Sample::of(track),
-            None => self.picked(cx),
+            None => Sample::placeholder(),
         }
-    }
-
-    /// The track picked from history this time settings opened, or a placeholder while history
-    /// is empty. A pick is kept, so it never changes under the user while settings stay open.
-    pub(super) fn picked(&self, cx: &App) -> Sample {
-        if let Some(picked) = self.picked.borrow().as_ref() {
-            return picked.clone();
-        }
-        let history = Wisp::global(cx).history.read(cx);
-        let tracks = history.tracks();
-        let Some(track) =
-            (!tracks.is_empty()).then(|| &tracks[(self.seed.get() % tracks.len() as u64) as usize])
-        else {
-            return Sample::placeholder();
-        };
-        let picked = Sample::of(track);
-        self.picked.replace(Some(picked.clone()));
-        picked
     }
 
     /// The ambient field following `cover`, for a preview to place.
@@ -274,6 +241,8 @@ pub(super) fn framed(content: impl IntoElement, cx: &App) -> Div {
                 .border_color(theme.border),
         )
 }
+
+
 
 /// A fresh random number from the standard library's own seeding.
 fn random() -> u64 {

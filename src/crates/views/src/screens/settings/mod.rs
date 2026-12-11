@@ -612,15 +612,11 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Tells the previews whether settings are open, so a new opening picks a new track and a
-    /// closing stops what they keep running.
+    /// Tells the previews settings closed, so what they keep running stops.
     pub(crate) fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        match open {
-            true => self.previews.opened(),
-            false => {
-                self.previews.closed();
-                self.stop_recording(cx);
-            }
+        if !open {
+            self.previews.closed();
+            self.stop_recording(cx);
         }
     }
 

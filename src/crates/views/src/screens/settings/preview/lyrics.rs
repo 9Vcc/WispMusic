@@ -70,7 +70,7 @@ pub(in crate::screens::settings) fn preview(
 ) -> Option<AnyElement> {
     let height = (Layout::of(window, cx).width * ASPECT).round();
     let field = view.settings.read(cx).ambient().then(|| {
-        let cover = view.previews.playing_or_picked(cx).large_cover(cx);
+        let cover = view.previews.sample(cx).large_cover(cx);
         view.previews.ambient(cover, cx)
     });
     // over the field the lines wear what fullscreen would, not the theme around them
