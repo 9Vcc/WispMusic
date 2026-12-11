@@ -275,7 +275,7 @@ impl MusicApi for LocalClient {
             })
             .cloned()
             .collect();
-        albums.sort_by_key(|album| std::cmp::Reverse(album.year));
+        albums.sort_by_key(|album| std::cmp::Reverse(album.release_date.clone()));
         Ok(Artist {
             name: artist.name,
             cover_large: artist.cover,
@@ -318,7 +318,7 @@ impl MusicApi for LocalClient {
             .filter(|album| guested.contains(album.id.as_str()) && !credits(&album.artist_refs))
             .cloned()
             .collect();
-        appears_on.sort_by_key(|album| std::cmp::Reverse(album.year));
+        appears_on.sort_by_key(|album| std::cmp::Reverse(album.release_date.clone()));
         Ok(ArtistCatalogue {
             appears_on,
             ..ArtistCatalogue::default()
@@ -683,7 +683,7 @@ impl MusicApi for LocalClient {
                     also_like.push(album.clone());
                 }
             }
-            also_like[from..].sort_by_key(|album| std::cmp::Reverse(album.year));
+            also_like[from..].sort_by_key(|album| std::cmp::Reverse(album.release_date.clone()));
         }
         Ok(AlbumCatalogue {
             also_like,
@@ -1160,22 +1160,23 @@ mod tests {
             id: Some("artist".to_owned()),
             channel: false,
         };
-        let album = |id: &str, name: &str, year: i32| Album {
+        let album = |id: &str, name: &str, date: &str| Album {
             id: id.to_owned(),
             name: name.to_owned(),
             artist_refs: vec![artist.clone()],
-            year,
+            release_date: date.to_owned(),
             ..Album::default()
         };
         // the scan lists albums by name
         let scanned = Scanned {
             tracks: vec![],
             albums: vec![
-                album("a", "Alpha", 2001),
-                album("b", "Beta", 2019),
-                album("c", "Gamma", 0),
-                album("d", "Delta", 2010),
-                album("e", "Epsilon", 2019),
+                album("a", "Alpha", "2001"),
+                album("b", "Beta", "2019-03-01"),
+                album("c", "Gamma", ""),
+                album("d", "Delta", "2010"),
+                album("e", "Epsilon", "2019-11-02"),
+                album("f", "Zeta", "2010"),
             ],
             portraits: HashMap::new(),
             banners: HashMap::from([(
@@ -1201,16 +1202,17 @@ mod tests {
             page.banner.as_deref(),
             Some("file:///music/Artist/banner.jpg")
         );
-        // the same year keeps name order, and an album without a year goes last
+        // a full date orders releases of one year, the same date keeps name order, and an album
+        // without a date goes last
         assert_eq!(
             names(&page.albums),
-            ["Beta", "Epsilon", "Delta", "Alpha", "Gamma"]
+            ["Epsilon", "Beta", "Delta", "Zeta", "Alpha", "Gamma"]
         );
 
         let more_by = client.album_catalogue("d", None).await.unwrap();
         assert_eq!(
             names(&more_by.also_like),
-            ["Beta", "Epsilon", "Alpha", "Gamma"]
+            ["Epsilon", "Beta", "Zeta", "Alpha", "Gamma"]
         );
 
         let _ = std::fs::remove_dir_all(&dir);

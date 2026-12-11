@@ -267,6 +267,10 @@ pub struct Tagged {
     /// The year the tags date the track by, 0 when they give none. Not an `Option`, so a row an
     /// older build stored without a year is read again and picks up a full date it missed.
     pub year: i32,
+    /// The release date the tags give, to the day when they say one, empty when they give none.
+    /// Not an `Option` for the same reason as `year`: a row stored before dates were kept is
+    /// read again for one.
+    pub date: String,
     /// The release type the tags name, `None` when they name neither a type nor a compilation.
     pub release: Option<ReleaseType>,
     /// The record label the tags name, empty when they name none. Not an `Option`: serde would
@@ -588,6 +592,7 @@ pub fn track_from_file(
         .or_else(|| fallback.as_ref().and_then(|fb| fb.year))
         .or_else(|| lenient.as_ref().and_then(|l| l.year))
         .unwrap_or(0);
+    let date = date.map(|date| date.to_string()).unwrap_or_default();
 
     let release = match tag {
         Some(tag) => release_type(
@@ -667,6 +672,7 @@ pub fn track_from_file(
         album_artist,
         album_artists,
         year,
+        date,
         release,
         label,
     })
@@ -681,6 +687,7 @@ pub fn album_from_tracks(
     artist_refs: &[ArtistRef],
     tracks: &[Track],
     year: i32,
+    date: &str,
     release: ReleaseType,
     label: String,
 ) -> Album {
@@ -700,10 +707,7 @@ pub fn album_from_tracks(
         release_type: release,
         year,
         track_count: tracks.len() as u32,
-        release_date: match year > 0 {
-            true => year.to_string(),
-            false => String::new(),
-        },
+        release_date: date.to_owned(),
         label,
         copyrights: Vec::new(),
         added_at: tracks.iter().filter_map(|track| track.added_at).max(),
@@ -951,6 +955,7 @@ mod tests {
             "album_artist": "New Order",
             "album_artists": [],
             "year": 0,
+            "date": "",
             "release": null,
             "label": "",
         });
@@ -1165,6 +1170,7 @@ mod tests {
             &[artist_ref("Artist")],
             &[older, newer],
             2026,
+            "2026",
             ReleaseType::Album,
             String::new(),
         );

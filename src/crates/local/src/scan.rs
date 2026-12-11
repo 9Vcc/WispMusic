@@ -571,6 +571,7 @@ fn group_albums(parsed: &[Tagged], looks: &[Look]) -> Vec<Album> {
                 .unwrap_or_else(|| wire::shared_artists(&tracks));
             let name = tracks[0].album.clone();
             let year = album_year(indices, parsed);
+            let date = album_date(indices, parsed);
             let release = indices
                 .iter()
                 .find_map(|&i| parsed[i].release)
@@ -590,8 +591,16 @@ fn group_albums(parsed: &[Tagged], looks: &[Look]) -> Vec<Album> {
                 .and_then(|path| art.get(wire::album_folder(path)))
                 .map(|cover| (*cover).clone());
 
-            let mut album =
-                wire::album_from_tracks(&id, &name, &album_artists, &tracks, year, release, label);
+            let mut album = wire::album_from_tracks(
+                &id,
+                &name,
+                &album_artists,
+                &tracks,
+                year,
+                &date,
+                release,
+                label,
+            );
             // The album folder's own cover replaces the art the first track brought with it.
             if let Some(cover) = folder_cover {
                 album.cover_large = Some(cover.clone());
@@ -600,6 +609,36 @@ fn group_albums(parsed: &[Tagged], looks: &[Look]) -> Vec<Album> {
             Some(album)
         })
         .collect()
+}
+
+/// The date an album is released on: the first date any of its tracks carries, to the day when
+/// the tags give one, and the interval any track or its folder's name dates it by when none does.
+/// The dates come from the scan's own reads, so dating an album of a hundred tracks costs nothing
+/// on top.
+fn album_date(indices: &[usize], parsed: &[Tagged]) -> String {
+    indices
+        .iter()
+        .map(|&i| parsed[i].date.as_str())
+        .find(|date| !date.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            indices
+                .iter()
+                .map(|&i| parsed[i].year)
+                .find(|year| *year > 0)
+                .map(|year| year.to_string())
+        })
+        .or_else(|| {
+            parsed[indices[0]]
+                .track
+                .id
+                .as_deref()
+                .and_then(wire::path_from_track_id)
+                .and_then(Path::parent)
+                .and_then(|dir| dated(&folder_name(dir)).1)
+                .map(|year| year.to_string())
+        })
+        .unwrap_or_default()
 }
 
 /// The year an album is dated by: the first year any of its tracks carries, and the year in its
@@ -1060,6 +1099,29 @@ mod tests {
     fn a_folder_opening_with_a_year_gives_the_album_and_the_year() {
         assert_eq!(dated("1999 - Album"), ("Album".to_owned(), Some(1999)));
         assert_eq!(dated("[2004] Album"), ("Album".to_owned(), Some(2004)));
+    }
+
+    #[test]
+    fn an_album_is_dated_to_the_day_its_tracks_give() {
+        let tagged = |path: &str, date: &str, year: i32| Tagged {
+            track: Track {
+                id: Some(wire::track_id(Path::new(path))),
+                ..Track::default()
+            },
+            album_artist: None,
+            album_artists: Vec::new(),
+            year,
+            date: date.to_owned(),
+            release: None,
+            label: String::new(),
+        };
+        let parsed = [
+            tagged("/music/2019 - Album/1.mp3", "", 2019),
+            tagged("/music/2019 - Album/2.mp3", "2020-05-01", 2020),
+        ];
+
+        assert_eq!(album_date(&[0, 1], &parsed), "2020-05-01");
+        assert_eq!(album_date(&[0], &parsed), "2019");
     }
 
     #[test]
