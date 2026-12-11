@@ -67,6 +67,7 @@ toast-why = 为什么？
 toast-sign-in-to-play = { $name } 仅向已登录用户播放
 toast-restore-failed = { $name } 无法重新登录，Wisp 已在没有它的情况下继续运行
 toast-track-unplayable = { $name } 无法播放
+toast-track-unavailable = { $name } 无法在线播放
 toast-playback-stopped = 连续多首歌曲无法播放，播放已停止
 toast-track-timed-out = { $name } 连接超时，请检查网络
 toast-playback-timed-out = 连续多首歌曲连接超时，播放已停止。请检查网络
