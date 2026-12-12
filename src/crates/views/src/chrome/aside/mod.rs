@@ -23,7 +23,7 @@ use state::{
 };
 use ui::{
     ActiveTheme as _, Avatar, Button, Card, DraggedPin, Edge, Glowing as _, Initials, Menu,
-    MenuItem, Motion, Motioned as _, PREFETCH_REACH, Perch, Pin, Pinnable as _, Popup, Scrollbar,
+    MenuItem, Motion, Motioned as _, PREFETCH_REACH, Perch, Pinnable as _, Popup, Scrollbar,
     Scroller, Spot, Springs, Tails as _, Text, Tipped as _, Vacancy, drop_gap, drop_marker,
     ease_out_cubic, ease_out_expo, eyebrow, faint, mix, prefetch, snapped, vacant,
 };
@@ -958,9 +958,9 @@ impl Aside {
         }
     }
 
-    fn enqueue(&mut self, pin: &Pin, gap: Option<usize>, cx: &mut Context<Self>) {
+    fn enqueue(&mut self, dragged: &ui::DraggedPin, gap: Option<usize>, cx: &mut Context<Self>) {
         self.playback
-            .update(cx, |playback, cx| playback.enqueue_pin(pin, gap, cx));
+            .update(cx, |playback, cx| playback.enqueue_pins(&dragged.pins(), gap, cx));
     }
 
     fn enqueue_paths(&mut self, paths: &[PathBuf], gap: Option<usize>, cx: &mut Context<Self>) {
@@ -983,7 +983,7 @@ impl Aside {
                     }
                 }),
                 (Some(_), None) => {}
-                (None, gap) => self.enqueue(&dragged.pin, gap, cx),
+                (None, gap) => self.enqueue(dragged, gap, cx),
             },
             Dragged::Paths(paths) => self.enqueue_paths(paths, gap, cx),
         }

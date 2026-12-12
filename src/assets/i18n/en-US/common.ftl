@@ -224,3 +224,4 @@ wake-reason = Music is playing
 account-auto-checkin = Auto check-in
 account-checkin = Check in now
 autostart-reason = Open Wisp when you log in
+common-more-count = +{ $count }

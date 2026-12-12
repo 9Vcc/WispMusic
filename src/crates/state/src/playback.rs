@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
+use futures::stream::{self, StreamExt as _};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Task};
 use logic::station::{
     self, FM_AHEAD, RADIO_LOOKAHEAD, Station, dry_after, ran_dry, runs_low, unheard,
@@ -1662,13 +1663,61 @@ impl Playback {
     /// Fetches a pinned collection and inserts it `gap` tracks ahead, or at the end. A pinned
     /// song goes in on its own, without an origin.
     pub fn enqueue_pin(&mut self, pin: &Pin, gap: Option<usize>, cx: &mut Context<Self>) {
-        let origin = (pin.kind != PinKind::Song).then(|| Origin::from(pin));
-        self.enqueue_from(
-            &pin.id,
-            origin,
-            QueuePlacement::Gap(gap.unwrap_or(usize::MAX)),
+        self.enqueue_pins(std::slice::from_ref(pin), gap, cx);
+    }
+
+    /// Fetches dropped pins and inserts them `gap` tracks ahead, or at the end. Songs go in
+    /// without an origin, in the order given, and a pinned collection goes in alone.
+    pub fn enqueue_pins(&mut self, pins: &[Pin], gap: Option<usize>, cx: &mut Context<Self>) {
+        let placement = QueuePlacement::Gap(gap.unwrap_or(usize::MAX));
+        if pins.is_empty() {
+            return;
+        }
+        if pins.iter().all(|pin| pin.kind == PinKind::Song) {
+            self.enqueue_songs(pins, placement, cx);
+        } else if let [pin] = pins {
+            let origin = (pin.kind != PinKind::Song).then(|| Origin::from(pin));
+            self.enqueue_from(&pin.id, origin, placement, cx);
+        }
+    }
+
+    /// Reads songs each through the client of its own shelf and queues them, in order. A song
+    /// that cannot be read is left out.
+    fn enqueue_songs(
+        &mut self,
+        pins: &[Pin],
+        placement: QueuePlacement,
+        cx: &mut Context<Self>,
+    ) {
+        if self.enqueue.is_some() {
+            return;
+        }
+        let songs: Vec<_> = pins
+            .iter()
+            .filter_map(|pin| Some((self.client_for(&pin.id, cx)?, pin.id.clone())))
+            .collect();
+        if songs.is_empty() {
+            return;
+        }
+        self.enqueue = Some(Io::global(cx).load(
+            read_songs(songs),
+            move |this, loaded, cx| {
+                this.enqueue = None;
+                match loaded {
+                    Ok(tracks) => {
+                        let placed = this.place(tracks, None, placement, cx);
+                        if let Some(key) = placed.and_then(|placed| placed.toast("tracks")) {
+                            Toasts::show(Outcome::Done, key, cx);
+                        }
+                    }
+                    Err(error) => {
+                        log::error!("playback: cannot enqueue songs: {error:#}");
+                        Toasts::show(Outcome::Failed, "toast-queue-failed", cx);
+                    }
+                }
+            },
             cx,
-        );
+        ));
     }
 
     /// Fetches any collection through the same queue placement path.
@@ -4430,6 +4479,33 @@ fn seek_target(at: Duration, total: Duration, forward: bool) -> Duration {
     match forward {
         true => at.saturating_add(SEEK_STEP).min(total),
         false => at.saturating_sub(SEEK_STEP),
+    }
+}
+
+/// Reads songs, each through the client of its own shelf, a few at a time and in their order. A
+/// song that cannot be read is left out, and the read fails only when none could be.
+async fn read_songs(songs: Vec<(Arc<dyn MusicApi>, String)>) -> Result<Vec<Track>> {
+    /// How many dropped songs are read at once.
+    const SONG_READS: usize = 8;
+    let reads: Vec<_> = songs
+        .into_iter()
+        .map(|(client, id)| async move { client.track(&id).await })
+        .collect();
+    let read: Vec<Result<Track>> = stream::iter(reads).buffered(SONG_READS).collect().await;
+    let mut tracks = Vec::new();
+    let mut failure = None;
+    for song in read {
+        match song {
+            Ok(track) => tracks.push(track),
+            Err(error) => {
+                log::warn!("playback: cannot read a dropped song: {error:#}");
+                failure = Some(error);
+            }
+        }
+    }
+    match (tracks.is_empty(), failure) {
+        (true, Some(error)) => Err(error),
+        _ => Ok(tracks),
     }
 }
 

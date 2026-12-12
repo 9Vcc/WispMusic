@@ -224,3 +224,4 @@ filter-streaming-only = 仅在线
 account-auto-checkin = 自动签到
 account-checkin = 立即签到
 autostart-reason = 登录后打开 Wisp
+common-more-count = +{ $count }
