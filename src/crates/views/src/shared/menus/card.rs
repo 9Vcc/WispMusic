@@ -1,6 +1,7 @@
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, Global, MouseDownEvent, Pixels, Point, Window, div};
 use state::Playback;
+use crate::shared::overlay::Overlay;
 use ui::{Popup, Scrollbar};
 
 use crate::shared::menus::{Item, ItemMenu};
@@ -63,6 +64,12 @@ impl CardMenu {
                 cx.notify();
             });
         }
+    }
+}
+
+impl Overlay for CardMenu {
+    fn open(&self, _: &Window, _: &App) -> bool {
+        self.open.is_some()
     }
 }
 

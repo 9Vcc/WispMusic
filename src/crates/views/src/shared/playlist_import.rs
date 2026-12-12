@@ -9,6 +9,7 @@ use gpui::{
 };
 use i18n::t;
 use state::{ImportPhase, Wisp};
+use crate::shared::overlay::Overlay;
 use ui::{
     ActiveTheme as _, Button, Dismiss, FORM_CONTEXT, INPUT_CONTEXT, Input, Modal, Paste, TabBar,
 };
@@ -266,6 +267,12 @@ impl PlaylistImport {
             .when_some(progress.error.clone(), |this, error| {
                 this.child(div().text_sm().text_color(theme.danger).child(error))
             })
+    }
+}
+
+impl Overlay for PlaylistImport {
+    fn open(&self, _: &Window, _: &App) -> bool {
+        self.open
     }
 }
 

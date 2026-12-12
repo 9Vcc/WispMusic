@@ -6,6 +6,8 @@ use gpui::{
 use i18n::t;
 use music::Playlist;
 use state::{Addition, CoverEdit, Leaving, Outcome, Shelf, Toasts, Wisp, cover_problem};
+
+use crate::shared::overlay::Overlay;
 use ui::{ActiveTheme as _, Artwork, Button, Modal, PinKind, TabBar};
 use ui::{Dismiss, FORM_CONTEXT, Field, Form, Input, Submit};
 
@@ -343,6 +345,12 @@ impl PlaylistEditor {
                         )
                     }),
             )
+    }
+}
+
+impl Overlay for PlaylistEditor {
+    fn open(&self, _: &Window, _: &App) -> bool {
+        self.edit.is_some()
     }
 }
 

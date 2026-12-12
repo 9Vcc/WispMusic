@@ -9,6 +9,7 @@ use i18n::t;
 use input::{POWERBAR_CONTEXT, PowerbarDetails, PowerbarQueue};
 use router::{Destination, navigate};
 use state::{Hit, Origin, Playback, Search};
+use crate::shared::overlay::Overlay;
 use ui::{
     ActiveTheme as _, Button, Card, Cascade, Dismiss, Input, Kbd, Scrollbar, Scroller, SelectNext,
     SelectPrevious, Spinner, Sprung, Submit, Text, Unfold, blurring, corners, effects, eyebrow,
@@ -529,6 +530,12 @@ impl Powerbar {
                     t!("powerbar-queue"),
                 ))
             })
+    }
+}
+
+impl Overlay for Powerbar {
+    fn open(&self, _: &Window, _: &App) -> bool {
+        self.open || !self.shown.resting()
     }
 }
 

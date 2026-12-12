@@ -1,3 +1,4 @@
+use crate::shared::overlay::Overlay;
 use ui::FocusAfterFrame as _;
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, FocusHandle, Global, Render, SharedString, Window, div};
@@ -177,6 +178,12 @@ impl Confirm {
         }
         (pending.apply)(cx);
         cx.notify();
+    }
+}
+
+impl Overlay for Confirm {
+    fn open(&self, _: &Window, _: &App) -> bool {
+        self.pending.is_some()
     }
 }
 

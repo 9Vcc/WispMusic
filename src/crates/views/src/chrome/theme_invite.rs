@@ -2,10 +2,11 @@
 //! name in the title, a miniature of the window cut into its variants, their names under it, and
 //! Install or Cancel.
 //! `state::Links` holds the offer and does the installing. This only draws it.
+use crate::shared::overlay::Overlay;
 use ui::FocusAfterFrame as _;
 
 use gpui::prelude::*;
-use gpui::{Context, Entity, FocusHandle, Pixels, Render, Window, div, px};
+use gpui::{App, Context, Entity, FocusHandle, Pixels, Render, Window, div, px};
 use i18n::t;
 use state::{Links, Wisp};
 use ui::{
@@ -70,6 +71,12 @@ impl ThemeInvite {
             window.focus(&focus, cx);
         }
         self.shown = false;
+    }
+}
+
+impl Overlay for ThemeInvite {
+    fn open(&self, _: &Window, cx: &App) -> bool {
+        self.shown || self.links.read(cx).theme_offer().is_some()
     }
 }
 

@@ -11,6 +11,7 @@ use gpui::{
     App, Context, Entity, FocusHandle, Global, Pixels, Render, ScrollHandle, SharedString,
     Subscription, Window, div, px,
 };
+use crate::shared::overlay::Overlay;
 use i18n::t;
 use music::{
     Condition, FieldKind, Operand, OperandShape, Operator, Playlist, Problem, Rule, RuleGroup,
@@ -776,6 +777,12 @@ enum RowData {
         key: String,
         text: String,
     },
+}
+
+impl Overlay for SmartPlaylistEditor {
+    fn open(&self, _: &Window, _: &App) -> bool {
+        self.edit.is_some()
+    }
 }
 
 impl Render for SmartPlaylistEditor {

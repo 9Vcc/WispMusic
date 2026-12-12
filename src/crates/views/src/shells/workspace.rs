@@ -343,6 +343,7 @@ impl Render for Workspace {
                     .content
                     .clone()
                     .cached(StyleRefinement::default().size_full())
+                    .when(self.header.is_none(), |this| this.island())
                     .into_any_element(),
             };
 
@@ -509,7 +510,19 @@ impl Render for Workspace {
                             .child(self.swipe_cue.clone())
                             .child(sheet_frame(corners, edges, cx)),
                     )
-                    .child(self.sidebar_right.clone())
+                    .child(match right == Pixels::ZERO || right_animating {
+                        true => self.sidebar_right.clone().into_any_element(),
+                        false => self
+                            .sidebar_right
+                            .clone()
+                            .cached(
+                                StyleRefinement::default()
+                                    .flex_none()
+                                    .w(right_breadth)
+                                    .h_full(),
+                            )
+                            .into_any_element(),
+                    })
                     .when(overlay, |this| this.child(self.sidebar.clone())),
             )
             .child(
@@ -526,6 +539,7 @@ impl Render for Workspace {
                             .player_bar
                             .clone()
                             .cached(StyleRefinement::default().w_full().h(bar_height))
+                            .island()
                             .into_any_element(),
                     }),
             )

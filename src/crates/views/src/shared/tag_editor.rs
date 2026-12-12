@@ -5,6 +5,8 @@ use gpui::{App, Context, Entity, FocusHandle, Global, Render, SharedString, Wind
 use i18n::t;
 use music::{Track, TrackTags};
 use state::{Io, TagState, Tags, Wisp};
+
+use crate::shared::overlay::Overlay;
 use ui::{
     ActiveTheme as _, Button, Checkbox, Dismiss, FORM_CONTEXT, Form, Input, Modal, NextField,
     Submit, TabBar, Text,
@@ -426,6 +428,12 @@ impl TagEditor {
         if let Some(first) = first {
             first.update(cx, |input, cx| input.focus(window, cx));
         }
+    }
+}
+
+impl Overlay for TagEditor {
+    fn open(&self, _: &Window, cx: &App) -> bool {
+        self.tags.read(cx).track().is_some()
     }
 }
 
