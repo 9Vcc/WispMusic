@@ -3,11 +3,12 @@ use std::f32::consts::FRAC_PI_2;
 
 use gpui::{
     App, Background, Bounds, Div, Hsla, IntoElement, PathBuilder, Pixels, Point, RenderOnce,
-    SharedString, StyleRefinement, Window, canvas, div, linear_color_stop, linear_gradient, point,
-    px, relative,
+    ShaderInstance, SharedString, StyleRefinement, Window, canvas, div, linear_color_stop,
+    linear_gradient, point, px, relative,
 };
 use i18n::t;
 
+use crate::shader::Effect;
 use crate::snapped;
 use crate::theme::{ActiveTheme as _, legible};
 
@@ -32,6 +33,15 @@ const LINE_BLUR: f32 = 0.7;
 /// box. Nothing in it is sharper than its blur, so the stretch does not show, and the blur runs on
 /// a quarter of the pixels.
 const GLOW_SHRINK: f32 = 2.;
+/// How far past the glow's line, in logical pixels of its shrunk box, a column of it shades:
+/// enough for the line's soft edge.
+const GLOW_COLUMN_REACH: f32 = 2.;
+
+/// Draws the glow's line on the GPU, a column of the wave per instance.
+static GLOW_LINE: Effect = Effect::new(
+    "wisp-wave-glow",
+    include_str!("../shaders/wave_glow.wgsl"),
+);
 /// How many straight edges stand in for a quarter circle when a shape is cut to a rounded corner.
 const ARC_STEPS: usize = 12;
 /// How many straight edges stand in for each span of the wave when it is flattened for cutting.
@@ -322,13 +332,113 @@ fn glow(levels: Levels, color: Hsla, corner: Option<Pixels>) -> Div {
             .child(
                 canvas(
                     |_, _, _| {},
-                    move |bounds, _, window, _| {
-                        wave(bounds, &levels, color, GLOW_SHRINK, true, false, corner, window)
-                    },
+                    move |bounds, _, window, _| glow_line(bounds, &levels, color, corner, window),
                 )
                 .size_full(),
             ),
     )
+}
+
+/// Paints the line of the glow into `bounds`, which is the visualizer's box divided by
+/// `GLOW_SHRINK` across each side. A whole wave is stroked on the GPU. A wave cut to the window's
+/// corners is stroked as a path, since the cut needs more than an instance carries.
+fn glow_line(
+    bounds: Bounds<Pixels>,
+    levels: &Levels,
+    color: Hsla,
+    corner: Option<Pixels>,
+    window: &mut Window,
+) {
+    let channels = [&levels.left, &levels.right];
+    if channels.iter().any(|bands| bands.len() < 2) || bounds.size.width <= px(0.) {
+        return;
+    }
+    let width = STROKE * GLOW_STROKE / GLOW_SHRINK;
+    let inset = px(width / 2.);
+    let outline =
+        corner.map(|radius| outline(bounds, (radius + px(GLOW * GLOW_REACH)) / GLOW_SHRINK));
+    for (bands, weight) in channels.into_iter().zip(CHANNELS) {
+        let points = crests(bounds, bands, inset);
+        let color = color.opacity(OPACITY * 2. * (weight * GLOW_OPACITY));
+        match &outline {
+            Some(outline) => stroke(&points, px(width), color, 1., false, Some(outline), window),
+            None => columns(&points, inset, color, window),
+        }
+    }
+}
+
+/// Strokes the spline through `points` on the GPU, `half` to either side. Each span of the wave
+/// is a column of its own, cut where its points fall to the nearest device pixel, so the columns
+/// tile the wave and none blends over another.
+fn columns(points: &[Point<Pixels>], half: Pixels, color: Hsla, window: &mut Window) {
+    let reach = half + px(GLOW_COLUMN_REACH);
+    let last = points.len() - 1;
+    // The ends of the wave are cut square across the line, which leans past them where the line
+    // does not run level, so the outer columns reach past them.
+    let edges: Vec<Pixels> = points
+        .iter()
+        .enumerate()
+        .map(|(index, at)| match index {
+            0 => snapped(at.x - reach, window),
+            index if index == last => snapped(at.x + reach, window),
+            _ => snapped(at.x, window),
+        })
+        .collect();
+    for index in 0..last {
+        let (left, right) = (edges[index], edges[index + 1]);
+        if right <= left {
+            continue;
+        }
+        let around: [Point<Pixels>; 6] =
+            std::array::from_fn(|offset| points[(index + offset).saturating_sub(2).min(last)]);
+        // The control points of the three spans bound them, and a control point can stand past
+        // the points the wave runs through.
+        let Some((high, low)) = around
+            .windows(4)
+            .filter_map(|four| spans(four).nth(1))
+            .flatten()
+            .map(|at| (at.y, at.y))
+            .reduce(|(high, low), (top, bottom)| (high.min(top), low.max(bottom)))
+        else {
+            continue;
+        };
+        let top = snapped(high - reach, window);
+        let bottom = snapped(low + reach, window);
+        let origin = point(left, top);
+        let mut params = [0.; 13];
+        for (slot, at) in around.iter().enumerate() {
+            params[slot * 2] = (at.x - origin.x).as_f32();
+            params[slot * 2 + 1] = (at.y - origin.y).as_f32();
+        }
+        params[12] = half.as_f32();
+        GLOW_LINE.paint(
+            Bounds::from_corners(origin, point(right, bottom)),
+            ShaderInstance::at(0.).params(0, &params).color(0, color),
+            window,
+        );
+    }
+}
+
+/// The points the wave runs through in `bounds`, one per band at the middle of its column and one
+/// at each side of the box level with the band beside it. A band of 1 reaches `inset` below the
+/// top of the box and a band of 0 `inset` above its floor.
+fn crests(bounds: Bounds<Pixels>, bands: &[f32], inset: Pixels) -> Vec<Point<Pixels>> {
+    let floor = bounds.origin.y + bounds.size.height;
+    let span = (bounds.size.height - inset * 2.).max(px(0.));
+    // A band owns a column, not a fence post: its point goes at the middle of the bar the same
+    // band draws.
+    let step = bounds.size.width / bands.len() as f32;
+    let crest = |band: f32| floor - inset - span * band.clamp(0., 1.);
+    let mut points = Vec::with_capacity(bands.len() + 2);
+    points.push(point(bounds.origin.x, crest(bands[0])));
+    points.extend(bands.iter().enumerate().map(|(index, band)| {
+        point(bounds.origin.x + step * (index as f32 + 0.5), crest(*band))
+    }));
+    points.push(point(
+        bounds.origin.x + bounds.size.width,
+        crest(bands[bands.len() - 1]),
+    ));
+    points
 }
 
 fn line(levels: Levels, color: Hsla, corner: Option<Pixels>, colored: bool) -> impl IntoElement {
