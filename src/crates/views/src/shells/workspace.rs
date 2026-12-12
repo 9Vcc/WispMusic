@@ -225,7 +225,6 @@ impl Render for Workspace {
             .update(cx, |sidebar, cx| sidebar.adapt(reserved, window, cx));
         let left = self.sidebar.read(cx).occupied_width();
         let overlay_width = self.sidebar.read(cx).overlay_width();
-        Chrome::publish(left, right, reserved, cx);
         let covered = self.sidebar_right.read(cx).covers_content(window);
         let overlay = self.sidebar.read(cx).overlays();
         let bar_height = PlayerBar::height(window, cx);
@@ -238,6 +237,16 @@ impl Render for Workspace {
         Chrome::set_bottom(bottom, cx);
         let left_breadth = self.sidebar.read(cx).settled_breadth();
         let right_breadth = self.sidebar_right.read(cx).settled_breadth();
+        // Where each sidebar lands once its slide ends, for a layout packing by width.
+        let left_rest = match self.sidebar.read(cx).overlays() {
+            true => Pixels::ZERO,
+            false => left_breadth,
+        };
+        let right_rest = match self.sidebar_right.read(cx).covers_content(window) {
+            true => Pixels::ZERO,
+            false => right_breadth,
+        };
+        Chrome::publish((left, left_rest), (right, right_rest), reserved, cx);
         let beside = |shown: Pixels, breadth: Pixels| match breadth > Pixels::ZERO {
             true => f32::from(shown / breadth),
             false => 0.,
