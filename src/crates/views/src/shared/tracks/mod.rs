@@ -21,8 +21,8 @@ use state::{
     ArtistDetail, Detail, History, Library, LibraryPart, Origin, Playback, Reorder, Shelf, Wisp,
 };
 use ui::{
-    Button, Cell, ColumnSpec, Menu, Metrics, Pending, Pin, ROW_GROUP, RowMoves, Scrollbar, Sort,
-    TableSource, TableState, Text,
+    Button, Cell, ColumnSpec, Menu, Metrics, Pending, Pin, Playing, ROW_GROUP, RowMoves, Scrollbar,
+    Sort, TableSource, TableState, Text,
 };
 
 use crate::shared::blend::{Joined, Reach};
@@ -753,17 +753,20 @@ impl TrackSource {
     /// The row's `Playback::control` when it holds the current track. A track listed twice
     /// counts only at its first row.
     pub(crate) fn now_playing(&self, row: usize, cx: &App) -> Option<bool> {
+        let (sole, playing) = self.current_row(cx)?;
+        (sole == row).then_some(playing)
+    }
+
+    /// The first row the current track sits on, and whether it is playing locally or remotely.
+    fn current_row(&self, cx: &App) -> Option<(usize, bool)> {
         let playback = self.playback.read(cx);
         let current = playback.track()?.id.as_deref()?;
+        let playing = playback.control()?;
         let tracks = self.provider.tracks(cx);
-        if tracks.get(row)?.id.as_deref() != Some(current) {
-            return None;
-        }
         let sole = tracks
             .iter()
             .position(|track| track.id.as_deref() == Some(current))?;
-
-        (sole == row).then(|| playback.control()).flatten()
+        Some((sole, playing))
     }
 
     pub(crate) fn at(&self, row: usize, cx: &App) -> Option<Track> {
@@ -919,6 +922,10 @@ impl TableSource for TrackSource {
 
     fn playing(&self, row: usize, cx: &App) -> bool {
         self.now_playing(row, cx).is_some()
+    }
+
+    fn playing_rows(&self, cx: &App) -> Playing {
+        Playing::One(self.current_row(cx).map(|(sole, _)| sole))
     }
 
     fn is_loading(&self, cx: &App) -> bool {
