@@ -194,7 +194,13 @@ impl DetailView {
         let library = Wisp::global(cx).library.clone();
         cx.observe(&library, move |this, _, cx| {
             if show_liked {
-                this.table.update(cx, |table, cx| table.refresh(cx));
+                // A favorites filter has to read the rows again to drop a song just unfavorited.
+                this.table.update(cx, |table, cx| {
+                    match table.delegate().source().favorites_only() {
+                        true => table.rebuild(cx),
+                        false => table.refresh(cx),
+                    }
+                });
             }
             cx.notify();
         })
