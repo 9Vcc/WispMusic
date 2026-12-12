@@ -362,6 +362,13 @@ impl Render for PlaylistEditor {
         };
         let shelves = self.shelves(&edit, cx);
         let imports = self.imports(&edit, shelves.is_some(), cx);
+        let width = theme.metrics.cover * 2.8;
+        // The cover preview sits beside the name field, so the dialog widens by the preview and
+        // its gap to keep the field as wide as the one in the dialog that creates a playlist.
+        let width = match &edit {
+            Edit::Details(_) => width + theme.metrics.cover + theme.metrics.pad,
+            _ => width,
+        };
         let detail = match &edit {
             Edit::Delete(playlist) => Some(t!("playlist-delete-confirm", name = &playlist.name)),
             Edit::Again { playlist, .. } => {
@@ -385,7 +392,7 @@ impl Render for PlaylistEditor {
             }))
             .child(
                 Modal::new("playlist-editor", title)
-                    .w(theme.metrics.cover * 2.8)
+                    .w(width)
                     .when_some(detail, Modal::detail)
                     .when_some(shelves, Modal::child)
                     .map(|modal| match &edit {
