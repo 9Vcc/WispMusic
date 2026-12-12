@@ -7,13 +7,14 @@ use gpui::{
 use i18n::t;
 use music::{Credit, Lyrics, Track};
 use router::{Destination, Link as _};
-use state::{LyricsState, Outcome, Playback, SongDetail, SongPageChanged, Toasts, Wisp};
+use state::{LyricsState, Outcome, Peek, Playback, SongDetail, SongPageChanged, Spot, Toasts, Wisp};
 use ui::{
-    ActiveTheme as _, Avatar, Button, Fact, Glowing as _, InfoCard, Initials, Popup, Scrollbar,
-    Skeleton, Tails as _, Text, clock,
+    ActiveTheme as _, Avatar, Button, Fact, Glowing as _, InfoCard, Initials, InlineLink,
+    InlineLinks, Popup, Scrollbar, Skeleton, Tails as _, Text, clock,
 };
 
 use crate::shared::about::{AboutArtist, about_modal};
+use crate::shared::ahead;
 use crate::shared::cover_viewer::CoverViewer;
 use crate::shared::hero::{
     HeroMetaStrip, HeroPlayButton, PageHero, copyright_notice, release_date_label,
@@ -152,6 +153,9 @@ impl SongView {
             track.artists.clone(),
             theme.muted_foreground,
         ));
+        if let Some(album) = Self::album_link(track, cx) {
+            meta = meta.item(album);
+        }
         if let Some(release) = release {
             meta = meta.text(release);
         }
@@ -167,16 +171,7 @@ impl SongView {
                 vec![track.clone()],
                 self.playback.clone(),
             ))
-            .when_some(track.album_id.clone(), |this, album_id| {
-                this.child(
-                    Button::new("open-album")
-                        .label(t!("song-view-album"))
-                        .outline()
-                        .on_click(move |_, _, cx| {
-                            router::navigate(Destination::Album(album_id.clone().into()), cx);
-                        }),
-                )
-            })
+            .children(Self::reveal_button(track))
             .when(
                 Wisp::global(cx).settings.read(cx).lyrics_enabled(),
                 |this| this.child(self.copy_lyrics_button(cx)),
@@ -245,6 +240,45 @@ impl SongView {
                     );
                 });
             })
+    }
+
+    /// The song's album on the hero's meta line, linked to its page when the provider names one.
+    /// `None` for a song on no album.
+    fn album_link(track: &Track, cx: &Context<Self>) -> Option<InlineLinks> {
+        let name = track.album.trim().to_owned();
+        if name.is_empty() {
+            return None;
+        }
+        let link = InlineLink::new(
+            name.clone(),
+            track.album_id.as_ref().map(|id| id.clone().into()),
+        );
+        Some(
+            InlineLinks::new(
+                "song-album",
+                [link],
+                SharedString::from(name),
+                cx.theme().muted_foreground,
+            )
+            .on_click(|id, cx| router::navigate(Destination::Album(id), cx))
+            .on_rest(|id, resting, cx| {
+                ahead::rest(Peek::Album(id.to_string()), Spot::Link, resting, cx)
+            }),
+        )
+    }
+
+    /// The button that shows a local song's file in the system's file manager. `None` for a song
+    /// that is not a file on disk.
+    fn reveal_button(track: &Track) -> Option<Button> {
+        let id = track.id.as_deref()?;
+        let path = std::path::Path::new(id.strip_prefix(music::LOCAL_TRACK_PREFIX)?).to_owned();
+        Some(
+            Button::new("song-reveal")
+                .outline()
+                .icon("icons/folder-open.svg")
+                .label(t!("song-show-in-folder"))
+                .on_click(move |_, _, cx| cx.reveal_path(&path)),
+        )
     }
 
     fn menu(&self, cx: &mut Context<Self>) -> Option<Popup> {

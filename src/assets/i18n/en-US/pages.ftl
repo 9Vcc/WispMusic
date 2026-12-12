@@ -137,7 +137,7 @@ search-saved =
     }
 # song page
 song-eyebrow = Song
-song-view-album = View album
+song-show-in-folder = Show in folder
 song-about = About this song
 song-album = Album
 song-released = Released
