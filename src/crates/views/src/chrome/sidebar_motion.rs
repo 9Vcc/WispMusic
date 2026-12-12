@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use ui::motion::ease_in_out_cubic;
 
+/// 默认速度下侧栏滑出的时长，实际时长按设置里的动画速度伸缩。
 const DURATION: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Copy)]
@@ -49,7 +50,7 @@ impl SidebarMotion {
 
     pub(crate) fn amount(&self, now: Instant) -> f32 {
         let progress = self.started_at.map_or(1., |started| {
-            (now.saturating_duration_since(started).as_secs_f32() / DURATION.as_secs_f32())
+            (now.saturating_duration_since(started).as_secs_f32() / ui::paced(DURATION).as_secs_f32())
                 .clamp(0., 1.)
         });
         self.from + (self.to - self.from) * ease_in_out_cubic(progress)
@@ -61,7 +62,7 @@ impl SidebarMotion {
 
     fn progress(&self, now: Instant) -> f32 {
         self.started_at.map_or(1., |started| {
-            (now.saturating_duration_since(started).as_secs_f32() / DURATION.as_secs_f32())
+            (now.saturating_duration_since(started).as_secs_f32() / ui::paced(DURATION).as_secs_f32())
                 .clamp(0., 1.)
         })
     }
