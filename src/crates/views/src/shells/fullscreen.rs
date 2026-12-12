@@ -22,7 +22,7 @@ use state::{
 use ui::{
     ActiveTheme as _, Artwork, Badge, Button, Fading as _, Flight, Form, Input, Linger, Modal,
     Motion, Motioned as _, Popovers, Popup, Rising as _, Room, Scrollbar, Scroller, Scrubber,
-    ScrubberState, Springs, Sprung, TabBar, Tails as _, Text, Tipped as _, Visualizer, Zoom,
+    ScrubberState, Springs, Sprung, TabBar, Tails as _, Text, Tipped as _, Zoom,
     clock, growing_with, snapped, Veiled as _,
 };
 use ui::{Perch, tabular};
@@ -32,7 +32,7 @@ use crate::shared::menus::{CardMenu, ItemMenu};
 use crate::shared::transport::{
     COVER_FLIGHT, CoverFade, ShellSwap, fraction, like, moved, play_mode, transport,
 };
-use crate::shared::visualizer::VisualizerDrive;
+use crate::shared::visualizer::{SpectrumLook, SpectrumView, VisualizerDrive};
 use crate::shared::volume::{
     RisingVolume, VOLUME_BUBBLE_LIFT, VOLUME_RISE, VolumeHost, inline_volume, rising_volume,
 };
@@ -173,6 +173,8 @@ pub struct FullscreenView {
     rest: Option<Task<()>>,
     focus: FocusHandle,
     visualizer: VisualizerDrive,
+    /// The view the spectrum is drawn through, which the levels moving redraw alone.
+    spectrum: Entity<SpectrumView>,
     root_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// How far the cover is scaled as it flies in from the player bar.
     cover_zoom: Rc<Cell<Zoom>>,
@@ -268,6 +270,9 @@ impl FullscreenView {
         let outputs = Wisp::global(cx).outputs.clone();
         let output = cx.new(|cx| OutputPicker::compact(outputs, popovers, cx));
         let speed = cx.new(|cx| SpeedButton::named("fullscreen-speed", cx));
+        let visualizer = VisualizerDrive::default();
+        let spectrum = cx.new(|_| SpectrumView::new(visualizer.clone()));
+        visualizer.draw_through(spectrum.entity_id());
 
         Self {
             lyrics,
@@ -319,7 +324,8 @@ impl FullscreenView {
             spring_beat: Instant::now(),
             rest: None,
             focus: cx.focus_handle(),
-            visualizer: VisualizerDrive::default(),
+            visualizer,
+            spectrum,
             root_bounds: Rc::new(Cell::new(Bounds::default())),
             cover_zoom: Rc::default(),
             on_show: false,
@@ -2982,19 +2988,40 @@ impl Render for FullscreenView {
             );
         }
         if visualizer_presence > 0. {
-            spectrum.push(
-                Visualizer::new(self.visualizer.levels(), visualizer_max)
-                    .opacity(visualizer_presence)
-                    .style_kind(style)
-                    .colored(colored)
-                    .when_some(visualizer_tint, |this, tint| this.tint(tint))
-                    .when_some(corner, |this, radius| this.corner_radius(radius))
+            let look = SpectrumLook {
+                max: visualizer_max,
+                style,
+                tint: visualizer_tint,
+                corner,
+                colored,
+            };
+            let changed = self
+                .spectrum
+                .update(cx, |spectrum, _| spectrum.set_look(look));
+            let place = gpui::StyleRefinement::default()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(visualizer_max);
+            // A spectrum whose look changed is drawn along with the player this frame, and
+            // otherwise replays or, as its levels move, draws alone.
+            spectrum.push(match changed {
+                true => div()
                     .absolute()
                     .left_0()
                     .right_0()
                     .bottom_0()
+                    .h(visualizer_max)
+                    .child(self.spectrum.clone())
                     .into_any_element(),
-            );
+                false => self
+                    .spectrum
+                    .clone()
+                    .cached(place)
+                    .island()
+                    .into_any_element(),
+            });
         }
         let (behind, between) = match over {
             true => (
