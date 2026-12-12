@@ -1,4 +1,5 @@
 use super::*;
+use super::words::Words;
 use super::queue::*;
 use super::verse::*;
 
@@ -635,6 +636,7 @@ impl Aside {
             off_grid: false,
             fit: 1.,
             size: active_verse_size(verse),
+            verse,
             mirrored,
         };
 
@@ -1029,6 +1031,7 @@ impl Aside {
                         off_grid: animations && worded,
                         fit: size / active_size,
                         size,
+                        verse,
                         rise_steps: (rise.as_f32() * window.scale_factor() / RISE_STEP)
                             .ceil()
                             .max(1.),
@@ -1036,10 +1039,23 @@ impl Aside {
                     };
 
                     let primary = match (primary_karaoke, line.words.as_ref(), wrapped) {
-                        (true, Some(words), Some(plan)) => karaoke_lane(
-                            plan, line.start, words, position, verse, line.voice, &sung,
-                        )
-                        .into_any_element(),
+                        (true, Some(words), Some(plan)) => {
+                            let mut views = Words {
+                                views: &mut self.word_views,
+                                verse: index,
+                                cx,
+                            };
+                            karaoke_lane(
+                                plan,
+                                line.start,
+                                words,
+                                position,
+                                line.voice,
+                                &sung,
+                                Some(&mut views),
+                            )
+                            .into_any_element()
+                        }
                         (_, _, Some(plan)) => {
                             fixed_lyrics_lane(&plan.text, line.voice, &sung).into_any_element()
                         }
@@ -1346,6 +1362,7 @@ impl Aside {
                 }
             }
         };
+        self.word_views.finish();
 
         if state == LyricsState::Ready
             && shown

@@ -1,4 +1,8 @@
 use super::*;
+use super::words::{LetterLook, Lettering, Words};
+use std::time::Duration;
+
+use gpui::AnyElement;
 
 /// Rows that `lyrics_wrap_rows` already broke, one line each. They never wrap again, because at
 /// some window sizes gpui finds a row that measured as fitting a hair too wide and would push its
@@ -50,6 +54,7 @@ pub(crate) fn verse(
         off_grid: false,
         fit: 1.,
         size: look.size,
+        verse: look.size,
         rise_steps: 1.,
         glow: false,
         pace: f32::INFINITY,
@@ -64,9 +69,9 @@ pub(crate) fn verse(
             line.start,
             words,
             position,
-            look.size,
             line.voice,
             &sung,
+            None,
         ),
         _ => div()
             .w_full()
@@ -172,12 +177,15 @@ pub(super) fn karaoke_lane(
     line_start: std::time::Duration,
     words: &[music::LyricsWord],
     position: std::time::Duration,
-    verse: Pixels,
     voice: Voice,
     sung: &Sung,
+    mut views: Option<&mut Words<'_>>,
 ) -> Div {
+    let verse = sung.verse;
     let edge_fade = verse * REVEAL;
-    let Wrapped { fragments, spoken, .. } = plan;
+    let Wrapped {
+        fragments, spoken, ..
+    } = plan;
     let windows = (0..words.len())
         .map(|word| karaoke_window(line_start, words, word))
         .collect::<Vec<_>>();
@@ -266,7 +274,15 @@ pub(super) fn karaoke_lane(
             .text_left()
             .children((0..plan.rows.len()).map(|row| {
                 let reveal = revealed(plan, row, &windows, position, edge_fade, sung.fit);
-                let paint = || lit(plan.text[row].clone(), reveal);
+                // The row with its fill, or as it measures without the fill, which lies over it
+                // and moves every frame of the sweep.
+                let paint = |filled: bool| {
+                    let reveal = Reveal {
+                        shown: reveal.shown && filled,
+                        ..reveal
+                    };
+                    lit(plan.text[row].clone(), reveal)
+                };
                 div()
                     .flex()
                     .when(hugs_end(voice, sung.mirrored), |this| this.justify_end())
@@ -282,8 +298,8 @@ pub(super) fn karaoke_lane(
                             swells: &swells_of,
                             unit: &unit_of,
                         },
-                        verse,
                         sung,
+                        views.as_deref_mut().map(|views| (views, line_start)),
                     ))
             })),
         true => div()
@@ -364,15 +380,16 @@ pub(super) struct Mark {
 /// without cutting into its neighbours, and the sweep is laid over each letter from the same
 /// front so its soft edge runs across them unbroken. A row whose letters all stand together is
 /// drawn whole by `paint`.
-pub(super) fn risen_row(
+fn risen_row(
     plan: &Wrapped,
     row: usize,
     reveal: Reveal,
-    paint: &dyn Fn() -> Div,
+    paint: &dyn Fn(bool) -> Div,
     letters: Letters,
-    verse: Pixels,
     sung: &Sung,
+    views: Option<(&mut Words<'_>, Duration)>,
 ) -> Div {
+    let verse = sung.verse;
     // the cells were measured at the active size, and a verse drawn smaller scales them down
     let cells = plan.cells.get(row).map(Vec::as_slice).unwrap_or_default();
     let texts = plan.letters.get(row).map(Vec::as_slice).unwrap_or_default();
@@ -395,8 +412,8 @@ pub(super) fn risen_row(
         syllables.push((word, first, count));
         first += count;
     }
-    // syllables written together, like "On" and "ly", make one word on screen, which rises
-    // and glows as one so it never breaks into a staircase
+    // syllables written together, like "On" and "ly", make one word on screen, which rises and
+    // swells as one so it never breaks into a staircase
     let mut marks: Vec<Mark> = Vec::with_capacity(cells.len());
     let mut at = 0;
     while at < syllables.len() {
@@ -470,15 +487,11 @@ pub(super) fn risen_row(
     });
     if together {
         let share = marks.first().map_or(0., |mark| mark.share);
-        return raised(paint(), sung.rise * share, sung.off_grid);
+        return raised(paint(true), sung.rise * share, sung.off_grid);
     }
 
     let rtl = plan.rtl;
     let bleed = verse * SLICE_BLEED;
-    let place = move |this: Div, near: Pixels| match rtl {
-        true => this.right(near),
-        false => this.left(near),
-    };
     let tint = sung.karaoke_tint;
     let front = reveal.width.unwrap_or(row_width * reveal.share);
     // the fill as the words are timed, before `revealed` stretched it to carry the soft edge past
@@ -502,7 +515,7 @@ pub(super) fn risen_row(
             _ => pieces.push((*mark, text.clone())),
         }
     }
-    let glyphs = pieces.iter().map(|(mark, text)| {
+    let looks = pieces.iter().map(|(mark, text)| {
         // a swollen letter is drawn at the size it has grown to rather than scaled as a layer,
         // which would soften it, and its box is the letter's own box at that size
         let drawn = match mark.grown > 0. {
@@ -520,73 +533,74 @@ pub(super) fn risen_row(
             true => mark.glow * ease_in_out(((timed - mark.start) / width).clamp(0., 1.)),
             false => 0.,
         };
-        // a glowing letter lets some of its glow through
-        let lit = tint.opacity(1. - GLOW_SEE * (glow / GLOW_MOST).min(1.));
-        // the letter moves away from its anchor by its exact growth rather than by the stepped
-        // size it is drawn at, since one size step moves a letter far from its anchor by a
-        // whole pixel or more, and the box reaches `bleed` past the letter on every side, so
-        // nothing it paints is cut
-        let near = mark.anchor + (mark.start - mark.anchor) * (1. + mark.grown) - bleed * drawn;
-        let span = (width + bleed * 2.) * drawn;
-        // A letter that never moves, in a verse kept on the grid, stays hinted on a whole-pixel
-        // baseline as the whole row draws it, so it never shifts when a neighbour starts to glow.
-        // Every box inside keeps its fraction across, since a rounded one would shift the letter.
-        let rest = !sung.off_grid && mark.share <= 0. && drawn == 1.;
-        let grid = move |this: Div| match rest {
-            true => this.pixel_snap(true).pixel_snap_x(false),
-            false => this,
-        };
-        let glyph = || {
-            grid(place(div().absolute().top(bleed), bleed * drawn))
-                .whitespace_nowrap()
-                .child(text.clone())
-        };
         let full = reveal.shown && reached - reveal.soft >= width + bleed;
         let partly = reveal.shown && !full && reached > -bleed;
-        let halo = (glow > 0.).then(|| {
-            glyph()
-                .text_color(gpui::transparent_black())
-                .text_shadow([TextShadow {
-                    color: tint.opacity(glow),
-                    offset: Point::default(),
-                    blur: blur * drawn,
-                }])
-        });
-        let sweep = partly.then(|| {
-            let soft = reveal.soft * drawn;
-            grid(place(div().absolute().top_0().bottom_0(), px(0.)))
-                .w((reached + bleed) * drawn)
-                .overflow_hidden()
-                .text_color(lit)
-                .map(|this| match rtl {
-                    true => this.fade_sides(soft, px(0.)),
-                    false => this.fade_sides(px(0.), soft),
-                })
-                .child(glyph())
-        });
-        let letter = grid(place(div().absolute().top(-bleed).bottom(-bleed), near))
-            .w(span)
-            .when(drawn != 1., |this| this.text_size(sung.size * drawn))
-            .children(halo)
-            .child(glyph())
-            // a sung letter lies over its unsung self, as the sweep does while it crosses it, so
-            // it keeps its colour when the sweep moves on
-            .when(full, |this| this.child(glyph().text_color(lit)))
-            .children(sweep);
         // a larger letter sits centred on its line, so it rises by what that moves its baseline
         // and grows up from where it stands
-        let lift = sung.rise * mark.share + sung.size * BASELINE * (drawn - 1.);
-        risen(letter, lift, bleed)
+        let look = LetterLook {
+            text: text.clone(),
+            // the letter moves away from its anchor by its exact growth rather than by the
+            // stepped size it is drawn at, since one size step moves a letter far from its anchor
+            // by a whole pixel or more, and the box reaches `bleed` past the letter on every
+            // side, so nothing it paints is cut
+            near: mark.anchor + (mark.start - mark.anchor) * (1. + mark.grown) - bleed * drawn,
+            span: (width + bleed * 2.) * drawn,
+            drawn,
+            size: (drawn != 1.).then(|| sung.size * drawn),
+            lift: sung.rise * mark.share + sung.size * BASELINE * (drawn - 1.),
+            // A letter that never moves, in a verse kept on the grid, stays hinted on a
+            // whole-pixel baseline as the whole row draws it, so it never shifts when a neighbour
+            // starts to glow.
+            rest: !sung.off_grid && mark.share <= 0. && drawn == 1.,
+            halo: (glow > 0.).then(|| (tint.opacity(glow), blur * drawn)),
+            // a glowing letter lets some of its glow through
+            lit: tint.opacity(1. - GLOW_SEE * (glow / GLOW_MOST).min(1.)),
+            full,
+            sweep: partly.then(|| ((reached + bleed) * drawn, reveal.soft * drawn)),
+        };
+        (mark.word, look)
     });
 
     // the letters keep the unrounded places the shaping gave them, so a letter stands where the
     // whole row draws it however the row lands on the pixel grid
-    div()
+    let row_div = div()
         .relative()
         .flex_none()
         .pixel_snap(false)
-        .child(paint().invisible())
-        .children(glyphs)
+        .child(paint(false).invisible());
+    match views {
+        None => row_div.child(Lettering::new(
+            looks.map(|(_, look)| look).collect(),
+            bleed,
+            rtl,
+        )),
+        Some((views, line)) => {
+            let looks: Vec<(usize, LetterLook)> = looks.collect();
+            let words: Vec<AnyElement> = looks
+                .chunk_by(|left, right| left.0 == right.0)
+                .map(|word| {
+                    let letters = word.iter().map(|(_, look)| look.clone()).collect();
+                    views.views.place(
+                        (views.verse, line, row, word[0].0),
+                        letters,
+                        bleed,
+                        rtl,
+                        views.cx,
+                    )
+                })
+                .collect();
+            // the sweep crosses the words of the row in one faded layer, over all of them
+            let swept = looks
+                .into_iter()
+                .map(|(_, look)| look)
+                .filter(LetterLook::swept_now)
+                .collect();
+            let sweep = views
+                .views
+                .sweep((views.verse, line, row), swept, bleed, rtl, views.cx);
+            row_div.children(words).child(sweep)
+        }
+    }
 }
 
 /// Raises a positioned element by `rise` through layout. Its parent opts out of pixel snapping,
@@ -905,16 +919,16 @@ pub(super) fn secondary_lyrics_lane(
             .text_size(size)
             .map(|this| match (karaoke_capable, lane.words.as_ref(), plan) {
                 (true, Some(words), Some(plan)) => this.child(karaoke_lane(
-                    plan, lane.start, words, position, size, voice, &still,
+                    plan, lane.start, words, position, voice, &still, None,
                 )),
                 (true, Some(words), None) => this.child(karaoke_lane(
                     &loose_plan(&lane.text, words),
                     lane.start,
                     words,
                     position,
-                    size,
                     voice,
                     &still,
+                    None,
                 )),
                 (_, _, Some(plan)) => this.child(fixed_lyrics_lane(&plan.text, voice, &still)),
                 _ => this.child(SharedString::from(lane.text.clone())),

@@ -9,7 +9,7 @@ use gpui::accesskit::{Role, Toggled};
 use gpui::{
     Animation, AnimationExt as _, App, Bounds, Context, Div, DragMoveEvent, Entity, ExternalPaths,
     FontWeight, Hsla, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    Render, ScrollHandle, SharedString, Size, SpringConfig, SpringState, StyledText, Task, TextShadow,
+    Render, ScrollHandle, SharedString, Size, SpringConfig, SpringState, StyledText, Task,
     UniformListScrollHandle, Window, canvas, div, ease_in_out, px, relative, size, svg,
     uniform_list,
 };
@@ -254,6 +254,9 @@ struct Sung {
     /// The size the verse text is drawn at. A swollen word is drawn larger than this and scaled
     /// back down.
     size: Pixels,
+    /// The size the verse rests at, which the soft edge of the fill, the room around a letter and
+    /// its glow are measured by.
+    verse: Pixels,
     /// Whether the lyrics mostly read right to left, which puts the lead voice on the right.
     mirrored: bool,
 }
@@ -357,6 +360,8 @@ pub(crate) struct Aside {
     verse_of: Option<String>,
     verse_take: u64,
     placing: bool,
+    /// The word and sweep views of the karaoke rows the sheet drew last frame.
+    word_views: words::WordViews,
     /// The verse the sheet was last put on without a glide, and the offset it was put at. While
     /// that verse is still the one followed, the sheet is put again whenever layout moves the
     /// place it belongs, since the rows only reach their final sizes a few frames after the
@@ -532,6 +537,7 @@ impl Aside {
             verse_of: None,
             verse_take: 0,
             placing: false,
+            word_views: words::WordViews::default(),
             put: None,
             drawn: std::time::Instant::now(),
             plain_shift: Pixels::ZERO,
@@ -1173,6 +1179,7 @@ impl Render for Aside {
 mod queue;
 mod sheet;
 mod verse;
+mod words;
 
 use verse::*;
 
