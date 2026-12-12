@@ -50,6 +50,11 @@ const TAIL_ROWS: usize = 1;
 const BLUR: f32 = 0.09;
 const BACKGROUND_SINGING_BLUR: Pixels = px(0.75);
 const VEIL: f32 = 0.3;
+/// How many steps the veil of a row takes from clear to opaque: one per level of a colour
+/// channel, finer than any colour can show. A row that glides keeps its colours from one frame
+/// to the next until its veil has moved a whole step, so the renderer can reuse its blurred
+/// layer.
+const VEIL_STEPS: f32 = 255.;
 const DISTANCE_SCALE_AMOUNT: f32 = 0.2;
 const BREATH_MAX_OFFSET: f32 = 0.06;
 const BREATH_ATTACK_SECS: f32 = 0.08;

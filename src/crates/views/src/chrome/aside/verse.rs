@@ -105,7 +105,7 @@ pub(crate) fn verse(
                 ),
         )
         .when(look.fade && haze > 0., |this| {
-            this.opacity(1. - VEIL * haze)
+            this.opacity(((1. - VEIL * haze) * VEIL_STEPS).round() / VEIL_STEPS)
         })
         .when(look.distance_scale && haze > 0., |this| {
             this.layer_scale(1. - DISTANCE_SCALE_AMOUNT * haze)
