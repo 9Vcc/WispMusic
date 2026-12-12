@@ -181,15 +181,19 @@ pub trait TableSource: 'static {
     fn columns(&self) -> &'static [ColumnSpec<Self::Field>];
     fn rows(&self, cx: &App) -> usize;
 
-    fn populated(&self, _field: Self::Field, _cx: &App) -> bool {
+    /// Whether any of `rows`, the source rows the table shows, has something to draw for `field`.
+    /// The table leaves out a column none of them fills. `rows` is empty while the table has no
+    /// rows to show, and the source then names the columns its skeleton keeps.
+    fn populated(&self, _field: Self::Field, _rows: &[usize], _cx: &App) -> bool {
         true
     }
 
-    /// Whether the rows can be sorted by a field. By default a field sorts when it has something
-    /// to show. A source that can order rows by something it does not show says so here, and
-    /// the field is offered in the Sort menu with no column.
-    fn sorts_by(&self, field: Self::Field, cx: &App) -> bool {
-        self.populated(field, cx)
+    /// Whether the rows can be sorted by a field, given whether the rows shown fill it. By
+    /// default a field sorts when it has something to show. A source that can order rows by
+    /// something it does not show says so here, and the field is offered in the Sort menu with
+    /// no column.
+    fn sorts_by(&self, _field: Self::Field, populated: bool, _cx: &App) -> bool {
+        populated
     }
 
     /// Whether sorting by a field has a direction. A field that shuffles the rows says no, and the
@@ -400,6 +404,9 @@ pub struct TableDelegate<S: TableSource> {
     /// search. `order` is these rows while nothing is searched.
     kept: Vec<usize>,
     order: Vec<usize>,
+    /// Whether the rows shown fill each of the source's columns, asked again whenever the rows
+    /// change rather than on every layout.
+    filled: Vec<bool>,
     /// The headings drawn between the rows, in display order. Only the source's own order has
     /// any, since sorting scatters a section across the table.
     headings: Vec<Heading>,
@@ -413,6 +420,7 @@ pub struct TableDelegate<S: TableSource> {
 impl<S: TableSource> TableDelegate<S> {
     pub fn new(source: S, width: Pixels, cx: &App) -> Self {
         let heads = vec![Pixels::ZERO; source.columns().len()];
+        let filled = vec![true; heads.len()];
         let blank = vec![false; heads.len()];
         let columns = resolve(
             source.columns(),
@@ -437,6 +445,7 @@ impl<S: TableSource> TableDelegate<S> {
             query: String::new(),
             kept: Vec::new(),
             order: Vec::new(),
+            filled,
             headings: Vec::new(),
             limit: None,
             revision: 0,
@@ -506,8 +515,8 @@ impl<S: TableSource> TableDelegate<S> {
     }
 
     fn rebuild(&mut self, cx: &App) {
-        self.relayout(cx);
         self.reorder(cx);
+        self.relayout(cx);
     }
 
     pub fn row(&self, display: usize) -> usize {
@@ -696,12 +705,7 @@ impl<S: TableSource> TableDelegate<S> {
     }
 
     fn relayout(&mut self, cx: &App) {
-        let blank: Vec<bool> = self
-            .source
-            .columns()
-            .iter()
-            .map(|spec| !self.source.populated(spec.field, cx))
-            .collect();
+        let blank: Vec<bool> = self.filled.iter().map(|filled| !filled).collect();
 
         self.columns = resolve(
             self.source.columns(),
@@ -764,8 +768,9 @@ impl<S: TableSource> TableDelegate<S> {
         self.source
             .columns()
             .iter()
-            .filter(|spec| self.source.populated(spec.field, cx))
-            .map(|spec| Toggle {
+            .enumerate()
+            .filter(|(ix, _)| self.fills(*ix))
+            .map(|(_, spec)| Toggle {
                 key: spec.key,
                 label: spec.label(),
                 visible: !self.layout.hides(spec, cx.theme().metrics.stacks),
@@ -814,8 +819,11 @@ impl<S: TableSource> TableDelegate<S> {
         self.source
             .columns()
             .iter()
-            .filter(|spec| spec.sortable && self.source.sorts_by(spec.field, cx))
-            .map(|spec| SortAxis {
+            .enumerate()
+            .filter(|(ix, spec)| {
+                spec.sortable && self.source.sorts_by(spec.field, self.fills(*ix), cx)
+            })
+            .map(|(_, spec)| SortAxis {
                 key: spec.key,
                 label: spec.label(),
                 order: active
@@ -885,6 +893,34 @@ impl<S: TableSource> TableDelegate<S> {
         };
         self.revision = self.revision.wrapping_add(1);
         self.prune_selection();
+        if self.refill(cx) {
+            self.relayout(cx);
+        }
+    }
+
+    /// Asks the source which columns the rows shown fill, and answers whether that changed. A
+    /// search that finds nothing keeps the columns of the rows it searched.
+    fn refill(&mut self, cx: &App) -> bool {
+        let rows = match self.order.is_empty() {
+            true => &self.kept,
+            false => &self.order,
+        };
+        let filled: Vec<bool> = self
+            .source
+            .columns()
+            .iter()
+            .map(|spec| self.source.populated(spec.field, rows, cx))
+            .collect();
+        if filled == self.filled {
+            return false;
+        }
+        self.filled = filled;
+        true
+    }
+
+    /// Whether the rows shown fill the source's column at `ix`.
+    fn fills(&self, ix: usize) -> bool {
+        self.filled.get(ix).copied().unwrap_or(true)
     }
 
     fn prune_selection(&mut self) {
@@ -3225,6 +3261,70 @@ mod tests {
         fn matches(&self, row: usize, query: &str, _cx: &App) -> bool {
             query.is_empty() || row % 2 == 1
         }
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Part {
+        Title,
+        Note,
+    }
+
+    /// Rows where only the even ones carry a note and any search keeps only the odd ones.
+    struct Notes;
+
+    static NOTED: &[ColumnSpec<Part>] = &[
+        ColumnSpec {
+            key: "title",
+            ..ColumnSpec::filling(Part::Title)
+        },
+        ColumnSpec {
+            key: "note",
+            ..ColumnSpec::filling(Part::Note)
+        },
+    ];
+
+    impl TableSource for Notes {
+        type Field = Part;
+
+        fn columns(&self) -> &'static [ColumnSpec<Self::Field>] {
+            NOTED
+        }
+
+        fn rows(&self, _cx: &App) -> usize {
+            10
+        }
+
+        fn cell(&self, _cell: Cell<Self::Field>, _cx: &mut App) -> AnyElement {
+            div().into_any_element()
+        }
+
+        fn matches(&self, row: usize, query: &str, _cx: &App) -> bool {
+            query.is_empty() || row % 2 == 1
+        }
+
+        fn populated(&self, field: Part, rows: &[usize], _cx: &App) -> bool {
+            field == Part::Title || rows.iter().any(|row| row % 2 == 0)
+        }
+    }
+
+    #[gpui::test]
+    async fn a_column_only_searched_out_rows_fill_leaves(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            let mut table = TableDelegate::new(Notes, px(800.), cx);
+            let keys = |table: &TableDelegate<Notes>| {
+                table
+                    .columns
+                    .iter()
+                    .map(|column| column.spec.key)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(keys(&table), ["title", "note"]);
+            table.set_query("odd", cx);
+            assert_eq!(keys(&table), ["title"]);
+            table.set_query("", cx);
+            assert_eq!(keys(&table), ["title", "note"]);
+        });
     }
 
     #[gpui::test]

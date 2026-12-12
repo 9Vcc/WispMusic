@@ -795,7 +795,7 @@ impl TableSource for TrackSource {
 
     /// A list that comes in the order it was added shows no Date added column, even once a
     /// song added here has been stamped with today's date.
-    fn populated(&self, field: TrackField, cx: &App) -> bool {
+    fn populated(&self, field: TrackField, rows: &[usize], cx: &App) -> bool {
         if field == TrackField::AddedAt && self.provider.arrival(cx).is_some() {
             return false;
         }
@@ -808,21 +808,20 @@ impl TableSource for TrackSource {
                 .as_ref()
                 .is_some_and(|library| library.read(cx).dates_likes(LibraryPart::Tracks));
         }
-        let tracks = self.provider.tracks(cx);
-        if tracks.is_empty() {
+        if rows.is_empty() {
             return true;
         }
 
+        let tracks = self.provider.tracks(cx);
+        let mut shown = rows.iter().filter_map(|&row| tracks.get(row));
         match field {
-            TrackField::Artists => tracks.iter().any(|track| !track.artists.is_empty()),
-            TrackField::Album => tracks.iter().any(|track| !track.album.is_empty()),
-            TrackField::Genre => tracks.iter().any(|track| !track.tags.is_empty()),
-            TrackField::AddedAt => tracks
-                .iter()
-                .any(|track| self.provider.added_at(track, cx).is_some()),
-            TrackField::PlayedAt => tracks.iter().any(|track| track.added_at.is_some()),
-            TrackField::AddedBy => tracks.iter().any(|track| track.added_by.is_some()),
-            TrackField::Plays => tracks.iter().any(|track| track.playcount.is_some()),
+            TrackField::Artists => shown.any(|track| !track.artists.is_empty()),
+            TrackField::Album => shown.any(|track| !track.album.is_empty()),
+            TrackField::Genre => shown.any(|track| !track.tags.is_empty()),
+            TrackField::AddedAt => shown.any(|track| self.provider.added_at(track, cx).is_some()),
+            TrackField::PlayedAt => shown.any(|track| track.added_at.is_some()),
+            TrackField::AddedBy => shown.any(|track| track.added_by.is_some()),
+            TrackField::Plays => shown.any(|track| track.playcount.is_some()),
             _ => true,
         }
     }
@@ -832,11 +831,11 @@ impl TableSource for TrackSource {
     }
 
     /// A list that comes in the order it was added sorts by Date added through that order.
-    fn sorts_by(&self, field: TrackField, cx: &App) -> bool {
+    fn sorts_by(&self, field: TrackField, populated: bool, cx: &App) -> bool {
         match field {
             TrackField::Random => true,
             TrackField::AddedAt if self.provider.arrival(cx).is_some() => true,
-            _ => self.populated(field, cx),
+            _ => populated,
         }
     }
 
