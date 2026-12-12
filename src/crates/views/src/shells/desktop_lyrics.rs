@@ -218,9 +218,13 @@ fn open(cx: &mut App) {
             cx.new(|cx| DesktopLyric::new(playback, lyrics, settings, cx))
         },
     );
-    if let Ok(handle) = opened {
-        cx.set_global(DesktopWindow(handle.into()));
-    }
+    // gpui opens the window on the app's next turn.
+    cx.spawn(async move |cx| {
+        if let Ok(handle) = opened.await {
+            cx.update(|cx| cx.set_global(DesktopWindow(handle.into())));
+        }
+    })
+    .detach();
 }
 
 #[cfg(target_os = "windows")]

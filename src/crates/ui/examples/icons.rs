@@ -149,7 +149,7 @@ fn main() {
                 cx,
             );
 
-            cx.open_window(
+            let opening = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                         None, FIRST_SIZE, cx,
@@ -160,8 +160,11 @@ fn main() {
                     window.set_rem_size(cx.theme().font_size);
                     cx.new(|cx| Gallery::new(cx.entity_id(), cx))
                 },
-            )
-            .expect("cannot open the window");
+            );
+            cx.spawn(async move |_| {
+                opening.await.expect("cannot open the window");
+            })
+            .detach();
 
             cx.activate(true);
         });

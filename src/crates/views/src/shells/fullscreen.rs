@@ -3352,8 +3352,3 @@ fn hovered(window: &Window) -> bool {
     cfg!(target_os = "macos") || window.is_window_hovered()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

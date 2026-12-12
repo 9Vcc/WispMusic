@@ -1350,7 +1350,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn removed_history_comes_back_in_place() {
         let mut order: super::Order<()> = super::Order::new(false);
         let tracks = ["a", "b", "c", "d"].map(track).to_vec();

@@ -94,7 +94,7 @@ pub(crate) fn enter(window: &mut Window, cx: &mut App) {
         let look = settings.read(cx).look();
         ui::backdrop(look.blur_window, look.transparent)
     };
-    let Ok(opened) = cx.open_window(
+    let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin,
@@ -113,7 +113,7 @@ pub(crate) fn enter(window: &mut Window, cx: &mut App) {
             show: true,
             ..Default::default()
         },
-        |window, cx| {
+        move |window, cx| {
             let inset = crate::install_legacy_client_area(window, false);
             set_window_frame(window, window_frame_shown());
             // Apply the material after the frame policy, so the acrylic is the last word on
@@ -126,13 +126,20 @@ pub(crate) fn enter(window: &mut Window, cx: &mut App) {
             });
             cx.new(|cx| MiniPlayer::new(playback, settings, inset, cx))
         },
-    ) else {
-        return;
-    };
-    cx.set_global(MiniSession {
-        main,
-        mini: opened.into(),
-    });
+    );
+    // gpui opens the window on the app's next turn.
+    cx.spawn(async move |cx| {
+        let Ok(opened) = opened.await else {
+            return;
+        };
+        cx.update(|cx| {
+            cx.set_global(MiniSession {
+                main,
+                mini: opened.into(),
+            });
+        });
+    })
+    .detach();
     hide_native(window, cx);
 }
 

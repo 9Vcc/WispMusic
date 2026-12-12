@@ -65,8 +65,8 @@ env_logger = "0.11"
 fastrand = "2.5"
 futures = "0.3"
 fluent-bundle = "0.16"
-gpui = { git = "https://github.com/sonorahq/gpui", rev = "e4c177e1188c38c07c0736058cca2a87769c10d4" }
-gpui_platform = { git = "https://github.com/sonorahq/gpui", rev = "e4c177e1188c38c07c0736058cca2a87769c10d4", features = [
+gpui = { git = "https://github.com/sonorahq/gpui", rev = "c208660a094818e9c0e9aca8c9611568fc939ad3" }
+gpui_platform = { git = "https://github.com/sonorahq/gpui", rev = "c208660a094818e9c0e9aca8c9611568fc939ad3", features = [
     "font-kit",
     "wayland",
     "x11",
@@ -177,7 +177,7 @@ objc2-io-kit = { version = "0.3", default-features = false, features = [
     "std",
     "pwr_mgt",
 ] }
-ashpd = { version = "0.14", default-features = false, features = [
+ashpd = { version = "0.13", default-features = false, features = [
     "async-io",
     "background",
     "inhibit",

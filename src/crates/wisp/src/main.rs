@@ -380,8 +380,7 @@ fn open_window(cx: &mut App, splash: bool) {
     let look = settings.look();
     let background = ui::backdrop(look.blur_window, look.transparent);
 
-    let handle = cx
-        .open_window(
+    let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(placement),
             display_id,
@@ -403,7 +402,7 @@ fn open_window(cx: &mut App, splash: bool) {
             window_min_size: Some(LEAST_SIZE),
             ..Default::default()
         },
-        |window, cx| {
+        move |window, cx| {
             window.set_rem_size(cx.theme().font_size);
             #[cfg(target_os = "windows")]
             set_corner_preference(
@@ -422,11 +421,19 @@ fn open_window(cx: &mut App, splash: bool) {
             state::remember_window(window, cx);
             cx.new(|cx| Root::new(session, library, playback, queue, splash, window, cx))
         },
-    )
-    .expect("failed to open window");
-    let main = handle.into();
-    cx.set_global(MainWindow(main));
-    views::install_desktop_lyrics(main, cx);
+        // The view closure outlives this call now that the window opens a turn later.
+        // The view closure outlives this call now that the window opens a turn later.
+    );
+    // gpui opens the window on the app's next turn, and Wisp cannot run without it.
+    cx.spawn(async move |cx| {
+        let handle = opening.await.expect("failed to open window");
+        let main = handle.into();
+        cx.update(|cx| {
+            cx.set_global(MainWindow(main));
+            views::install_desktop_lyrics(main, cx);
+        });
+    })
+    .detach();
 }
 
 // DWM only offers two rounded presets (no arbitrary radius), so the four `Rounding` choices

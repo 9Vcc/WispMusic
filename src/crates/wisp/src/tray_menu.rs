@@ -160,6 +160,7 @@ fn create_menu_window(
     let hwnd_cell: Rc<std::cell::Cell<windows_sys::Win32::Foundation::HWND>> =
         Rc::new(std::cell::Cell::new(std::ptr::null_mut()));
     let hwnd_for_callback = hwnd_cell.clone();
+    let root_for_window = root.clone();
     let handle = cx
         .open_window(
             WindowOptions {
@@ -177,37 +178,40 @@ fn create_menu_window(
                 show: false,
                 ..Default::default()
             },
-            |window: &mut gpui::Window, _| {
+            move |window: &mut gpui::Window, _| {
                 views::install_legacy_client_area(window, false);
                 #[cfg(target_os = "windows")]
                 hwnd_for_callback.set(hwnd_of(window).unwrap_or(std::ptr::null_mut()));
-                root.clone()
+                root_for_window.clone()
             },
-        )
-        .ok();
-
-    let Some(handle) = handle else {
-        return;
-    };
-    #[cfg(target_os = "windows")]
-    let hwnd = hwnd_cell.get();
-    cx.set_global(TrayMenuWindow {
-        handle: handle.clone(),
-        view: root.clone(),
+        );
+    // gpui opens the window on the app's next turn.
+    cx.spawn(async move |cx| {
+        let Ok(handle) = handle.await else {
+            return;
+        };
         #[cfg(target_os = "windows")]
-        hwnd,
-        #[cfg(target_os = "windows")]
-        shown_at: None,
-        was_foreground: false,
-        #[cfg(target_os = "windows")]
-        rect: (0, 0, 0, 0),
-        #[cfg(target_os = "windows")]
-        foreground_at_show: std::ptr::null_mut(),
-        visible: false,
-    });
-
-    show_at(handle, cursor_x, cursor_y, cx);
-    watch_blur(handle, cx);
+        let hwnd = hwnd_cell.get();
+        cx.update(|cx| {
+            cx.set_global(TrayMenuWindow {
+                handle: handle.clone(),
+                view: root.clone(),
+                #[cfg(target_os = "windows")]
+                hwnd,
+                #[cfg(target_os = "windows")]
+                shown_at: None,
+                was_foreground: false,
+                #[cfg(target_os = "windows")]
+                rect: (0, 0, 0, 0),
+                #[cfg(target_os = "windows")]
+                foreground_at_show: std::ptr::null_mut(),
+                visible: false,
+            });
+            show_at(handle, cursor_x, cursor_y, cx);
+            watch_blur(handle, cx);
+        });
+    })
+    .detach();
 }
 
 /// 把常驻窗口移到光标处并显示，同时抢到前台。
