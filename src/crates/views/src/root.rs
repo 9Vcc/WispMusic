@@ -1534,22 +1534,11 @@ impl Render for Root {
         let grows = ui::Room::of(viewport.width).fits(ui::Room::Wide) && !dissolving;
         let spread = zooming * SHELL_ZOOM * reach;
         let zoom = (grows && spread / 2. >= 0.5).then_some(1. - SHELL_ZOOM * zooming);
-        // A settled shell replays while something inside it redraws alone.
-        let settled = zooming == 0. && hidden == 0. && left.is_none();
+        // A settled shell was cached to replay while something inside it redraws alone, but a
+        // cached shell laid out at 0x0 in the windows it settled on, which collapsed the whole
+        // workspace, so both shells are drawn straight until that is sorted out upstream.
         let shell = match self.view {
-            RootView::Workspace if settled => self
-                .shells
-                .workspace
-                .clone()
-                .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
-                .into_any_element(),
             RootView::Workspace => self.shells.workspace.clone().into_any_element(),
-            RootView::Fullscreen if settled => self
-                .shells
-                .fullscreen
-                .clone()
-                .cached(StyleRefinement::default().size_full())
-                .into_any_element(),
             RootView::Fullscreen => self.shells.fullscreen.clone().into_any_element(),
         };
         // How far above the bottom of the window the toasts hang.
