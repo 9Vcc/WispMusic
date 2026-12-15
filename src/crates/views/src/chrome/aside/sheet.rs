@@ -733,11 +733,14 @@ impl Aside {
         let row_width = scroll.bounds().size.width - sheet_padding * 2.;
         // Both voices and wrapped phrases share the same inset from either panel edge.
         let wrap_width = (row_width - verse_pad * 2.).max(Pixels::ZERO);
-        let rewrapped =
-            self.lyrics_wrap_width != Some(wrap_width) || self.lyrics_wrap_size != Some(wrap_size);
+        let wrap_font = window.text_style().font();
+        let rewrapped = self.lyrics_wrap_width != Some(wrap_width)
+            || self.lyrics_wrap_size != Some(wrap_size)
+            || self.lyrics_wrap_font != Some(wrap_font.clone());
         if rewrapped {
             self.lyrics_wrap_width = Some(wrap_width);
             self.lyrics_wrap_size = Some(wrap_size);
+            self.lyrics_wrap_font = Some(wrap_font);
             self.forget_measurements();
             // A sheet following the sung line puts that line back in its place once the rows
             // have their new heights. A sheet the listener scrolled is held by its top instead.

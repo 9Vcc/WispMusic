@@ -8,7 +8,7 @@ use gpui::prelude::*;
 use gpui::accesskit::{Role, Toggled};
 use gpui::{
     Animation, AnimationExt as _, App, Bounds, Context, Div, DragMoveEvent, Entity, ExternalPaths,
-    FontWeight, Hsla, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    Font, FontWeight, Hsla, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     Render, ScrollHandle, SharedString, Size, SpringConfig, SpringState, StyledText, Task,
     UniformListScrollHandle, Window, canvas, div, ease_in_out, px, relative, size, svg,
     uniform_list,
@@ -407,6 +407,8 @@ pub(crate) struct Aside {
     departure: u64,
     lyrics_wrap_width: Option<Pixels>,
     lyrics_wrap_size: Option<Pixels>,
+    /// The font the verses were last wrapped at, so a font change lays them out again.
+    lyrics_wrap_font: Option<Font>,
     lyrics_wraps: HashMap<usize, Wrapped>,
     /// The fastest the karaoke fill may run through the shown lyrics, kept with the line count and
     /// last line start of the sheet it was worked out for.
@@ -569,6 +571,7 @@ impl Aside {
             departure: 0,
             lyrics_wrap_width: None,
             lyrics_wrap_size: None,
+            lyrics_wrap_font: None,
             lyrics_wraps: HashMap::new(),
             pace: None,
             lane_rooms: HashMap::new(),
