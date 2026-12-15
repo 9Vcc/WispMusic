@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::{collections::HashMap, ops::Range, path::PathBuf};
 
 use gpui::prelude::*;
@@ -216,7 +217,7 @@ enum Warm {
 }
 
 /// How near the pointer a spot is, and how far it has been pressed.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Touch {
     warmth: f32,
     depth: f32,
@@ -365,6 +366,10 @@ pub(crate) struct Aside {
     placing: bool,
     /// The word and sweep views of the karaoke rows the sheet drew last frame.
     word_views: words::WordViews,
+    /// The cached views of the settled rows the sheet drew last frame.
+    row_views: rows::VerseRows,
+    /// The synced lines the sheet last put up, which its cached row views draw from.
+    sheet_lines: Option<Arc<[LyricsLine]>>,
     /// The verse the sheet was last put on without a glide, and the offset it was put at. While
     /// that verse is still the one followed, the sheet is put again whenever layout moves the
     /// place it belongs, since the rows only reach their final sizes a few frames after the
@@ -552,6 +557,8 @@ impl Aside {
             verse_take: 0,
             placing: false,
             word_views: words::WordViews::default(),
+            row_views: rows::VerseRows::default(),
+            sheet_lines: None,
             put: None,
             drawn: std::time::Instant::now(),
             plain_shift: Pixels::ZERO,
@@ -1232,6 +1239,7 @@ impl Render for Aside {
 }
 
 mod queue;
+mod rows;
 mod sheet;
 mod verse;
 mod words;
