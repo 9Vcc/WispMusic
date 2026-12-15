@@ -1051,10 +1051,10 @@ impl Render for Aside {
             self.drop_gap = None;
         }
 
-        if self.past_len != sections.past {
-            self.past_len = sections.past;
+        if sections.past > self.past_len {
             self.anchor = true;
         }
+        self.past_len = sections.past;
         let queue_track = listing
             .track(QueuePosition::Current, cx)
             .and_then(|track| track.id);
