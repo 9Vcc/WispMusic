@@ -13,7 +13,7 @@ use ui::{ActiveTheme as _, Badge, Button, Input, MenuItem, Picker, Popovers, Spi
 
 use crate::chrome::SidebarRight;
 use i18n::t;
-use input::Refresh;
+use input::{Refresh, SEARCH_CONTEXT};
 use music::SignIn;
 use router::{Destination, Navigation, SettingsPage, navigate, open_settings};
 use state::{AppSettings, Session, Wisp};
@@ -160,7 +160,11 @@ impl TitleBar {
             spin: Spin::default(),
             checkin_spin: Spin::default(),
             popovers: Popovers::default(),
-            search: cx.new(|cx| Input::new("search-placeholder", cx).icon("icons/search.svg").clearable()),
+            search: cx.new(|cx| {
+                Input::new("search-placeholder", cx)
+                    .icon("icons/search.svg")
+                    .compact()
+            }),
         }
     }
 
@@ -609,7 +613,8 @@ impl Render for TitleBar {
                                     .child(
                                         div()
                                             .id("title-bar-search")
-                                            .w(px(320.))
+                                            .key_context(SEARCH_CONTEXT)
+                                            .w(px(300.))
                                             // A press in the field belongs to it, not to the
                                             // drag area the bar keeps under the middle.
                                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
