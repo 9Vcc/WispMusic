@@ -1008,6 +1008,8 @@ pub struct Toggle {
 pub struct Viewport {
     pub top: Pixels,
     pub height: Pixels,
+    /// Sticky chrome already excluded from height, in the scrollbar's coordinates.
+    pub covered_top: Pixels,
     /// The band at the bottom of the viewport that chrome such as a see-through player bar
     /// covers. Rows under it are still drawn but a keyboard step scrolls them out from under it.
     pub covered: Pixels,
@@ -1025,6 +1027,7 @@ impl Viewport {
                 true => height,
                 false => window.viewport_size().height,
             },
+            covered_top: Pixels::ZERO,
             covered: Pixels::ZERO,
             // A top above the table's own is how far the page above it still reaches down.
             lead: (-top).max(Pixels::ZERO),
@@ -2050,12 +2053,7 @@ impl<S: TableSource> TableState<S> {
             .h(head)
             .when_else(
                 blurring(cx),
-                // The menu material is nearly opaque, so a see-through window takes the
-                // player bar's surface instead and the head stays as clear as the page.
-                |this| match theme.transparent {
-                    true => this.bar_surface(cx),
-                    false => this.popover_surface(cx),
-                },
+                |this| this.pinned_glass(cx),
                 |this| this.bg(theme.table_head),
             )
             .rounded_tl(top.top_left)

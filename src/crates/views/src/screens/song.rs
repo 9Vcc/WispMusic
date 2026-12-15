@@ -198,7 +198,7 @@ impl SongView {
             .when_some(view_cover, |hero, on_cover| hero.on_cover_click(on_cover))
             .eyebrow(t!("song-eyebrow"))
             .meta(meta)
-            .actions(actions)
+            .actions([actions.into_any_element()])
             .explicit(track.explicit)
             .drag_start(move |event, window, cx| {
                 window.prevent_default();

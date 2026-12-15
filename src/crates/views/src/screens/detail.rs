@@ -427,7 +427,7 @@ impl DetailView {
         TableMemory::of(&key).restore(&self.settings, &self.table, cx);
     }
 
-    fn header(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+    fn header(&self, window: &Window, cx: &Context<Self>) -> PageHero {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let header = self.detail.read(cx).header();
@@ -562,7 +562,7 @@ impl DetailView {
             .when_some(view_cover, |hero, on_cover| hero.on_cover_click(on_cover))
             .eyebrow(eyebrow)
             .meta(strip)
-            .actions(actions)
+            .actions([actions.into_any_element()])
             .drag_start(move |event, window, cx| {
                 window.prevent_default();
                 view.update(cx, |this, cx| {
@@ -571,16 +571,15 @@ impl DetailView {
                 })
                 .ok();
             })
-            .into_any_element()
     }
 
     /// The hero with its cover washed down to its colours behind it. The banner's room is kept
     /// while the header loads, so the skeleton stands where the hero will, and a header with no
     /// cover goes without.
-    fn stage(&self, window: &Window, cx: &Context<Self>) -> Stage {
+    fn stage(&self, cx: &Context<Self>) -> Stage {
         let header = self.detail.read(cx).header();
         let cover = header.map(|header| header.cover.clone());
-        let stage = Stage::new(self.header(window, cx), &self.scrollbar);
+        let stage = Stage::backdrop(&self.scrollbar);
         match cover {
             Some(None) => stage,
             cover => stage.cover(cover.flatten(), None),
@@ -862,7 +861,7 @@ impl Render for DetailView {
                     .hold()
                     .pt(inset)
                     .pb(inset)
-                    .child(self.stage(window, cx))
+                    .sticky_header(self.stage(cx), self.header(window, cx), window, cx)
                     .table(&self.table)
                     .children(self.notices(cx))
                     .child(
