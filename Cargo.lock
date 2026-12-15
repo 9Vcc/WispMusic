@@ -4532,6 +4532,7 @@ dependencies = [
  "sound",
  "tempfile",
  "tokio",
+ "unicode-normalization",
  "wisp-plugin-api",
 ]
 

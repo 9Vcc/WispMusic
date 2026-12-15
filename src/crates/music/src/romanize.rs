@@ -1,4 +1,5 @@
 use deunicode::deunicode_char;
+use unicode_normalization::char::is_combining_mark;
 use pinyin::ToPinyin as _;
 
 use crate::{LyricsLine, RomanizedText, WritingSystem};
@@ -109,7 +110,7 @@ const fn system_index(system: WritingSystem) -> usize {
 fn universal(text: &str) -> String {
     let mut romanized = String::new();
     for letter in text.chars() {
-        match non_latin_letter(letter) {
+        match non_latin_letter(letter) || non_latin_mark(letter) {
             true => romanized.push_str(deunicode_char(letter).unwrap_or("")),
             false => romanized.push(letter),
         }
@@ -144,7 +145,7 @@ fn chinese(text: &str) -> String {
         }
         let punctuation = is_full_width_punctuation(letter) && !letter.is_whitespace();
         let mut buffer = [0; 4];
-        let written = match (punctuation, non_latin_letter(letter)) {
+        let written = match (punctuation, non_latin_letter(letter) || non_latin_mark(letter)) {
             (true, _) => deunicode_char(letter).unwrap_or("").trim(),
             (false, true) => deunicode_char(letter).unwrap_or(""),
             (false, false) => letter.encode_utf8(&mut buffer),
@@ -177,6 +178,30 @@ fn is_full_width_punctuation(letter: char) -> bool {
 fn non_latin_letter(letter: char) -> bool {
     letter.is_alphabetic() && !latin(letter)
 }
+/// Whether `letter` is a combining mark of a non-Latin script, such as an Indic virama or nukta,
+/// Arabic harakat, Hebrew niqqud or a Thai tone mark. Romanization sends these to `deunicode`
+/// so no detached mark is left in the Latin text, while symbols like `฿` stay as written.
+fn non_latin_mark(letter: char) -> bool {
+    is_combining_mark(letter)
+        && matches!(
+            letter as u32,
+            // Hebrew marks (cantillation, niqqud)
+            0x0591..=0x05c7
+            // Arabic, Syriac, Thaana, N'Ko, Samaritan, Mandaic and extensions
+            | 0x0600..=0x08ff
+            // Indic (Devanagari through Sinhala), Thai, Lao, Tibetan, Myanmar
+            | 0x0900..=0x109f
+            // Khmer, Mongolian, Tai Tham, Balinese, Sundanese, Batak, Lepcha, Vedic
+            | 0x1780..=0x18af
+            | 0x1a20..=0x1aaf
+            | 0x1b00..=0x1c4f
+            | 0x1cd0..=0x1cff
+            // Devanagari Extended, Javanese, Myanmar Extended, Cham, Tai Viet, Meetei Mayek
+            | 0xa8e0..=0xa8ff
+            | 0xa980..=0xaaff
+            | 0xabc0..=0xabff
+        )
+}
 
 fn latin(letter: char) -> bool {
     matches!(
@@ -199,6 +224,17 @@ mod tests {
     use crate::{LyricsLane, Voice};
 
     use super::*;
+
+    #[test]
+    fn devanagari_conjuncts_do_not_leak_virama_or_nukta_into_romanization() {
+        let romanized = plain("आ रे प्रीतम प्यारे, बंदूक में ना तो गोली मेरे")
+            .expect("Devanagari is romanized");
+        assert!(!romanized.text.contains('\u{094d}'));
+        assert!(romanized.text.is_ascii(), "got {:?}", romanized.text);
+
+        let nukta = plain("नज़्में").expect("Devanagari with nukta and virama is romanized");
+        assert!(nukta.text.is_ascii(), "got {:?}", nukta.text);
+    }
 
     #[test]
     fn romanizes_japanese_with_song_wide_script_detection() {
