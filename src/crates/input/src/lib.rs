@@ -32,6 +32,7 @@ actions!(
         SeekBack,
         SeekForward,
         ToggleShuffle,
+        ToggleSidebar,
         ToggleRepeat,
         CycleRepeat,
         NavigateBack,

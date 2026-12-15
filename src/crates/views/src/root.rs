@@ -4,7 +4,7 @@ use gpui::{Window, deferred, div};
 use input::{
     CloseWindow, MinimizeWindow, NavigateBack, NavigateForward, OpenAlbums, OpenArtists, OpenFilter,
     OpenHistory, OpenHome, OpenPlaylists, OpenRadio, OpenSearch, OpenSettings, OpenSongs, Refresh,
-    Throttle as _, ToggleFullscreen, ToggleLyrics, TogglePowerbar, ToggleQueue,
+    Throttle as _, ToggleFullscreen, ToggleLyrics, TogglePowerbar, ToggleQueue, ToggleSidebar,
     ToggleWindowFullscreen, ZoomWindow,
 };
 use router::{Destination, LibraryTab, NavigationEvent, back, forward, navigate};
@@ -1768,6 +1768,11 @@ impl Render for Root {
             .on_action(|_: &ZoomWindow, window, _| window.zoom_window())
             .on_action(|_: &ToggleWindowFullscreen, window, _| window.toggle_fullscreen())
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                this.shells
+                    .workspace
+                    .update(cx, |workspace, cx| workspace.toggle_sidebar(cx));
+            }))
             .on_action(
                 cx.listener(|this, _: &ToggleQueue, _, cx| this.show_side(SideTab::Queue, cx)),
             )

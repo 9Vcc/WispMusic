@@ -12,8 +12,8 @@ use crate::{
     OpenArtists, OpenFilter, OpenHistory, OpenHome, OpenPlaylists, OpenRadio, OpenSearch,
     OpenSettings, OpenSongs, POWERBAR_CONTEXT, Refresh, ResetFontSize, SEARCH_CONTEXT, SeekBack,
     SeekForward, SongNext, SongPrevious, ToggleFullscreen, ToggleLyrics, TogglePlayback,
-    TogglePowerbar, ToggleQueue, ToggleShuffle, ToggleWindowFullscreen, VolumeDown, VolumeUp,
-    WORKSPACE_CONTEXT,
+    TogglePowerbar, ToggleQueue, ToggleShuffle, ToggleSidebar, ToggleWindowFullscreen,
+    VolumeDown, VolumeUp, WORKSPACE_CONTEXT,
 };
 
 /// The modifiers that make a keystroke a command rather than typing. A key pressed without any
@@ -102,12 +102,19 @@ impl Shortcut {
         keys
     }
 
-    /// The keys the shortcut answers to now, the user's own when they chose any.
+    /// The keys the shortcut answers to now: the user's own when they chose any, otherwise its
+    /// defaults less any the user gave to another shortcut, so a shortcut added later never
+    /// takes their key. Settings shows these, so it never lists a key that does something else.
     pub fn keys(&self, overrides: &BTreeMap<String, Vec<String>>) -> Vec<String> {
-        match overrides.get(self.id) {
-            Some(keys) => keys.clone(),
-            None => self.defaults().into_iter().map(str::to_owned).collect(),
+        if let Some(keys) = overrides.get(self.id) {
+            return keys.clone();
         }
+        let claimed = |key: &str| overrides.values().flatten().any(|own| same(own, key));
+        self.defaults()
+            .into_iter()
+            .filter(|key| !claimed(key))
+            .map(str::to_owned)
+            .collect()
     }
 
     /// Whether the user changed the shortcut's keys from its defaults.
@@ -347,6 +354,15 @@ const SHORTCUTS: &[Shortcut] = &[
         mac: &[],
     },
     Shortcut {
+        id: "toggle-sidebar",
+        key: "keybind-toggle-sidebar",
+        section: Section::View,
+        scope: Scope::Anywhere,
+        bind: bind::<ToggleSidebar>,
+        defaults: &["cmd-b", "ctrl-b"],
+        mac: &[],
+    },
+    Shortcut {
         id: "toggle-queue",
         key: "keybind-toggle-queue",
         section: Section::View,
@@ -412,21 +428,21 @@ pub fn shortcut(id: &str) -> Option<&'static Shortcut> {
     shortcuts().find(|shortcut| shortcut.id == id)
 }
 
-/// The keystroke to show for the shortcut `id`: the first of the user's keys, or the default
-/// this platform's users know best, which on macOS is the one with ⌘ and elsewhere the one
-/// without the Super key. `None` when the shortcut has no key.
+/// The keystroke to show for the shortcut `id`: the first of the user's keys, or the key this
+/// platform's users know best, which on macOS is the one with ⌘ and elsewhere the one without the
+/// Super key, leaving out any the user gave to another shortcut. `None` when the shortcut has no
+/// key.
 pub fn shown(id: &str, overrides: &BTreeMap<String, Vec<String>>) -> Option<String> {
     let shortcut = shortcut(id)?;
-    if let Some(keys) = overrides.get(id) {
-        return keys.first().cloned();
+    let keys = shortcut.keys(overrides);
+    if shortcut.changed(overrides) {
+        return keys.into_iter().next();
     }
-    let defaults = shortcut.defaults();
     let mac = cfg!(target_os = "macos");
-    defaults
-        .iter()
+    keys.iter()
         .find(|key| key.split('-').any(|part| part == "cmd") == mac)
-        .or_else(|| defaults.first())
-        .map(|key| (*key).to_owned())
+        .cloned()
+        .or_else(|| keys.first().cloned())
 }
 
 /// The bindings of every shortcut, each to the user's keys or to its defaults. A saved key that

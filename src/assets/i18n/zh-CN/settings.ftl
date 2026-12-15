@@ -478,6 +478,7 @@ keybind-open-settings = 打开设置
 keybind-refresh = 刷新
 keybind-toggle-fullscreen = 正在播放
 keybind-toggle-queue = 显示播放队列
+keybind-toggle-sidebar = 显示或隐藏侧栏
 keybind-toggle-lyrics = 显示歌词
 keybind-toggle-window-fullscreen = 窗口全屏
 keybind-increase-font-size = 放大字体
