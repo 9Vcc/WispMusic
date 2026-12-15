@@ -1519,7 +1519,11 @@ impl Render for Root {
         }
         let viewport = window.viewport_size();
         let reach = f32::from(viewport.width.max(viewport.height));
-        let grows = ui::Room::of(viewport.width).fits(ui::Room::Wide);
+        // A see-through window only fades the player in. The zoom is a layer, and a backdrop
+        // blurred into a layer already holds the window's alpha, which the layer would lay over
+        // the window once more, so the visualizer's band would stand darker until the zoom let go
+        // and then jump.
+        let grows = ui::Room::of(viewport.width).fits(ui::Room::Wide) && !dissolving;
         let spread = zooming * SHELL_ZOOM * reach;
         let zoom = (grows && spread / 2. >= 0.5).then_some(1. - SHELL_ZOOM * zooming);
         // A settled shell replays while something inside it redraws alone.
