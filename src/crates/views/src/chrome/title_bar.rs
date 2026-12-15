@@ -4,12 +4,15 @@ use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, SharedString, Window, div, px};
 use gpui::{
-    AnyView, Context, Entity, EventEmitter, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Render,
+    AnyView, Context, Entity, EventEmitter, Focusable as _, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Render,
 };
 use ui::TrafficLightControls;
 use ui::WindowControls;
-use ui::{ActiveTheme as _, Badge, Button, Input, MenuItem, Picker, Popovers, Spin, Submit};
+use ui::{
+    ActiveTheme as _, Badge, Button, Dismiss, FocusAfterFrame as _, Input, MenuItem, Picker,
+    Popovers, Spin, Submit, text_width,
+};
 
 use crate::chrome::SidebarRight;
 use i18n::t;
@@ -19,6 +22,11 @@ use router::{Destination, Navigation, SettingsPage, navigate, open_settings};
 use state::{AppSettings, Session, Wisp};
 
 const SYSTEM_ZOOMS: bool = cfg!(target_os = "windows");
+/// The room the search field keeps around its text: the glyph, the caret and the padding.
+const SEARCH_FRAME: Pixels = px(56.);
+/// How narrow and how wide the search field grows with its text.
+const SEARCH_MIN: Pixels = px(150.);
+const SEARCH_MAX: Pixels = px(340.);
 /// The rule between the current screen's controls and the account and sidebar segment.
 const SEGMENT_RULE: Pixels = px(1.);
 /// The branch a debug build was compiled from, as `build.rs` found it, or `None` when it found none.
@@ -102,8 +110,12 @@ pub(crate) struct TitleBar {
     checkin_spin: Spin,
     /// The account menu's group, so it closes when another of the bar's menus opens.
     popovers: Popovers,
-    /// The field in the middle of the bar, whose query opens the search page.
+    /// The field on the right of the bar, whose query opens the search page.
     search: Entity<Input>,
+    /// Whether the field is open, laid over the search icon until it is.
+    search_open: bool,
+    /// Whether the field was just opened and owes the focus.
+    search_focus: bool,
 }
 
 impl EventEmitter<TitleBarEvent> for TitleBar {}
@@ -140,6 +152,11 @@ fn switch_account(
 
 impl TitleBar {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| {
+            Input::new("search-placeholder", cx)
+                .icon("icons/search.svg")
+                .compact()
+        });
         let navigation = router::trail(cx);
         let settings = Wisp::global(cx).settings.clone();
 
@@ -151,7 +168,7 @@ impl TitleBar {
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         cx.observe(&Wisp::global(cx).session.clone(), |_, _, cx| cx.notify())
             .detach();
-        Self {
+        let bar = Self {
             navigation,
             settings,
             options: TitleBarOptions::default(),
@@ -160,12 +177,73 @@ impl TitleBar {
             spin: Spin::default(),
             checkin_spin: Spin::default(),
             popovers: Popovers::default(),
-            search: cx.new(|cx| {
-                Input::new("search-placeholder", cx)
-                    .icon("icons/search.svg")
-                    .compact()
-            }),
+            search: search.clone(),
+            search_open: false,
+            search_focus: false,
+        };
+        // The field grows with its text, so the bar draws again as the query is typed.
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        bar
+    }
+
+    /// The search on the right of the bar: an icon until the listener opens it, then a field as
+    /// wide as the text in it, kept between `SEARCH_MIN` and `SEARCH_MAX`.
+    fn search_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if !self.search_open {
+            return Button::new("title-search")
+                .ghost()
+                .small()
+                .icon("icons/search.svg")
+                .tooltip("nav-search")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.search_open = true;
+                    this.search_focus = true;
+                    this.search
+                        .update(cx, |input, cx| input.set_text(String::new(), cx));
+                    cx.notify();
+                }))
+                .into_any_element();
         }
+        if std::mem::take(&mut self.search_focus) {
+            let focus = self.search.read(cx).focus_handle(cx);
+            focus.focus_after_frame(window, cx);
+        }
+        let text = self.search.read(cx).text().to_owned();
+        let width = (text_width(SharedString::from(text), window) + SEARCH_FRAME)
+            .clamp(SEARCH_MIN, SEARCH_MAX);
+        div()
+            .id("title-bar-search")
+            .key_context(SEARCH_CONTEXT)
+            .flex_none()
+            .w(width)
+            // A press in the field belongs to it, not to the drag area the bar keeps under it.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_action(cx.listener(|this, _: &Submit, _, cx| {
+                let query = this.search.read(cx).text().to_owned();
+                this.search
+                    .update(cx, |input, cx| input.set_text(String::new(), cx));
+                this.search_open = false;
+                cx.notify();
+                cx.emit(TitleBarEvent::Search(SharedString::from(query)));
+            }))
+            // Escape puts the field away and leaves the page to handle the key otherwise.
+            .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
+                if !this.search_open {
+                    cx.propagate();
+                    return;
+                }
+                this.search_open = false;
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                if event.button == MouseButton::Left && this.search_open {
+                    this.search_open = false;
+                    cx.notify();
+                }
+            }))
+            .child(self.search.clone())
+            .into_any_element()
     }
 
     /// Turns the refresh button until `busy` says the reloaded page has its data.
@@ -477,9 +555,10 @@ impl TitleBar {
 
 impl Render for TitleBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let navigation = self.options.navigation;
+        let search = (navigation && self.options.search).then(|| self.search_bar(window, cx));
         let theme = cx.theme();
         let height = ui::snapped(theme.metrics.title_bar, window);
-        let navigation = self.options.navigation;
         let sidebar_right = self
             .options
             .sidebar_right
@@ -579,7 +658,6 @@ impl Render for TitleBar {
             )
             .child(
                 div()
-                    .relative()
                     .flex()
                     .flex_1()
                     .min_w_0()
@@ -595,46 +673,7 @@ impl Render for TitleBar {
                     .map(|this| match navigation || sidebar_right.is_some() {
                         true => this.pr_1(),
                         false => this.pr_3(),
-                    })
-                    // The search field sits in the middle of the room left between the page's
-                    // own controls, over the drag area the bar keeps there.
-                    .when(
-                        self.options.search
-                            && navigation
-                            && window.viewport_size().width >= px(760.),
-                        |this| {
-                            this.child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(
-                                        div()
-                                            .id("title-bar-search")
-                                            .key_context(SEARCH_CONTEXT)
-                                            .w(px(300.))
-                                            // A press in the field belongs to it, not to the
-                                            // drag area the bar keeps under the middle.
-                                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation();
-                                            })
-                                            .on_action(cx.listener(|this, _: &Submit, _, cx| {
-                                                let query =
-                                                    this.search.read(cx).text().to_owned();
-                                                this.search.update(cx, |input, cx| {
-                                                    input.set_text(String::new(), cx)
-                                                });
-                                                cx.emit(TitleBarEvent::Search(
-                                                    SharedString::from(query),
-                                                ));
-                                            }))
-                                            .child(self.search.clone()),
-                                    ),
-                            )
-                        },
-                    ),
+                    }),
             )
             .when(navigation || sidebar_right.is_some(), |this| {
                 this.child(
@@ -644,6 +683,7 @@ impl Render for TitleBar {
                         .items_center()
                         .gap_1()
                         .pr_3()
+                        .children(search)
                         .when_some(
                             self.checkin(window, cx).filter(|_| navigation),
                             |this, checkin| this.child(checkin),
