@@ -218,6 +218,10 @@ impl Shell for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !cx.has_active_drag() {
+            self.sidebar_right
+                .update(cx, |sidebar, cx| sidebar.settle(cx));
+        }
         let theme = *cx.theme();
         let right = self.sidebar_right.read(cx).occupied_width(window);
         let reserved = self.sidebar_right.read(cx).reserved_width();
@@ -247,16 +251,11 @@ impl Render for Workspace {
             false => right_breadth,
         };
         Chrome::publish((left, left_rest), (right, right_rest), reserved, cx);
-        let beside = |shown: Pixels, breadth: Pixels| match breadth > Pixels::ZERO {
-            true => f32::from(shown / breadth),
-            false => 0.,
-        };
-        // An overlaid sidebar floats above the sheet and keeps its own square edge.
-        let sheet_left = match overlay {
-            true => 0.,
-            false => beside(left, left_breadth),
-        };
-        let sheet_right = beside(right, right_breadth);
+        // A sidebar mid-drag rounds the sheet as it will once the drag lands, not every
+        // intermediate width. An overlaid sidebar floats above the sheet and keeps its own
+        // square edge.
+        let sheet_left = f32::from(left_rest > Pixels::ZERO);
+        let sheet_right = f32::from(right_rest > Pixels::ZERO);
         Chrome::set_sheet(sheet_left, sheet_right, underlap, cx);
         let (corners, edges) = Chrome::sheet_shape(sheet_left, sheet_right, underlap, cx);
         // A cached view is laid out from the style given here and its own root
@@ -264,8 +263,9 @@ impl Render for Workspace {
         // flow at a width this knows: an overlaid sidebar places itself, and a
         // closed one hides itself and takes no space at all.
         let sidebar_width = self.sidebar.read(cx).occupied_width();
-        let animating = self.sidebar.read(cx).is_animating();
-        let right_animating = self.sidebar_right.read(cx).is_animating(window);
+        let animating = self.sidebar.read(cx).is_animating() || self.sidebar.read(cx).dragging();
+        let right_animating =
+            self.sidebar_right.read(cx).is_animating(window) || self.sidebar_right.read(cx).dragging();
         // 动画期间宽度逐帧变化，缓存元素会锁死首帧宽度，因此这期间不缓存。
         let sidebar = match overlay || animating || sidebar_width == gpui::Pixels::ZERO {
             true => self.sidebar.clone().into_any_element(),

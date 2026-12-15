@@ -105,11 +105,7 @@ pub(crate) struct SidebarLeft {
     narrow: bool,
     cramped: bool,
     forced: Option<bool>,
-    /// The width and fold an edge drag started from, which a drag that closes the sidebar
-    /// puts back so it reopens the way it was.
-    grabbed: Option<(Pixels, bool)>,
-    /// Whether an edge drag is held below half the rail, which closes the sidebar on release.
-    closing: bool,
+    resize: super::SidebarResize,
     pinned_open: bool,
     dropping: bool,
     drop_gap: Option<usize>,
@@ -168,8 +164,7 @@ impl SidebarLeft {
             narrow: false,
             forced: None,
             cramped: false,
-            grabbed: None,
-            closing: false,
+            resize: Default::default(),
             pinned_open,
             dropping: false,
             drop_gap: None,
@@ -205,6 +200,11 @@ impl SidebarLeft {
         self.motion.amount(std::time::Instant::now())
     }
 
+    /// Whether an edge drag or a snap glide is moving the panel right now.
+    pub(crate) fn dragging(&self) -> bool {
+        self.resize.drag.is_some()
+    }
+
     pub(crate) fn is_animating(&self) -> bool {
         self.motion.is_animating(std::time::Instant::now())
     }
@@ -214,7 +214,7 @@ impl SidebarLeft {
     }
 
     pub fn overlays(&self) -> bool {
-        self.cramped && self.is_open()
+        self.cramped && (self.is_open() || self.resize.shown > Pixels::ZERO)
     }
 
     /// Whether the window has folded a full sidebar onto the rail by itself. An overlaid one
@@ -223,16 +223,21 @@ impl SidebarLeft {
         self.narrow && !self.cramped
     }
 
-    /// Whether the sidebar is drawn as the rail, by choice or because the window is narrow.
+    /// Whether the sidebar is drawn as the rail, which it is whenever its current width is
+    /// below halfway between the rail and the minimum, partway through a slide or drag too.
     fn folded(&self) -> bool {
-        self.rail || self.squeezed()
+        self.breadth() < (self.rail_width + MIN_WIDTH) / 2.
     }
 
     fn breadth(&self) -> Pixels {
-        match (self.closing, self.folded()) {
-            (true, _) => Pixels::ZERO,
-            (false, true) => self.rail_width,
-            (false, false) => self.width,
+        self.resize.panel.unwrap_or_else(|| self.rest_width())
+    }
+
+    /// The width the sidebar settles at once no drag or slide moves it.
+    fn rest_width(&self) -> Pixels {
+        match self.rail || self.squeezed() {
+            true => self.rail_width,
+            false => self.width,
         }
     }
 
@@ -244,7 +249,7 @@ impl SidebarLeft {
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
-        if !self.overlays() {
+        if !(self.cramped && self.is_open()) {
             return;
         }
         self.forced = Some(false);
@@ -253,8 +258,11 @@ impl SidebarLeft {
 
     pub fn occupied_width(&self) -> Pixels {
         let amount = self.amount();
-        match amount > 0. && !self.overlays() {
-            true => self.breadth() * amount,
+        match self.is_open() && !self.overlays() {
+            true => self
+                .resize
+                .panel
+                .unwrap_or_else(|| self.rest_width() * amount),
             false => Pixels::ZERO,
         }
     }
@@ -262,7 +270,7 @@ impl SidebarLeft {
     /// The width this sidebar occupies once its current open or fold state has landed.
     pub(crate) fn settled_breadth(&self) -> Pixels {
         match self.is_open() {
-            true => self.breadth(),
+            true => self.rest_width(),
             false => Pixels::ZERO,
         }
     }
@@ -312,41 +320,37 @@ impl SidebarLeft {
         cx.refresh_windows();
     }
 
-    /// Follows a drag of the edge. Below half the rail the sidebar shrinks to nothing but keeps
-    /// its edge, so the drag can still bring it back, and it closes once the drag lets go.
-    /// Otherwise it folds to the rail below halfway between the rail and `MIN_WIDTH` and
-    /// unfolds above it, except while the window holds the sidebar on the rail.
-    fn resize(&mut self, width: Pixels, cx: &mut Context<Self>) {
-        self.grabbed.get_or_insert((self.width, self.rail));
-        self.closing = width < self.rail_width / 2.;
-        if !self.closing && !self.squeezed() {
-            let rail = width < (self.rail_width + MIN_WIDTH) / 2.;
-            if !rail {
-                self.width = width.max(MIN_WIDTH);
-            }
-            self.rail = rail;
-            self.persist(cx);
+    /// Takes the width the workspace shows this frame, so the sidebar keeps drawing until a
+    /// slide or drag is over.
+    pub(crate) fn present(&mut self, shown: Pixels, target: Pixels, cx: &mut Context<Self>) {
+        if self.resize.present(shown, target, Pixels::ZERO) {
+            cx.notify();
         }
-        cx.notify();
     }
 
-    /// Ends an edge drag. One let go of below half the rail closes the sidebar with the width
-    /// and fold the drag started from, so the toggle reopens it as it was. Runs inside a render,
-    /// so it asks for a window refresh for the title bar's toggle to follow.
-    fn settle(&mut self, cx: &mut Context<Self>) {
-        let grabbed = self.grabbed.take();
-        if !std::mem::take(&mut self.closing) {
+    /// Ends an edge drag. One let go of at zero closes the sidebar and keeps the saved width and
+    /// fold, so the toggle reopens it as it was. Runs inside a render, so it asks for a window
+    /// refresh for the title bar's toggle to follow.
+    pub(crate) fn settle(&mut self, cx: &mut Context<Self>) {
+        let Some(width) = self.resize.drag.take() else {
             return;
-        }
-        if let Some((width, rail)) = grabbed {
-            self.width = width;
-            self.rail = rail;
-        }
-        match self.cramped {
-            true => self.forced = Some(false),
-            false => self.open = false,
+        };
+        self.resize.glide = None;
+        if width == Pixels::ZERO {
+            // The drag already drew the sidebar shut, so nothing is left to slide out.
+            self.motion = SidebarMotion::settled(false);
+            match self.cramped {
+                true => self.forced = Some(false),
+                false => self.open = false,
+            }
+        } else if !self.squeezed() {
+            self.rail = width == self.rail_width;
+            if !self.rail {
+                self.width = width;
+            }
         }
         self.persist(cx);
+        cx.notify();
         cx.refresh_windows();
     }
 
@@ -949,7 +953,21 @@ impl Render for SidebarLeft {
         if self.motion.is_animating(now) {
             window.request_animation_frame();
         }
-        let animated_width = self.breadth() * amount;
+        // A drag draws at the width the grip holds, gliding across each snap midpoint, and the
+        // workspace follows that same width so the page gives way as it goes.
+        let dragged = self.resize.drawn(now);
+        if self.resize.gliding() {
+            window.request_animation_frame();
+        }
+        let animated_width = match dragged {
+            Some(width) => width,
+            None => self.rest_width() * amount,
+        };
+        let target_width = match dragged {
+            Some(_) => self.resize.drag.unwrap_or(animated_width),
+            None => self.rest_width() * amount,
+        };
+        self.present(animated_width, target_width, cx);
         let theme = *cx.theme();
         let sidebar_bg = theme.sidebar;
         let sidebar_border = theme.sidebar_border;
@@ -962,13 +980,19 @@ impl Render for SidebarLeft {
             self.drop_into = None;
             self.settle(cx);
         }
-        let closing = self.closing;
 
         let mut rows = self.navigation(cx);
         rows.extend(self.pins(window, cx));
 
         let overlaid = self.overlays();
         let rail = self.folded();
+        // Fade through the layout change using the live width, so reversing the grip reverses
+        // the fade too.
+        let fold = match self.rail_width > Pixels::ZERO {
+            true => ((MIN_WIDTH - self.breadth()) / (MIN_WIDTH - self.rail_width)).clamp(0., 1.),
+            false => 0.,
+        };
+        let fold_opacity = 0.25 + 0.75 * (1. - 2. * fold).abs();
         self.scrollbar
             .update(cx, |scrollbar, cx| scrollbar.set_passive(rail, cx));
         // The edge drags past the rail to zero, so a drag can close the sidebar.
@@ -979,7 +1003,15 @@ impl Render for SidebarLeft {
             .reach(self.ceiling(window, cx))
             .grip_above(super::Chrome::bottom(cx))
             .clears_scrollbar(!rail)
-            .on_resize(cx.listener(|this, width: &Pixels, _, cx| this.resize(*width, cx)))
+            .on_resize(cx.listener(|this, width: &Pixels, _, cx| {
+                let width = match this.squeezed() {
+                    true => (*width).min(this.rail_width),
+                    false => *width,
+                };
+                this.resize
+                    .drag_to(width, this.rest_width(), this.rail_width, MIN_WIDTH);
+                cx.notify();
+            }))
             .on_drag_move(cx.listener(|this, _: &DragMoveEvent<DraggedPin>, _, cx| {
                 if this.dropping {
                     return;
@@ -1010,16 +1042,15 @@ impl Render for SidebarLeft {
             }))
             // [wisp] 收起动画期间不能藏面板：hidden 一旦生效，收起瞬间内容就消失，
             // 只剩外层占位宽度在缩。等动画落定（amount 已到 0）再藏。
-            .when(!self.is_open() && !self.motion.is_animating(now), |this| {
-                this.hidden()
-            })
+            .when(
+                !self.is_open() && !self.motion.is_animating(now) && self.resize.shown == Pixels::ZERO,
+                |this| this.hidden(),
+            )
             .bg(sidebar_bg)
             .border_color(match overlaid {
                 true => sidebar_border,
                 false => gpui::transparent_black(),
             })
-            // A sidebar dragged shut keeps only its edge until the drag lets go.
-            .when(closing, |this| this.border_r_0())
             .when(overlaid, |this| {
                 this.occlude().absolute().left_0().top_0().bottom_0()
             })
@@ -1028,7 +1059,6 @@ impl Render for SidebarLeft {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .when(closing, |this| this.hidden())
                     .child(
                         Scroller::new("sidebar-left-rows", &self.scrollbar)
                             .bottom_inset(super::Chrome::bottom(cx))
@@ -1049,12 +1079,18 @@ impl Render for SidebarLeft {
                                     .pt(theme.metrics.pad)
                                     .pb_3()
                                     .map(|column| match rail {
-                                        true => column.px_2(),
+                                        true => column.px(
+                                            window.rem_size() * RAIL_INSET
+                                                + (self.breadth() - self.rail_width) / 2.,
+                                        ),
                                         false => column.px_3(),
                                     })
                                     // Leave the last row somewhere to go, clear of the
                                     // button that floats over the bottom.
                                     .pb(ui::perch_room(cx))
+                                    .when(fold_opacity < 1., |column| {
+                                        column.opacity(fold_opacity)
+                                    })
                                     .children(rows),
                             ),
                     )

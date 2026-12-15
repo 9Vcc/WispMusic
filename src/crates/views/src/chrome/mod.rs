@@ -79,6 +79,82 @@ pub(crate) fn section_label(key: &'static str, index: usize, cx: &App) -> gpui::
         .child(eyebrow(i18n::lookup(key, None), cx))
 }
 
+/// The edge drag and slide state of one sidebar. A drag snaps to closed, to the icon rail
+/// when there is one, or to any width from the minimum up.
+#[derive(Default)]
+struct SidebarResize {
+    /// The snapped width the held grip asks for. It is cleared when the drag ends and the
+    /// sidebar saves it.
+    drag: Option<Pixels>,
+    /// The width the panel lays out at while a drag or slide moves it, so the workspace
+    /// follows it. It is cleared at rest.
+    panel: Option<Pixels>,
+    /// How wide the workspace showed the sidebar on the last frame.
+    shown: Pixels,
+    /// How many slides a toggle or a snap has started.
+    slides: usize,
+    /// Where the last snap started and the width the grip held when it crossed, which the
+    /// panel glides from so a snap springs across the midpoint instead of jumping.
+    glide: Option<(Pixels, std::time::Instant)>,
+}
+
+/// How long a snap glides from the width held to the one it landed on.
+const SNAP_SPAN: std::time::Duration = std::time::Duration::from_millis(120);
+
+impl SidebarResize {
+    /// Snaps the grip at `width` and starts a slide when the snap crosses a midpoint. Widths
+    /// above the minimum follow the pointer without a slide.
+    fn drag_to(&mut self, width: Pixels, rest: Pixels, rail: Pixels, minimum: Pixels) {
+        let target = if width < rail / 2. {
+            Pixels::ZERO
+        } else if width < (rail + minimum) / 2. {
+            rail
+        } else {
+            width.max(minimum)
+        };
+        if self.drag.unwrap_or(rest).min(minimum) != target.min(minimum) {
+            self.slides += 1;
+            let from = self.drag.unwrap_or(self.shown);
+            if from != target {
+                self.glide = Some((from, std::time::Instant::now()));
+            }
+        }
+        self.drag = Some(target);
+    }
+
+    /// The width the grip draws at now: the snapped target while a drag holds, gliding from
+    /// the width held when the snap crossed a midpoint.
+    fn drawn(&mut self, now: std::time::Instant) -> Option<Pixels> {
+        let target = self.drag?;
+        let Some((from, started)) = self.glide else {
+            return Some(target);
+        };
+        let progress = (now.saturating_duration_since(started).as_secs_f32()
+            / SNAP_SPAN.as_secs_f32())
+        .clamp(0., 1.);
+        if progress >= 1. {
+            self.glide = None;
+            return Some(target);
+        }
+        Some(from + (target - from) * ui::ease_in_out_cubic(progress))
+    }
+
+    /// Whether a snap is still gliding towards where the grip holds.
+    fn gliding(&self) -> bool {
+        self.glide.is_some()
+    }
+
+    /// Records the width the workspace shows this frame and answers whether the panel has to
+    /// redraw.
+    fn present(&mut self, shown: Pixels, target: Pixels, minimum: Pixels) -> bool {
+        let previous = (self.panel, self.shown > Pixels::ZERO);
+        let moving = self.drag.is_some() || (self.panel.is_some() && shown != target);
+        self.panel = moving.then(|| shown.max(minimum));
+        self.shown = shown;
+        previous != (self.panel, shown > Pixels::ZERO)
+    }
+}
+
 pub(crate) fn cap(min: Pixels, max: Pixels, keep: Pixels, window: &Window) -> Pixels {
     let room = window.viewport_size().width - keep;
     max.min(room.max(min))
@@ -340,7 +416,56 @@ mod tests {
     use gpui::px;
     use state::PageWidth;
 
-    use super::page_fit;
+    use super::{SidebarResize, page_fit};
+
+    #[test]
+    fn the_grip_springs_across_each_midpoint_before_release() {
+        let mut resize = SidebarResize::default();
+        let (rail, full) = (px(60.), px(160.));
+        for (width, target, slides) in [
+            (200., 200., 0),
+            (120., 160., 0),
+            (109., 60., 1),
+            (31., 60., 1),
+            (29., 0., 2),
+            (0., 0., 2),
+            (30., 60., 3),
+            (110., 160., 4),
+        ] {
+            resize.drag_to(px(width), full, rail, full);
+            assert_eq!((resize.drag, resize.slides), (Some(px(target)), slides));
+        }
+    }
+
+    #[test]
+    fn a_panel_without_a_rail_slides_shut_at_its_minimum_width() {
+        let mut resize = SidebarResize::default();
+        let full = px(240.);
+        resize.drag_to(px(119.), full, px(0.), full);
+        assert_eq!(resize.drag, Some(px(0.)));
+        resize.present(px(90.), px(0.), full);
+        assert_eq!(resize.panel, Some(full));
+        resize.drag = None;
+        resize.present(px(8.), px(0.), full);
+        assert_eq!(resize.panel, Some(full));
+        resize.present(px(0.), px(0.), full);
+        assert_eq!(resize.panel, None);
+    }
+
+    #[test]
+    fn a_snap_glides_from_the_width_the_grip_held() {
+        let mut resize = SidebarResize::default();
+        let (rail, minimum) = (px(60.), px(160.));
+        resize.drag_to(px(200.), px(200.), rail, minimum);
+        assert_eq!(resize.drawn(std::time::Instant::now()), Some(px(200.)));
+        // crossing below the unfold midpoint snaps to the rail, gliding from where the grip was
+        resize.present(px(120.), px(120.), minimum);
+        resize.drag_to(px(100.), px(200.), rail, minimum);
+        assert_eq!(resize.drag, Some(px(60.)));
+        let gliding = resize.drawn(std::time::Instant::now()).unwrap();
+        assert!(px(60.) <= gliding && gliding <= px(200.), "{gliding:?}");
+        assert!(resize.gliding() || gliding == px(60.));
+    }
 
     #[test]
     fn centred_pages_stop_at_the_page_width_on_a_wide_window() {

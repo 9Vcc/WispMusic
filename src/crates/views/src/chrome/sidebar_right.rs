@@ -23,6 +23,7 @@ pub(crate) struct SidebarRight {
     width: Pixels,
     open: bool,
     motion: SidebarMotion,
+    resize: super::SidebarResize,
     tab: SideTab,
     /// The entrance of the tab the open sidebar just switched to, the one a page makes as the
     /// listener moves to it, while it plays.
@@ -73,6 +74,7 @@ impl SidebarRight {
             width,
             open,
             motion: SidebarMotion::settled(open),
+            resize: Default::default(),
             tab,
             entrance: None,
         }
@@ -93,8 +95,16 @@ impl SidebarRight {
     pub(crate) fn occupied_width(&self, window: &Window) -> Pixels {
         match Self::available(window) {
             false => Pixels::ZERO,
-            true => self.width * self.motion.amount(std::time::Instant::now()),
+            true => self
+                .resize
+                .panel
+                .unwrap_or_else(|| self.width * self.motion.amount(std::time::Instant::now())),
         }
+    }
+
+    /// Whether an edge drag or a snap glide is moving the panel right now.
+    pub(crate) fn dragging(&self) -> bool {
+        self.resize.drag.is_some()
     }
 
     pub(crate) fn is_animating(&self, window: &Window) -> bool {
@@ -115,8 +125,34 @@ impl SidebarRight {
     pub(crate) fn reserved_width(&self) -> Pixels {
         match self.open {
             false => Pixels::ZERO,
-            true => self.width,
+            true => self.resize.drag.unwrap_or(self.width),
         }
+    }
+
+    /// Takes the width the workspace shows this frame, so the sidebar keeps drawing until a
+    /// slide or drag is over.
+    pub(crate) fn present(&mut self, shown: Pixels, target: Pixels, cx: &mut Context<Self>) {
+        if self.resize.present(shown, target, Pixels::ZERO) {
+            cx.notify();
+        }
+    }
+
+    /// Ends an edge drag. One let go of at zero closes the sidebar and keeps its saved width,
+    /// and any other width is saved.
+    pub(crate) fn settle(&mut self, cx: &mut Context<Self>) {
+        let Some(width) = self.resize.drag.take() else {
+            return;
+        };
+        self.resize.glide = None;
+        if width == Pixels::ZERO {
+            self.motion = SidebarMotion::settled(false);
+            self.close(cx);
+        } else {
+            self.width = width;
+            self.persist(cx);
+            cx.notify();
+        }
+        cx.refresh_windows();
     }
 
     pub(crate) fn toggle(&mut self, cx: &mut Context<Self>) {
@@ -211,7 +247,21 @@ impl Render for SidebarRight {
         if self.motion.is_animating(now) {
             window.request_animation_frame();
         }
-        let animated_width = self.width * amount;
+        // A drag draws at the width the grip holds, gliding across each snap midpoint, and the
+        // workspace follows that same width so the page gives way as it goes.
+        let dragged = self.resize.drawn(now);
+        if self.resize.gliding() {
+            window.request_animation_frame();
+        }
+        let animated_width = match dragged {
+            Some(width) => width,
+            None => self.width * amount,
+        };
+        let target_width = match dragged {
+            Some(_) => self.resize.drag.unwrap_or(animated_width),
+            None => self.width * amount,
+        };
+        self.present(animated_width, target_width, cx);
         if amount <= 0. || !Self::available(window) {
             return div().into_any_element();
         }
@@ -235,12 +285,12 @@ impl Render for SidebarRight {
         let panel = Panel::new("sidebar-right", Side::Right, animated_width)
             .w(animated_width)
             .opacity(amount)
-            .limits(MIN_WIDTH, MAX_WIDTH)
+            .limits(Pixels::ZERO, MAX_WIDTH)
             .reach(super::cap(MIN_WIDTH, MAX_WIDTH, MIN_CONTENT, window))
             .grip_above(super::Chrome::bottom(cx))
             .on_resize(cx.listener(|this, width: &Pixels, _, cx| {
-                this.width = *width;
-                this.persist(cx);
+                this.resize
+                    .drag_to(*width, this.width, Pixels::ZERO, MIN_WIDTH);
                 cx.notify();
             }))
             .bg(theme.sidebar)
