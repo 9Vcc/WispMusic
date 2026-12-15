@@ -1,5 +1,6 @@
 use super::*;
 use super::words::{LetterLook, Lettering, Words};
+use unicode_segmentation::UnicodeSegmentation as _;
 use std::time::Duration;
 
 use gpui::AnyElement;
@@ -411,7 +412,7 @@ fn risen_row(
         let word = word_of(cells[first].1);
         let count = cells[first..]
             .iter()
-            .take_while(|&&(_, fragment)| word_of(fragment) == word)
+            .take_while(|&&(_, fragment, _)| word_of(fragment) == word)
             .count();
         syllables.push((word, first, count));
         first += count;
@@ -427,19 +428,20 @@ fn risen_row(
             .take_while(|&(&(_, next, _), &(_, _, _))| {
                 let left = plan
                     .fragments
-                    .get(cells[next - 1].1)
+                    .get(cells[next - 1].2)
                     .map_or("", |text| text.as_ref());
                 let right = plan
                     .fragments
                     .get(cells[next].1)
                     .map_or("", |text| text.as_ref());
-                !separable(left, right)
+                word_of(cells[next - 1].2) == word_of(cells[next].1) || !separable(left, right)
             })
             .count();
         let group = &syllables[at..=at + joined];
         let (first_word, first_cell, _) = group[0];
-        let (last_word, last_cell, last_count) = group[group.len() - 1];
+        let (_, last_cell, last_count) = group[group.len() - 1];
         let cells_end = last_cell + last_count;
+        let last_word = word_of(cells[cells_end - 1].2);
         let count = cells_end - first_cell;
         let from = cells[first_cell].0 * sung.fit;
         let end = cells
@@ -747,7 +749,7 @@ pub(super) fn swelling(
     SWELL * weight * grow * (1. - settle)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct Reveal {
     shown: bool,
     width: Option<Pixels>,
@@ -1250,8 +1252,8 @@ pub(super) fn plain_lyrics_fragments(line: &str) -> Vec<String> {
     fragments
 }
 
-// everything a line needs to lay out and light up, measured once per width
-#[derive(Clone)]
+/// Everything a line needs to lay out and light up, measured once per width.
+#[derive(Clone, Default)]
 pub(super) struct Wrapped {
     pub(super) fragments: Vec<SharedString>,
     pub(super) spoken: Vec<usize>,
@@ -1262,12 +1264,30 @@ pub(super) struct Wrapped {
     /// Whether the line reads right to left, which sets the side its karaoke fill starts from.
     pub(super) rtl: bool,
     /// Where each row may be cut for its letters to rise on their own, as the offset of every
-    /// letter from the row's reading start and the fragment it belongs to. A right-to-left row
-    /// is cut only between fragments, since its letters are not measured one by one.
-    pub(super) cells: Vec<Vec<(Pixels, usize)>>,
-    /// The text of every cell in `cells`, a letter with its combining marks or, in a
+    /// letter from the row's reading start and the first and last fragment it spans. A letter
+    /// spans two fragments when one glyph joins syllables timed apart, and it is timed by the
+    /// last. A right-to-left row is cut only between fragments, since its letters are not
+    /// measured one by one.
+    pub(super) cells: Vec<Vec<(Pixels, usize, usize)>>,
+    /// The text of every cell in `cells`, a cluster the shaper draws as one letter or, in a
     /// right-to-left row, a whole fragment.
     pub(super) letters: Vec<Vec<SharedString>>,
+}
+
+impl Wrapped {
+    /// The fragments of `parts` and the word each is spoken in, not yet measured or broken into
+    /// rows.
+    fn unmeasured(parts: &[(String, usize)], rtl: bool) -> Self {
+        Self {
+            fragments: parts
+                .iter()
+                .map(|(text, _)| SharedString::from(text.clone()))
+                .collect(),
+            spoken: parts.iter().map(|(_, word)| *word).collect(),
+            rtl,
+            ..Self::default()
+        }
+    }
 }
 
 pub(super) fn lyrics_wrap_rows(
@@ -1282,11 +1302,6 @@ pub(super) fn lyrics_wrap_rows(
 
     let mut style = window.text_style();
     style.font_weight = FontWeight::NORMAL;
-    let fragments = parts
-        .iter()
-        .map(|(text, _)| SharedString::from(text.clone()))
-        .collect::<Vec<_>>();
-    let spoken = parts.iter().map(|(_, word)| *word).collect::<Vec<_>>();
     // one shaped line per verse rather than one per fragment: a line of wide
     // characters is a shaping call each otherwise, and the widths that come back
     // this way also carry the kerning across a boundary
@@ -1296,7 +1311,7 @@ pub(super) fn lyrics_wrap_rows(
             .map(|(text, _)| text.as_str())
             .collect::<String>(),
     );
-    let rtl = right_to_left(&whole);
+    let plan = Wrapped::unmeasured(parts, right_to_left(&whole));
     let (widths, marks) = match has_right_to_left(&whole) {
         // right-to-left text sits left of what follows it, so positions along the shaped line no
         // longer measure a fragment: each is shaped on its own instead, and cut only at its ends
@@ -1322,7 +1337,26 @@ pub(super) fn lyrics_wrap_rows(
                 .flat_map(|run| &run.glyphs)
                 .map(|glyph| (glyph.index, glyph.position.x))
                 .collect::<Vec<_>>();
-            let x = |index: usize| glyph_start(&glyphs, index, shaped.len, shaped.width);
+            let ltr = Shaped::Ltr(&shaped.text, glyphs, shaped.width);
+            return Some(wrap_rows(plan, parts, ltr, width));
+        }
+    };
+    Some(wrap_rows(plan, parts, Shaped::Rtl(widths, marks), width))
+}
+
+/// Pre-measured RTL fragments or a shaped LTR line passed to `wrap_rows`.
+enum Shaped<'a> {
+    Rtl(Vec<Pixels>, Vec<Vec<Pixels>>),
+    Ltr(&'a str, Vec<(usize, Pixels)>, Pixels),
+}
+
+/// Breaks shaped fragments into rows and joins characters that share a glyph within a word.
+fn wrap_rows(plan: Wrapped, parts: &[(String, usize)], line: Shaped<'_>, width: Pixels) -> Wrapped {
+    let (widths, marks) = match line {
+        Shaped::Rtl(widths, marks) => (widths, marks),
+        Shaped::Ltr(whole, mut glyphs, line_width) => {
+            group_graphemes(whole, &mut glyphs, line_width);
+            let x = |index: usize| glyph_start(&glyphs, index, whole.len(), line_width);
             let mut widths = Vec::with_capacity(parts.len());
             let mut marks = Vec::with_capacity(parts.len());
             let mut at = 0;
@@ -1341,13 +1375,14 @@ pub(super) fn lyrics_wrap_rows(
             (widths, marks)
         }
     };
-    let breaks = fragments
+    let breaks = plan
+        .fragments
         .iter()
         .enumerate()
         .map(|(index, fragment)| match index.checked_sub(1) {
             Some(previous) => {
-                separable(&fragments[previous], fragment)
-                    || hyphen_joins(&fragments[previous], fragment)
+                separable(&plan.fragments[previous], fragment)
+                    || hyphen_joins(&plan.fragments[previous], fragment)
             }
             None => true,
         })
@@ -1356,19 +1391,18 @@ pub(super) fn lyrics_wrap_rows(
     let text = rows
         .iter()
         .map(|row| {
-            SharedString::from(parts[row.clone()].iter().fold(
-                String::new(),
-                |mut whole, (piece, _)| {
-                    whole.push_str(piece);
-                    whole
-                },
-            ))
+            SharedString::from(
+                parts[row.clone()]
+                    .iter()
+                    .map(|(piece, _)| piece.as_str())
+                    .collect::<String>(),
+            )
         })
         .collect::<Vec<_>>();
     let (cells, letters) = rows
         .iter()
         .map(|row| {
-            let mut cells: Vec<(Pixels, usize)> = Vec::new();
+            let mut cells: Vec<(Pixels, usize, usize)> = Vec::new();
             let mut letters: Vec<String> = Vec::new();
             let mut offset = px(0.);
             for index in row.clone() {
@@ -1385,12 +1419,14 @@ pub(super) fn lyrics_wrap_rows(
                         ..starts.get(piece + 1).copied().unwrap_or(text.len());
                     let letter = text.get(bytes).unwrap_or_default();
                     // a combining mark has no width of its own and stays with its letter
-                    match (cells.last(), letters.last_mut()) {
-                        (Some(&(last, _)), Some(previous)) if at <= last => {
-                            previous.push_str(letter)
+                    let same = |end: usize| end == index || !separable(&parts[end].0, text);
+                    match (cells.last_mut(), letters.last_mut()) {
+                        (Some((last, _, end)), Some(previous)) if at <= *last && same(*end) => {
+                            *end = index;
+                            previous.push_str(letter);
                         }
                         _ => {
-                            cells.push((at, index));
+                            cells.push((at, index, index));
                             letters.push(letter.to_owned());
                         }
                     }
@@ -1405,17 +1441,58 @@ pub(super) fn lyrics_wrap_rows(
         })
         .unzip::<_, _, Vec<_>, Vec<_>>();
 
-    Some(Wrapped {
-        rtl,
+    Wrapped {
         cells,
         letters,
-        spans: word_spans(&spoken, &widths),
-        fragments,
-        spoken,
+        spans: word_spans(&plan.spoken, &widths),
         rows,
         widths,
         text,
-    })
+        ..plan
+    }
+}
+
+/// Groups shaped LTR glyphs into monotonic grapheme clusters, splitting stray marks off spaces.
+fn group_graphemes(text: &str, glyphs: &mut Vec<(usize, Pixels)>, width: Pixels) {
+    if text.is_ascii() {
+        return;
+    }
+    let shaped: std::collections::HashSet<_> = glyphs.iter().map(|g| g.0).collect();
+    let (mut starts, mut stray, mut after_space) = (Vec::new(), Vec::new(), false);
+    for (start, grapheme) in text.grapheme_indices(true) {
+        let spaces = grapheme.len() - grapheme.trim_start().len();
+        if start == 0 || after_space || spaces > 0 || shaped.contains(&start) {
+            starts.push(start);
+        }
+        if spaces > 0 && spaces < grapheme.len() {
+            starts.push(start + spaces);
+            stray.push(start + spaces);
+        }
+        after_space = grapheme.ends_with(char::is_whitespace);
+    }
+    let mut groups: Vec<(usize, usize, Pixels)> = Vec::new();
+    for (index, x) in glyphs.drain(..) {
+        let mut first = starts[starts.partition_point(|&start| start <= index) - 1];
+        let (mut last, mut left_x) = (first, x);
+        while let Some((left, right, px)) = groups.pop_if(|&mut (_, right, _)| right >= first) {
+            (first, last, left_x) = (first.min(left), last.max(right), px);
+        }
+        groups.push((first, last, left_x));
+    }
+    glyphs.extend(groups.into_iter().map(|(first, _, x)| (first, x)));
+    for index in stray {
+        let at = glyphs.partition_point(|&(start, _)| start < index);
+        let next = |i| glyphs.get(i).map_or(width, |&(_, x)| x);
+        if glyphs.get(at).is_none_or(|&(start, _)| start != index) {
+            glyphs.insert(at, (index, next(at)));
+        } else if at > 0 && glyphs[at].1 <= glyphs[at - 1].1 {
+            glyphs[at].1 = next(at + 1);
+        }
+    }
+    glyphs.iter_mut().rev().fold(width, |right, (_, x)| {
+        *x = right.min(*x);
+        *x
+    });
 }
 
 /// Where the glyph that draws the letter at byte `index` of a left-to-right line starts, given
@@ -1999,12 +2076,14 @@ mod tests {
     use ui::Springs;
 
     use super::{
-        Mark, QueuePosition, Sections, Slot, active_lyrics_row, anchored_lyrics_offset,
-        approach, background_line_singing, breath_weight, glyph_start, joins_across_clusters,
-        karaoke_fragments, karaoke_tail, karaoke_window, lag_spring, line_has_passed, line_row,
-        lyric_row_count, lyric_row_spring, lyric_scroll_spring, plain_lyrics_fragments,
-        primary_karaoke_fade, primary_karaoke_visible, secondary_karaoke_visible, word_pieces,
-        wrap_fragment_widths,
+        Mark, QueuePosition, Sections, Slot, Wrapped, active_lyrics_row, anchored_lyrics_offset,
+        approach, background_line_singing, breath_weight, glyph_start, group_graphemes,
+        joins_across_clusters, karaoke_fragments, karaoke_parts, karaoke_tail, karaoke_window,
+        lag_spring,
+        line_has_passed, line_row, lyric_row_count, lyric_row_spring, lyric_scroll_spring,
+        lyrics_parts, plain_lyrics_fragments, primary_karaoke_fade, primary_karaoke_visible,
+        risen_row, secondary_karaoke_visible, spoken_units, word_pieces, wrap_fragment_widths,
+        wrap_rows,
     };
     use gpui::px;
     use ui::Motion;
@@ -2284,6 +2363,133 @@ mod tests {
 
         assert_eq!(fragments.concat(), "Ладони полны слёзок, но время");
         assert_eq!(fragments, ["Ладони ", "полны ", "слёзок, ", "но ", "время"]);
+    }
+
+    fn wrap_ltr(parts: &[(String, usize)], glyphs: &[(usize, f32)], w: (f32, f32)) -> Wrapped {
+        let whole: String = parts.iter().map(|(s, _)| s.as_str()).collect();
+        let glyphs = glyphs.iter().map(|&(i, x)| (i, px(x))).collect();
+        let line = super::Shaped::Ltr(&whole, glyphs, px(w.0));
+        wrap_rows(Wrapped::unmeasured(parts, false), parts, line, px(w.1))
+    }
+
+    fn row_word_spans(plan: &Wrapped, unit: &dyn Fn(usize) -> usize) -> Vec<(usize, usize)> {
+        let spans = std::cell::RefCell::new(Vec::new());
+        let sung = super::Sung {
+            karaoke: true,
+            lane: px(0.),
+            scripts: None,
+            theme: ui::Theme::dark(),
+            karaoke_tint: gpui::black(),
+            rise: px(0.),
+            rise_steps: 1.,
+            swell: false,
+            off_grid: false,
+            glow: false,
+            pace: 0.,
+            fit: 1.,
+            size: px(16.),
+            verse: px(16.),
+            mirrored: false,
+        };
+        let letters = super::Letters {
+            rise: &|_, _| 0.,
+            glow: &|first, last| {
+                spans.borrow_mut().push((first, last));
+                0.
+            },
+            swell: &|_, _, _, _| 0.,
+            swells: &|_, _| false,
+            unit,
+        };
+        let reveal = super::Reveal::default();
+        let _ = risen_row(plan, 0, reveal, &|_| gpui::div(), letters, &sung, None);
+        spans.into_inner()
+    }
+
+    #[test]
+    fn karaoke_groups_shaped_grapheme_clusters() {
+        // Hindi matras, CoreText Indic reordering, ligated conjuncts, and overlapping clusters.
+        for (text, idx, expected) in [
+            ("க்ஷா", &[0, 9][..], &[0, 0][..]),
+            ("किकाक्षी", &[3, 0, 6, 9, 12, 21], &[0, 0, 6, 6, 12, 12]),
+            ("ਤੇ ਪ੍ਰਿਯ", &[0, 3, 6, 16, 7, 19], &[0, 0, 6, 7, 7, 19]),
+            ("ಅಧರ್ಮ", &[0, 3, 12, 6], &[0, 3, 6, 6]),
+            ("அக்ஷே", &[0, 12, 3], &[0, 3, 3]),
+            ("අප්‍රෙ", &[0, 15, 3], &[0, 3, 3]),
+            ("कार्तिक", &[0, 3, 15, 12, 6, 18], &[0, 0, 6, 6, 6, 18]),
+            ("ਪ੍ਰੇਮ", &[0, 9, 12], &[0, 0, 12]),
+            ("ಪ್ರೇಮ", &[0, 3, 9, 12], &[0, 0, 0, 12]),
+            ("ප්‍රාණ", &[0, 12, 15], &[0, 0, 15]),
+            (
+                "ಸ್ವಾತಂತ್ರ್ಯ",
+                &[0, 3, 12, 15, 18, 21, 27],
+                &[0, 0, 12, 12, 18, 18, 18],
+            ),
+            ("aéêë", &[0, 3, 1, 5, 3], &[0, 1, 1, 1, 1]),
+        ] {
+            let mut g = (0..).zip(idx).map(|(k, &i)| (i, px(k as f32))).collect();
+            group_graphemes(text, &mut g, px(idx.len() as f32));
+            let at = |k| g[g.partition_point(|&(_, x)| x <= px(k as f32)) - 1].0;
+            let got: Vec<_> = (0..idx.len()).map(at).collect();
+            assert_eq!(got, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_ligature_keeps_the_timing_of_its_last_fragment() {
+        let ms = Duration::from_millis;
+        let words = [(0, 200, "नज़्"), (1000, 2500, "में")].map(|(s, e, t)| LyricsWord {
+            start: ms(s),
+            end: ms(e),
+            text: t.to_owned(),
+            real_timed: false,
+        });
+        let parts = karaoke_parts("नज़्में", &words);
+        let windows = [0, 1].map(|w| karaoke_window(Duration::ZERO, &words, w));
+        for final_glyph in [15, 18] {
+            let g = [(0, 0.), (3, 10.), (12, 20.), (final_glyph, 30.)];
+            let plan = wrap_ltr(&parts, &g, (40., 80.));
+            let (units, moments) = spoken_units(&plan, &windows);
+            assert_eq!(plan.cells[0], [(px(0.), 0, 0), (px(10.), 0, 1)]);
+            assert_eq!(plan.letters[0][1], "ज़्में");
+            assert_eq!(row_word_spans(&plan, &|f| units[f]), [(0, 1)]);
+            assert_eq!(
+                moments,
+                [(Duration::ZERO, ms(200)), (Duration::from_secs(1), ms(2500))]
+            );
+        }
+    }
+
+    #[test]
+    fn whitespace_marks_stay_separate_from_preceding_space() {
+        let g = [(0, 0.), (1, 10.), (2, 20.), (2, 30.), (5, 40.)];
+        let plan = wrap_ltr(&lyrics_parts("a िक", None), &g, (50., 30.));
+        assert_eq!(plan.widths, [px(20.), px(30.)]);
+        assert_eq!(plan.rows, [0..1, 1..2]);
+        assert_eq!(plan.text, ["a ", "िक"]);
+        assert_eq!((&*plan.letters[0][1], &*plan.letters[1][0]), (" ", "ि"));
+        for (text, space, accents, base) in [
+            ("a \u{0301}b", 13.3, &[23.4][..], 20.),
+            ("a \u{0301}b", 14.449, &[13.301], 28.898),
+            ("a \u{0301}\u{0302}b", 14.449, &[13.301, 14.449], 28.898),
+            ("a \u{0361}b", 13.348, &[12.744], 20.016),
+            ("a \u{0301}b", 10., &[], 20.),
+            ("a \u{0301}b", 10., &[], 10.),
+        ] {
+            let parts = lyrics_parts(text, None);
+            let mut glyphs = vec![(0, 0.), (1, space)];
+            glyphs.extend(accents.iter().enumerate().map(|(i, &x)| (2 + 2 * i, x)));
+            glyphs.push((text.len() - 1, base));
+            let (line, zero, base_px) = (base + 14., px(0.), px(base));
+            let wrapped = wrap_ltr(&parts, &glyphs, (line, base));
+            let cells = [(zero, 0, 0), (px(space), 0, 0), (base_px, 1, 1)];
+            assert_eq!(wrapped.widths, [base_px, px(line) - base_px]);
+            assert_eq!(wrapped.text, ["a ", &text[2..]]);
+            assert_eq!(wrapped.cells, [cells[..2].to_vec(), vec![(zero, 1, 1)]]);
+            let full = wrap_ltr(&parts, &glyphs, (line, line));
+            assert_eq!(full.cells[0], cells);
+            assert_eq!(row_word_spans(&full, &|u| u), [(0, 0), (1, 1)]);
+        }
     }
 
     #[test]
