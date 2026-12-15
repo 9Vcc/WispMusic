@@ -212,6 +212,7 @@ impl Shell for Workspace {
             left: None,
             transparent: false,
             sheet: true,
+            search: true,
         }
     }
 }

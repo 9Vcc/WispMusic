@@ -2771,6 +2771,7 @@ fn explicit_badge(id: &'static str, named: bool) -> impl IntoElement {
 impl Shell for FullscreenView {
     fn title_bar(&self, _content: Option<AnyView>, cx: &App) -> TitleBarOptions {
         TitleBarOptions {
+            search: false,
             navigation: false,
             sidebar_open: false,
             sidebar_right: None,

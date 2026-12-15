@@ -340,6 +340,7 @@ impl Root {
                 .shells
                 .workspace
                 .update(cx, |workspace, cx| workspace.toggle_sidebar_right(cx)),
+            TitleBarEvent::Search(query) => this.search_for(query, cx),
         })
         .detach();
 

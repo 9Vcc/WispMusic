@@ -9,7 +9,7 @@ use gpui::{
 };
 use ui::TrafficLightControls;
 use ui::WindowControls;
-use ui::{ActiveTheme as _, Badge, Button, MenuItem, Picker, Popovers, Spin};
+use ui::{ActiveTheme as _, Badge, Button, Input, MenuItem, Picker, Popovers, Spin, Submit};
 
 use crate::chrome::SidebarRight;
 use i18n::t;
@@ -61,6 +61,8 @@ pub(crate) struct TitleBarOptions {
     pub transparent: bool,
     /// Whether this bar stands over a workspace sheet rather than fullscreen or sign-in.
     pub sheet: bool,
+    /// Whether the bar keeps a search field in its centre.
+    pub search: bool,
 }
 
 impl Default for TitleBarOptions {
@@ -74,6 +76,7 @@ impl Default for TitleBarOptions {
             left: None,
             transparent: false,
             sheet: false,
+            search: false,
         }
     }
 }
@@ -81,6 +84,8 @@ impl Default for TitleBarOptions {
 pub(crate) enum TitleBarEvent {
     ToggleSidebar,
     ToggleSidebarRight,
+    /// The query typed into the bar's search field, submitted with Enter.
+    Search(SharedString),
 }
 
 pub(crate) struct TitleBar {
@@ -97,6 +102,8 @@ pub(crate) struct TitleBar {
     checkin_spin: Spin,
     /// The account menu's group, so it closes when another of the bar's menus opens.
     popovers: Popovers,
+    /// The field in the middle of the bar, whose query opens the search page.
+    search: Entity<Input>,
 }
 
 impl EventEmitter<TitleBarEvent> for TitleBar {}
@@ -153,6 +160,7 @@ impl TitleBar {
             spin: Spin::default(),
             checkin_spin: Spin::default(),
             popovers: Popovers::default(),
+            search: cx.new(|cx| Input::new("search-placeholder", cx).icon("icons/search.svg").clearable()),
         }
     }
 
@@ -567,6 +575,7 @@ impl Render for TitleBar {
             )
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_1()
                     .min_w_0()
@@ -582,7 +591,45 @@ impl Render for TitleBar {
                     .map(|this| match navigation || sidebar_right.is_some() {
                         true => this.pr_1(),
                         false => this.pr_3(),
-                    }),
+                    })
+                    // The search field sits in the middle of the room left between the page's
+                    // own controls, over the drag area the bar keeps there.
+                    .when(
+                        self.options.search
+                            && navigation
+                            && window.viewport_size().width >= px(760.),
+                        |this| {
+                            this.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .id("title-bar-search")
+                                            .w(px(320.))
+                                            // A press in the field belongs to it, not to the
+                                            // drag area the bar keeps under the middle.
+                                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_action(cx.listener(|this, _: &Submit, _, cx| {
+                                                let query =
+                                                    this.search.read(cx).text().to_owned();
+                                                this.search.update(cx, |input, cx| {
+                                                    input.set_text(String::new(), cx)
+                                                });
+                                                cx.emit(TitleBarEvent::Search(
+                                                    SharedString::from(query),
+                                                ));
+                                            }))
+                                            .child(self.search.clone()),
+                                    ),
+                            )
+                        },
+                    ),
             )
             .when(navigation || sidebar_right.is_some(), |this| {
                 this.child(
