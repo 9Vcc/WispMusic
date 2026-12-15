@@ -10,6 +10,7 @@ impl Aside {
         position: QueuePosition,
         queue_revision: u64,
         look: RowLook,
+        group: &Rc<[Pin]>,
         (place, total): (usize, usize),
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
@@ -17,6 +18,7 @@ impl Aside {
             playing,
             drop_line,
             queued,
+            picked,
         } = look;
         let theme = *cx.theme();
         let queue_index = position.upcoming();
@@ -81,6 +83,7 @@ impl Aside {
                 .when_some(added, |this, added| this.child(adder(added, &theme))),
         )
         .tint(title)
+        .chosen(picked)
         .when(track.explicit, Card::explicit)
         .when_some(play_uid.clone(), |card, uid| {
             card.play(
@@ -101,13 +104,37 @@ impl Aside {
             cx.notify();
         }))
         .when(!current, |card| {
-            card.press(cx.listener(move |this, _, _, cx| {
+            card.press(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                let (modifiers, clicks) = match event {
+                    ClickEvent::Mouse(click) => (click.down.modifiers, click.down.click_count),
+                    // A keyboard or screen reader activation plays at once, as a double click
+                    // would.
+                    _ => (Modifiers::default(), 2),
+                };
+                // One click on a row of this app's own queue picks it, and only a second click,
+                // or the play button, plays it. A click with Shift or Ctrl always picks, so fast
+                // toggling never plays the row.
+                let picking = clicks < 2 || modifiers.shift || modifiers.secondary(cx);
+                if picking && let Some(uid) = press_uid.as_deref() {
+                    window.focus(&this.focus, cx);
+                    let (extend, toggle) =
+                        (modifiers.shift, modifiers.secondary(cx) && !modifiers.shift);
+                    match queue_index {
+                        Some(_) => this.pick(uid, extend, toggle, cx),
+                        None => this.pick_past(uid, extend, toggle, cx),
+                    }
+                    return;
+                }
                 if let Some(uid) = press_uid.as_deref() {
                     this.playback
                         .update(cx, |playback, cx| playback.play_queue(uid, cx));
                 }
             }))
         })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, _| this.row_pressed = true),
+        )
         .when(removable, |card| {
             card.collapsed_action(
                 Button::new(SharedString::from(format!("remove-queued-track-{key}")))
@@ -132,11 +159,12 @@ impl Aside {
         .when_some(queue_index, |this, target| {
             this.on_drag_move(
                 cx.listener(move |this, event: &DragMoveEvent<DraggedPin>, _, cx| {
+                    let dragged = event.drag(cx).clone();
                     this.set_gap(
                         event.bounds,
                         event.event.position,
                         target,
-                        event.drag(cx).spot(QUEUE),
+                        Some(&dragged),
                         cx,
                     );
                 }),
@@ -148,7 +176,18 @@ impl Aside {
             ))
         })
         .when_some(pin, |this, pin| match queue_index {
-            Some(index) => this.pin_from(pin, Spot::new(QUEUE, index).revision(queue_revision)),
+            Some(index) => {
+                let group = match picked {
+                    true => group.clone(),
+                    false => Rc::from([]),
+                };
+                this.pin_from_selection(
+                    pin,
+                    Spot::new(QUEUE, index).revision(queue_revision),
+                    group,
+                )
+            }
+            None if picked => this.pin_selection(pin, group.clone()),
             None => this.pin(pin),
         });
 

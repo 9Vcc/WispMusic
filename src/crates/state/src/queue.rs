@@ -232,6 +232,17 @@ impl Queue {
         self.edit(cx, |order| order.move_upcoming_to_gap(from, gap));
     }
 
+    /// Moves the songs at `rows` together to `gap`, keeping their order, for a drag that
+    /// picked several rows.
+    pub fn move_upcoming_to_gap_many(
+        &mut self,
+        rows: &[usize],
+        gap: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(cx, |order| order.move_upcoming_to_gap_many(rows, gap));
+    }
+
     pub fn remove(&mut self, position: QueuePosition, cx: &mut Context<Self>) {
         let Some(taken) = self.edit(cx, |order| order.remove(position)) else {
             return;

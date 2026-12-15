@@ -7,11 +7,11 @@ use gpui::prelude::*;
 
 use gpui::accesskit::{Role, Toggled};
 use gpui::{
-    Animation, AnimationExt as _, App, Bounds, Context, Div, DragMoveEvent, Entity, ExternalPaths,
-    Font, FontWeight, Hsla, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    Render, ScrollHandle, SharedString, Size, SpringConfig, SpringState, StyledText, Task,
-    UniformListScrollHandle, Window, canvas, div, ease_in_out, px, relative, size, svg,
-    uniform_list,
+    Animation, AnimationExt as _, App, Bounds, ClickEvent, Context, Div, DragMoveEvent, Entity,
+    ExternalPaths, FocusHandle, Font, FontWeight, Hsla, Modifiers, MouseButton, MouseDownEvent,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollHandle, SharedString,
+    Size, SpringConfig, SpringState, StyledText, Task, UniformListScrollHandle, Window, canvas,
+    div, ease_in_out, px, relative, size, svg, uniform_list,
 };
 use i18n::t;
 use music::{Contributor, Listening, LyricsLine, RadioSeed, Shape, Spectrum, Track, Voice};
@@ -22,10 +22,11 @@ use state::{
     Shelf, SideTab, Whence, Wisp,
 };
 use ui::{
-    ActiveTheme as _, Avatar, Button, Card, DraggedPin, Edge, Glowing as _, Initials, Menu,
-    MenuItem, Motion, Motioned as _, PREFETCH_REACH, Perch, Pinnable as _, Popup, Scrollbar,
-    Scroller, Spot, Springs, Tails as _, Text, Tipped as _, Vacancy, drop_gap, drop_marker,
-    ease_out_cubic, ease_out_expo, eyebrow, faint, mix, prefetch, snapped, vacant,
+    ActiveTheme as _, Avatar, Button, Card, Deselect, Dismiss, DraggedPin, Edge, Glowing as _,
+    Initials, Menu, MenuItem, Motion, Motioned as _, PREFETCH_REACH, Perch, Pin, PinKind,
+    Pinnable as _, Popup, Scrollbar, Scroller, Spot, Springs, Tails as _, Text, Tipped as _,
+    Vacancy, drop_gap, drop_marker, ease_out_cubic, ease_out_expo, eyebrow, faint, mix,
+    picked_gap_sits, prefetch, snapped, vacant,
 };
 use unicode_bidi::{BidiClass, Direction};
 
@@ -284,6 +285,8 @@ struct RowLook {
     drop_line: Option<Edge>,
     /// Whether the row is a song someone queued by hand, which names who did when it is known.
     queued: bool,
+    /// Whether the row is part of the picked selection, which a drag moves together.
+    picked: bool,
 }
 
 /// What a drop onto the queue carried: drag within the app, or files from another program.
@@ -380,6 +383,15 @@ pub(crate) struct Aside {
     version_menu: Option<Point<Pixels>>,
     track_menu: ItemMenu,
     drop_gap: Option<usize>,
+    /// The queue rows picked in the panel, which a drag moves together.
+    picked: queue::Picked,
+    /// The history rows picked in the panel, which a drag copies into the queue together. Only
+    /// one of the two sections holds picks at a time.
+    past_picked: queue::Picked,
+    /// Whether the press now bubbling up started on a row, so the panel keeps the picks.
+    row_pressed: bool,
+    /// Holds the focus once a row is picked, so Escape reaches the panel.
+    focus: FocusHandle,
     scroll: UniformListScrollHandle,
     scrollbar: Entity<Scrollbar>,
     past_len: usize,
@@ -548,6 +560,10 @@ impl Aside {
             version_menu: None,
             track_menu: ItemMenu::new(playlist_scrollbar, cx),
             drop_gap: None,
+            picked: queue::Picked::default(),
+            past_picked: queue::Picked::default(),
+            row_pressed: false,
+            focus: cx.focus_handle(),
             scroll,
             scrollbar,
             past_len: 0,
@@ -956,14 +972,22 @@ impl Aside {
         bounds: Bounds<Pixels>,
         position: Point<Pixels>,
         row: usize,
-        from: Option<Spot>,
+        dragged: Option<&DraggedPin>,
         cx: &mut Context<Self>,
     ) {
         let Some(gap) = drop_gap(bounds, position, row) else {
             return;
         };
-        let gap = match from {
-            Some(held) => (gap != held.index && gap != held.index + 1).then_some(gap),
+        let gap = match dragged.and_then(|dragged| dragged.spot(QUEUE)) {
+            Some(held) => {
+                // The gaps a drag's rows already sit in are where the drop would change
+                // nothing, so they are not offered.
+                let sits = match self.picked_move(held, cx) {
+                    Some(rows) => picked_gap_sits(&rows, gap),
+                    None => gap == held.index || gap == held.index + 1,
+                };
+                (!sits).then_some(gap)
+            }
             None => Some(gap),
         };
         if self.drop_gap != gap {
@@ -991,11 +1015,18 @@ impl Aside {
         let gap = self.drop_gap.take();
         match dropped {
             Dragged::Pin(dragged) => match (dragged.spot(QUEUE), gap) {
-                (Some(held), Some(gap)) => self.queue.update(cx, |queue, cx| {
-                    if queue.revision() == held.revision {
-                        queue.move_upcoming_to_gap(held.index, gap, cx);
-                    }
-                }),
+                (Some(held), Some(gap)) => {
+                    let rows = self.picked_move(held, cx);
+                    self.queue.update(cx, |queue, cx| {
+                        if queue.revision() != held.revision {
+                            return;
+                        }
+                        match rows {
+                            Some(rows) => queue.move_upcoming_to_gap_many(&rows, gap, cx),
+                            None => queue.move_upcoming_to_gap(held.index, gap, cx),
+                        }
+                    });
+                }
                 (Some(_), None) => {}
                 (None, gap) => self.enqueue(dragged, gap, cx),
             },
@@ -1050,6 +1081,8 @@ impl Render for Aside {
         let listing = self.playback.read(cx).shown_queue(cx);
         let sections = listing.sections.clone();
         let empty = sections.is_empty();
+        let remote = !listing.editable();
+        self.settle_picked(!remote, cx);
         if !cx.has_active_drag() {
             self.drop_gap = None;
         }
@@ -1085,7 +1118,26 @@ impl Render for Aside {
             .size_full()
             .min_h_0()
             .min_w_0()
-            .on_drag_move(cx.listener(|this, _: &DragMoveEvent<DraggedPin>, _, cx| {
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Deselect, _, cx| this.deselect(cx)))
+            .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.deselect(cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.drop_picks(cx)),
+            )
+            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                if event.button == MouseButton::Left && this.context_menu.is_none() {
+                    this.drop_picks(cx);
+                }
+            }))
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DraggedPin>, _, cx| {
+                let inside = event.bounds.contains(&event.event.position);
+                let dragged = event.drag(cx);
+                if let Some(held) = dragged.spot(QUEUE) {
+                    // A selection moves within the queue but never leaves it on a drop outside.
+                    let group = this.picked_move(held, cx).is_some();
+                    dragged.mark_moving(group && inside);
+                }
                 if this.drop_gap.take().is_some() {
                     cx.notify();
                 }
