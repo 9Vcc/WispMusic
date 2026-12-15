@@ -368,6 +368,8 @@ pub(crate) struct Aside {
     word_views: words::WordViews,
     /// The cached views of the settled rows the sheet drew last frame.
     row_views: rows::VerseRows,
+    /// Where each row of the sheet stood among its scroller's children on the last frame.
+    row_slots: Vec<verse::RowSlot>,
     /// The synced lines the sheet last put up, which its cached row views draw from.
     sheet_lines: Option<Arc<[LyricsLine]>>,
     /// The verse the sheet was last put on without a glide, and the offset it was put at. While
@@ -558,6 +560,7 @@ impl Aside {
             placing: false,
             word_views: words::WordViews::default(),
             row_views: rows::VerseRows::default(),
+            row_slots: Vec::new(),
             sheet_lines: None,
             put: None,
             drawn: std::time::Instant::now(),
@@ -1238,6 +1241,7 @@ impl Render for Aside {
     }
 }
 
+mod placed;
 mod queue;
 mod rows;
 mod sheet;

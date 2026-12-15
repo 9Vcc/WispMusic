@@ -1,4 +1,5 @@
 use super::*;
+use super::placed::Placed;
 use super::words::Words;
 use super::queue::*;
 use super::verse::*;
@@ -814,7 +815,10 @@ impl Aside {
         self.settled.clear();
 
         let mut drifting = false;
-        let mut body: Vec<gpui::AnyElement> = match (&lines, &state) {
+        let slots = std::mem::take(&mut self.row_slots);
+        let rows = LaidRows::new(&scroll, &slots);
+        let mut placed = Placed::new(phrase_gap, window);
+        match (&lines, &state) {
             (Some(lines), _) => {
                 let active_line = sung_line(lines, position);
                 if singing
@@ -866,7 +870,6 @@ impl Aside {
                 }
                 // the line being sung never turns; every other line turns away from it by how
                 // many rows it sits away over the room above or below the pinned line
-                let mut rendered = Vec::with_capacity(lyric_row_count(lines) + 1);
 
                 for (index, line) in lines.iter().enumerate() {
                     let gap = instrumental_gap_before(lines, index);
@@ -889,12 +892,12 @@ impl Aside {
                     };
                     let haze = |depth: f32| clearing(verse_touch, depth);
                     if has_instrumental {
-                        let notes_row = rendered.len();
+                        let notes_row = placed.row();
                         self.settled.push(false);
                         if singing && instrumental_line == Some(index) {
                             window.request_animation_frame();
                         }
-                        let notes_along = viewport_along(&scroll, notes_row, view, drag.downward);
+                        let notes_along = rows.along(notes_row, view, drag.downward);
                         let notes_drift = self.dragged(notes_row, notes_along, drag);
                         drifting |= notes_drift.is_some();
                         let notes_translation = presentation + notes_drift.unwrap_or_default();
@@ -902,14 +905,7 @@ impl Aside {
                             (true, true) => clearing(notes_touch, 1.),
                             (true, false) => clearing(
                                 notes_touch,
-                                viewport_haze(
-                                    &scroll,
-                                    notes_row,
-                                    view,
-                                    blur,
-                                    notes_translation,
-                                    pin_lift,
-                                ),
+                                rows.softness(notes_row, view, blur, notes_translation, pin_lift),
                             ),
                             (false, _) => 0.,
                         };
@@ -962,11 +958,11 @@ impl Aside {
                                 (true, soft) if soft > HAZE_LEAST => this.blur(soft),
                                 _ => this,
                             });
-                        rendered.push(adrift(notes, notes_translation, false, window));
+                        placed.push(adrift(notes, notes_translation, false, window));
                     }
 
-                    let row = rendered.len();
-                    let along = viewport_along(&scroll, row, view, drag.downward);
+                    let row = placed.row();
+                    let along = rows.along(row, view, drag.downward);
                     let drift = self.dragged(row, along, drag);
                     drifting |= drift.is_some();
                     let translation = presentation + drift.unwrap_or_default();
@@ -991,23 +987,18 @@ impl Aside {
                     let settled =
                         !active && !departing && !karaoke && !self.handled(Warm::Verse(index));
                     let spared = (measured && settled && self.was_settled.get(row) == Some(&true))
-                        .then(|| viewport_place(&scroll, row, view, translation, px(0.)))
+                        .then(|| rows.place(row, view, translation, px(0.)))
                         .flatten()
                         .filter(|place| {
                             place.top + place.height < -full * SPARE_MARGIN
                                 || place.top > full * (1. + SPARE_MARGIN)
                         });
-                    self.settled.push(settled);
                     if let Some(place) = spared {
-                        rendered.push(
-                            div()
-                                .flex_none()
-                                .w_full()
-                                .h(place.height)
-                                .into_any_element(),
-                        );
+                        placed.spare(place.height);
+                        self.settled.push(settled);
                         continue;
                     }
+                    self.settled.push(settled);
                     let line_has_ended = active_line.is_some_and(|active| index < active)
                         || line_has_passed(line, position);
                     let worded = karaoke_effects && line.worded() && line.words.is_some();
@@ -1086,14 +1077,9 @@ impl Aside {
 
                     let softness = match (hazing && Some(index) != active_line, unlaid) {
                         (true, true) => haze(1.),
-                        (true, false) => haze(viewport_haze(
-                            &scroll,
-                            row,
-                            view,
-                            blur,
-                            translation,
-                            pin_lift,
-                        )),
+                        (true, false) => {
+                            haze(rows.softness(row, view, blur, translation, pin_lift))
+                        }
                         (false, _) => 0.,
                     };
                     let row_blur =
@@ -1161,7 +1147,7 @@ impl Aside {
                         && look.position.is_none()
                         && verse_touch == Touch::default();
                     let height = still
-                        .then(|| scroll.bounds_for_item(row))
+                        .then(|| rows.row(row))
                         .flatten()
                         .map(|bounds| bounds.size.height);
                     let replayed = height
@@ -1176,10 +1162,8 @@ impl Aside {
                         )
                         .into_any_element(),
                     };
-                    rendered.push(line_view);
+                    placed.push(line_view);
                 }
-
-                rendered
             }
             (None, LyricsState::Ready) => {
                 match self.lyrics.read(cx).current().map(|hit| &hit.lyrics) {
@@ -1208,7 +1192,7 @@ impl Aside {
                                 })
                                 .collect::<Vec<_>>()
                         });
-                        vec![
+                        placed.push(
                             div()
                                 .id("plain-lyrics")
                                 .role(Role::Paragraph)
@@ -1255,26 +1239,26 @@ impl Aside {
                                     )),
                                 })
                                 .into_any_element(),
-                        ]
+                        )
                     }
-                    _ => vec![wordless("lyrics-missing", "icons/mic-off.svg")],
+                    _ => placed.push(wordless("lyrics-missing", "icons/mic-off.svg")),
                 }
             }
-            (None, LyricsState::Idle) => vec![empty("lyrics-idle", cx)],
-            (None, LyricsState::Loading) => vec![empty("lyrics-loading", cx)],
+            (None, LyricsState::Idle) => placed.push(empty("lyrics-idle", cx)),
+            (None, LyricsState::Loading) => placed.push(empty("lyrics-loading", cx)),
             (None, LyricsState::Instrumental) => {
-                vec![wordless("lyrics-instrumental", "icons/guitar.svg")]
+                placed.push(wordless("lyrics-instrumental", "icons/guitar.svg"))
             }
             (None, LyricsState::Missing) => {
-                vec![wordless("lyrics-missing", "icons/mic-off.svg")]
+                placed.push(wordless("lyrics-missing", "icons/mic-off.svg"))
             }
             (None, LyricsState::Failed(reason)) => {
                 match Network::lost(cx) || music::trouble::offline(reason) {
-                    true => vec![wordless("trouble-offline", "icons/wifi-off.svg")],
-                    false => vec![empty("lyrics-failed", cx)],
+                    true => placed.push(wordless("trouble-offline", "icons/wifi-off.svg")),
+                    false => placed.push(empty("lyrics-failed", cx)),
                 }
             }
-        };
+        }
         self.word_views.finish();
         self.row_views.finish();
 
@@ -1282,8 +1266,8 @@ impl Aside {
             && shown
             && let Some((from, by)) = self.credit.as_ref().map(|credit| credit.lines.clone())
         {
-            let credit = body.len();
-            let along = viewport_along(&scroll, credit, scroll.bounds(), drag.downward);
+            let credit = placed.row();
+            let along = rows.along(credit, scroll.bounds(), drag.downward);
             let drift = self.dragged(credit, along, drag);
             drifting |= drift.is_some();
             let translation = match lines.is_some() {
@@ -1300,11 +1284,13 @@ impl Aside {
                 .text_color(quiet(&theme))
                 .child(ui::spoken("lyrics-credit-source", from))
                 .children(by.map(|by| ui::spoken("lyrics-credit-writers", by)));
-            body.push(adrift(note, translation, false, window));
+            placed.push(adrift(note, translation, false, window));
         }
         if drifting {
             window.request_animation_frame();
         }
+        let body = placed.finish();
+        self.row_slots = body.slots;
 
         let (over, under) = match &lines {
             Some(lines) => self.verse_slack(lyric_row_count(lines), window, cx),
@@ -1343,7 +1329,7 @@ impl Aside {
                 let fade = verse * VERSE_FADE;
                 this.fade_edges(fade, fade)
             })
-            .children(body);
+            .children(body.children);
         let sheet = sheet.when(parallax_lyrics && animations, |this| {
             this.layer_translate(parallax).layer_scale(1.01)
         });
@@ -1597,9 +1583,10 @@ impl Aside {
             window.request_animation_frame();
             return (px(REST), px(REST));
         }
+        let rows = LaidRows::new(&scroll, &self.row_slots);
         let tail = count
             .checked_sub(1)
-            .and_then(|last| scroll.bounds_for_item(last))
+            .and_then(|last| rows.row(last))
             .map_or(px(0.), |item| item.size.height);
         let lift = self.lyric_line_height(window, cx) * PIN_LIFT_LINES;
         let pin = (view * PIN - lift).max(px(REST));
@@ -1762,9 +1749,11 @@ impl Aside {
             window.request_animation_frame();
             return;
         }
-        let Some((row, item)) =
-            sung.and_then(|index| Some((index, scroll.bounds_for_item(index)?)))
-        else {
+        let item = {
+            let rows = LaidRows::new(&scroll, &self.row_slots);
+            sung.and_then(|index| Some((index, rows.row(index)?)))
+        };
+        let Some((row, item)) = item else {
             return;
         };
         let view = self.shown(scroll.bounds(), window, cx);

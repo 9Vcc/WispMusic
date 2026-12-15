@@ -3,7 +3,7 @@ use super::words::{LetterLook, Lettering, Words};
 use unicode_segmentation::UnicodeSegmentation as _;
 use std::time::Duration;
 
-use gpui::AnyElement;
+use gpui::{AnyElement, Bounds, ScrollHandle, px};
 
 /// Rows that `lyrics_wrap_rows` already broke, one line each. They never wrap again, because at
 /// some window sizes gpui finds a row that measured as fitting a hair too wide and would push its
@@ -1771,54 +1771,100 @@ pub(super) struct Place {
     pub(super) along: f32,
 }
 
-// shift is drawn, not laid out
-pub(super) fn viewport_place(
-    scroll: &ScrollHandle,
-    row: usize,
-    view: Bounds<Pixels>,
-    shift: Pixels,
-    lift: Pixels,
-) -> Option<Place> {
-    let height = view.size.height;
-    let item = scroll.bounds_for_item(row)?;
-    if height <= px(0.) {
-        return None;
-    }
-    let top = item.origin.y - view.origin.y + scroll.offset().y + shift;
-    let target = height * PIN - lift;
-    let travel = top - target;
-    let reach = match travel >= px(0.) {
-        true => height - target,
-        false => target,
-    };
-    Some(Place {
-        top,
-        height: item.size.height,
-        travel: (travel / reach.max(px(1.))).clamp(-1., 1.),
-        along: (top / height).clamp(0., 1.),
-    })
+/// Where a row of the sheet stood among the scroller's children: the child it was drawn in, how
+/// far down that child it began, and its own height when the child stood for more rows than it.
+#[derive(Clone, Copy)]
+pub(super) struct RowSlot {
+    pub(super) child: usize,
+    pub(super) top: Pixels,
+    pub(super) height: Option<Pixels>,
 }
 
-/// A row not laid out yet is hazed in full, so it comes in hazed rather than sharp for a
-/// frame before its haze lands.
-pub(super) fn viewport_haze(
-    scroll: &ScrollHandle,
-    row: usize,
-    view: Bounds<Pixels>,
-    margin: Pixels,
-    drift: Pixels,
-    lift: Pixels,
-) -> f32 {
-    let Some(place) = viewport_place(scroll, row, view, drift, lift) else {
-        return 1.;
-    };
-    // `view` may stop above a translucent bar, and the rows under it still show through
-    if place.top + place.height + margin < px(0.)
-        || place.top - margin > scroll.bounds().size.height
-    {
-        return 0.;
+/// Where layout put each row of the sheet on the last frame. A run of off-screen rows shares one
+/// child, so a row's place is its child's place plus how far down that child it began.
+pub(super) struct LaidRows<'a> {
+    scroll: &'a ScrollHandle,
+    slots: &'a [RowSlot],
+}
+
+impl<'a> LaidRows<'a> {
+    pub(super) fn new(scroll: &'a ScrollHandle, slots: &'a [RowSlot]) -> Self {
+        Self { scroll, slots }
     }
-    place.travel.abs().powf(HAZE)
+
+    /// Where layout put `row` last frame, or `None` before this sheet's rows have been laid out.
+    pub(super) fn row(&self, row: usize) -> Option<Bounds<Pixels>> {
+        let Some(slot) = self.slots.get(row) else {
+            return self.scroll.bounds_for_item(row);
+        };
+        let child = self.scroll.bounds_for_item(slot.child)?;
+        Some(Bounds::new(
+            gpui::point(child.origin.x, child.origin.y + slot.top),
+            gpui::size(child.size.width, slot.height.unwrap_or(child.size.height)),
+        ))
+    }
+
+    /// Where `row` stands in `view` once drawn `shift` away from where layout put it.
+    pub(super) fn place(
+        &self,
+        row: usize,
+        view: Bounds<Pixels>,
+        shift: Pixels,
+        lift: Pixels,
+    ) -> Option<Place> {
+        let height = view.size.height;
+        let item = self.row(row)?;
+        if height <= px(0.) {
+            return None;
+        }
+        let top = item.origin.y - view.origin.y + self.scroll.offset().y + shift;
+        let target = height * PIN - lift;
+        let travel = top - target;
+        let reach = match travel >= px(0.) {
+            true => height - target,
+            false => target,
+        };
+        Some(Place {
+            top,
+            height: item.size.height,
+            travel: (travel / reach.max(px(1.))).clamp(-1., 1.),
+            along: (top / height).clamp(0., 1.),
+        })
+    }
+
+    /// How far out of focus `row` is drawn `drift` away from its place, from 0 at the pinned line
+    /// to 1 at an edge of `view`. A row not laid out yet is hazed in full, so it comes in hazed
+    /// rather than sharp for a frame before its haze lands.
+    pub(super) fn softness(
+        &self,
+        row: usize,
+        view: Bounds<Pixels>,
+        margin: Pixels,
+        drift: Pixels,
+        lift: Pixels,
+    ) -> f32 {
+        let Some(place) = self.place(row, view, drift, lift) else {
+            return 1.;
+        };
+        // `view` may stop above a translucent bar, and the rows under it still show through
+        if place.top + place.height + margin < px(0.)
+            || place.top - margin > self.scroll.bounds().size.height
+        {
+            return 0.;
+        }
+        place.travel.abs().powf(HAZE)
+    }
+
+    /// How far along `view` `row` rests, counted so the rows coming in move last.
+    pub(super) fn along(&self, row: usize, view: Bounds<Pixels>, downward: bool) -> f32 {
+        let Some(place) = self.place(row, view, px(0.), px(0.)) else {
+            return 0.;
+        };
+        match downward {
+            true => place.along,
+            false => 1. - place.along,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1855,17 +1901,6 @@ pub(super) fn lag_spring(along: f32, preset: LyricMotionPreset) -> SpringConfig 
         spring.damping * frequency,
         spring.mass,
     )
-}
-
-// incoming rows last
-pub(super) fn viewport_along(scroll: &ScrollHandle, row: usize, view: Bounds<Pixels>, downward: bool) -> f32 {
-    let Some(place) = viewport_place(scroll, row, view, px(0.), px(0.)) else {
-        return 0.;
-    };
-    match downward {
-        true => place.along,
-        false => 1. - place.along,
-    }
 }
 
 /// A row's blur rounded to the nearest `HAZE_STEP`.
