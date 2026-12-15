@@ -370,6 +370,11 @@ pub(crate) struct Aside {
     row_views: rows::VerseRows,
     /// Where each row of the sheet stood among its scroller's children on the last frame.
     row_slots: Vec<verse::RowSlot>,
+    /// The view the sheet's scroller draws through, so a sheet standing still replays.
+    body_view: Option<Entity<body::SheetBody>>,
+    /// What the sheet drew from on the frame it last built, to tell a still sheet from a moving
+    /// one.
+    sheet_key: Option<sheet::StillKey>,
     /// The synced lines the sheet last put up, which its cached row views draw from.
     sheet_lines: Option<Arc<[LyricsLine]>>,
     /// The verse the sheet was last put on without a glide, and the offset it was put at. While
@@ -561,6 +566,8 @@ impl Aside {
             word_views: words::WordViews::default(),
             row_views: rows::VerseRows::default(),
             row_slots: Vec::new(),
+            body_view: None,
+            sheet_key: None,
             sheet_lines: None,
             put: None,
             drawn: std::time::Instant::now(),
@@ -1241,6 +1248,7 @@ impl Render for Aside {
     }
 }
 
+mod body;
 mod placed;
 mod queue;
 mod rows;

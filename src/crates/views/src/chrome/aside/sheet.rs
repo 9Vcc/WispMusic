@@ -1,4 +1,5 @@
 use super::*;
+use gpui::StyleRefinement;
 use super::placed::Placed;
 use super::words::Words;
 use super::queue::*;
@@ -522,7 +523,217 @@ impl Aside {
         view
     }
 
-    pub(super) fn verses(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Draws the sheet through the body view, rebuilding it only when something about it changed or
+/// something in it moves. A sheet standing still replays what it drew last frame.
+pub(super) fn verses(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    let key = self.still_key(window, cx);
+    let moving = self.sheet_moving(window, cx);
+    let stale = moving || self.sheet_key.as_ref() != Some(&key) || self.body_view.is_none();
+    self.sheet_key = Some(key);
+    let view = match &self.body_view {
+        Some(view) => view.clone(),
+        None => {
+            let me = cx.entity();
+            let view = cx.new(|_| super::body::SheetBody { sheet: me.downgrade() });
+            self.body_view = Some(view.clone());
+            view
+        }
+    };
+    view.cached(StyleRefinement::default().relative().size_full().min_h_0())
+        .stale(stale)
+}
+
+/// Whether anything in the sheet moves on its own this frame, which has it draw again whatever
+/// it drew last frame.
+fn sheet_moving(&self, window: &Window, cx: &App) -> bool {
+    let animations = ui::motion::animates(cx);
+    let bar = self.verse_bar.read(cx);
+    let ramp = |since: std::time::Instant| animations && since.elapsed() < Motion::Base.span();
+    let touch = self.over.is_some()
+        || self.hovered.is_some()
+        || self.fading.is_some()
+        || self.held.is_some()
+        || self.rising.is_some();
+    let parallax = (self.parallax_x.position.abs() > 0.01 || self.parallax_y.position.abs() > 0.01)
+        && self.settings.read(cx).parallax_lyrics();
+    let _ = window;
+    let settings = self.settings.read(cx);
+    matches!(
+        self.playback.read(cx).state(),
+        PlaybackState::Playing
+    ) || settings.stroke_lyrics()
+        || settings.fan_lyrics()
+        || !self.drifts.is_empty()
+        || touch
+        || ramp(self.arrived)
+        || ramp(self.departed)
+        || bar.presentation().y != px(0.)
+        || bar.gliding()
+        || (self.pinned && self.aiming)
+        || self.flying
+        || self.placing
+        || self.resolving
+        || self.unlaid
+        || parallax
+        || self.plain_at.is_some()
+}
+
+}
+
+/// Everything the sheet draws from, so two equal keys draw the same sheet.
+#[derive(PartialEq)]
+pub(super) struct StillKey {
+    take: u64,
+    position: std::time::Duration,
+    state: u8,
+    lines: bool,
+    viewport: (Pixels, Pixels),
+    offset: Pixels,
+    verse: Pixels,
+    lane: Pixels,
+    line_height: Pixels,
+    wrap_width: Pixels,
+    wrap_size: Pixels,
+    verse_pad: Pixels,
+    phrase_gap: Pixels,
+    scripts: Option<RomanizationScripts>,
+    accent: Hsla,
+    theme: (Hsla, Hsla),
+    font: u64,
+    flags: u32,
+    blur_amount: f32,
+    sharpen: f32,
+    sink: f32,
+    over: Option<Warm>,
+    hovered: Option<Warm>,
+    fading: Option<Warm>,
+    held: Option<Warm>,
+    rising: Option<Warm>,
+    pinned: bool,
+    pinning: Option<usize>,
+    nudges: u64,
+    bottom: (Pixels, Pixels),
+    parallax: (f32, f32),
+    plain_at: Option<Pixels>,
+    plain_shift: Pixels,
+}
+
+impl Aside {
+    fn still_key(&mut self, window: &mut Window, cx: &mut Context<Self>) -> StillKey {
+        let playback = self.playback.read(cx);
+        let position = playback.live_position();
+        let singing = matches!(playback.state(), PlaybackState::Playing);
+        let _ = singing;
+        let take = self.lyrics.read(cx).revision();
+        let state = match self.lyrics.read(cx).state() {
+            LyricsState::Idle => 0,
+            LyricsState::Loading => 1,
+            LyricsState::Ready => 2,
+            LyricsState::Instrumental => 3,
+            LyricsState::Missing => 4,
+            LyricsState::Failed(_) => 5,
+        };
+        let (f_fade, f_edge, f_distance, f_breath, f_parallax, f_karaoke, f_gap, f_blur, f_cover,
+            f_plain, f_stroke, f_fan, blur_amount, font) = {
+            let s = self.settings.read(cx);
+            (
+                s.fade_lyrics(),
+                s.edge_feather_lyrics(),
+                s.distance_scale_lyrics(),
+                s.breathing_lyrics(),
+                s.parallax_lyrics(),
+                s.karaoke_lyrics(),
+                s.gap_dots_lyrics(),
+                s.blur_lyrics(),
+                s.lyrics_cover_color(),
+                s.scroll_plain_lyrics(),
+                s.stroke_lyrics(),
+                s.fan_lyrics(),
+                s.lyrics_blur_amount(),
+                font_key(s.font()),
+            )
+        };
+        let mut flags = 0u32;
+        for (bit, on) in [
+            f_fade, f_edge, f_distance, f_breath, f_parallax, f_karaoke, f_gap, f_blur, f_cover,
+            f_plain, f_stroke, f_fan, ui::effects(), ui::motion::animates(cx), self.titled,
+        ]
+        .iter()
+        .enumerate()
+        {
+            if *on {
+                flags |= 1 << bit;
+            }
+        }
+        let theme = *cx.theme();
+        let scroll = self.verse_bar.read(cx).scroll().clone();
+        let frame_scale = match self.titled {
+            true => 1.,
+            false => lyrics_frame_scale(window.viewport_size()),
+        };
+        let ratio = match self.titled {
+            true => self.settings.read(cx).panel_lyrics_scale(),
+            false => self.settings.read(cx).fullscreen_lyrics_scale(),
+        } * frame_scale;
+        let (verse, lane) = verse_sizes(self.titled, ratio, &theme);
+        let line_height = active_verse_size(verse) * ui::LEADING;
+        let wrap_size = active_verse_size(verse);
+        let sheet_padding = theme.metrics.pad * 0.75;
+        let row_width = scroll.bounds().size.width - sheet_padding * 2.;
+        let verse_pad = verse * VERSE_SIDE_PADDING;
+        let wrap_width = (row_width - verse_pad * 2.).max(Pixels::ZERO);
+        let accent = match f_cover {
+            true => self.accent.unwrap_or(theme.foreground),
+            false => theme.foreground,
+        };
+        let scripts = match self.settings.read(cx).romanized_lyrics() {
+            true => Some(self.settings.read(cx).romanization_scripts()),
+            false => None,
+        };
+        StillKey {
+            take,
+            position,
+            state,
+            lines: self.sheet_lines.is_some(),
+            viewport: (window.viewport_size().width, window.viewport_size().height),
+            offset: scroll.offset().y,
+            verse,
+            lane,
+            line_height,
+            wrap_width,
+            wrap_size,
+            verse_pad,
+            phrase_gap: verse_gap(verse),
+            scripts,
+            accent,
+            theme: (theme.background, theme.foreground),
+            font,
+            flags,
+            blur_amount,
+            sharpen: self.sharpen_progress(window),
+            sink: match ui::motion::animates(cx) {
+                true => self.sink_progress(window),
+                false => 1.,
+            },
+            over: self.over,
+            hovered: self.hovered,
+            fading: self.fading,
+            held: self.held,
+            rising: self.rising,
+            pinned: self.pinned,
+            pinning: self.pinning,
+            nudges: self.nudges,
+            bottom: (self.bottom(cx), self.bar_clearance),
+            parallax: (self.parallax_x.position, self.parallax_y.position),
+            plain_at: self.plain_at,
+            plain_shift: self.plain_shift,
+        }
+    }
+}
+
+impl Aside {
+/// Draws the sheet from scratch: the rows, the scroller and the credit under them.
+pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         if self.tab == SideTab::Lyrics
             && self.settings.read(cx).stroke_lyrics()
             && self
