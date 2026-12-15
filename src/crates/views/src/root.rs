@@ -22,7 +22,7 @@ use ui::{
 
 use crate::chrome::{
     Busy, PlayerBar, ThemeInvite, TitleBar, TitleBarEvent, TitleBarOptions, ToastStack, Toolbar,
-    Tooled,
+    Tooled, Wallpaper,
 };
 use crate::screens::picks::{DailyEmpty, RadioHeader, RadioView};
 use crate::screens::search::SearchView;
@@ -214,6 +214,8 @@ pub struct Root {
     screens: Screens,
     adaptive: Entity<Adaptive>,
     background: Option<gpui::WindowBackgroundAppearance>,
+    /// The image laid behind the window, when the settings name one.
+    pub(crate) wallpaper: Wallpaper,
     /// The font the window is set in and the name it was built from, rebuilt only when the
     /// chosen font changes since the root renders every frame anything below it animates.
     font: Option<(String, Font)>,
@@ -469,6 +471,7 @@ impl Root {
             toasts: cx.new(ToastStack::new),
             splash,
             background: None,
+            wallpaper: Wallpaper::default(),
             font: None,
             #[cfg(target_os = "windows")]
             rounded: None,
@@ -1372,7 +1375,11 @@ impl Render for Root {
 
         let theme = *cx.theme();
         window.set_rem_size(theme.font_size);
-        let appearance = ui::backdrop(theme.blur_window, theme.transparent);
+        // An image behind the window covers it whole, so the desktop never shows through and
+        // the window is opaque to it however thin its fills are.
+        let backed = self.wallpaper.follow(window, cx);
+        ui::Backed::set(backed, cx);
+        let appearance = ui::backdrop(theme.blur_window, theme.transparent && !backed);
         if self.background != Some(appearance) {
             self.background = Some(appearance);
             window.set_background_appearance(appearance);
@@ -1687,7 +1694,7 @@ impl Render for Root {
             .when_some(radius, |this, radius| {
                 this.rounded(radius).overflow_hidden()
             })
-            .when(normal_ground, |this| this.bg(ui::page_wash(&theme)))
+            .when(normal_ground && !backed, |this| this.bg(ui::page_wash(&theme)))
             .text_color(theme.foreground)
             .capture_any_mouse_down(cx.listener(
                 |this, event: &gpui::MouseDownEvent, window, cx| {
@@ -1785,6 +1792,14 @@ impl Render for Root {
                     Powerbar::toggle(window, cx);
                 }
             }))
+            // The background image lies under all of it and takes the page colour over itself.
+            .when(backed, |this| {
+                this.child(self.wallpaper.layer(
+                    radius,
+                    normal_ground.then_some(ui::page_wash(&theme)),
+                    cx,
+                ))
+            })
             // The ambient background sits behind everything, title bar included.
             .when(ambient && !opening, |this| this.child(self.ambient.clone()))
             .children(leaving)

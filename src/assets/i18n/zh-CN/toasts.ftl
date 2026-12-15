@@ -36,6 +36,7 @@ toast-playlist-import-empty = { $name } 中没有任何歌曲在你的音乐库�
 toast-playlist-folder-unscanned = { $name } 不在你的音乐文件夹中
 toast-playlist-exported = 播放列表已导出
 toast-file-dialog-failed = 无法打开文件对话框
+toast-background-image-failed = 这张图片无法作为背景显示
 toast-queued-track = { $name } 已添加到播放队列
 toast-next-track = 接下来播放 { $name }
 toast-last-track = 最后播放 { $name }
