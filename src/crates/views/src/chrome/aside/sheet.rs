@@ -526,6 +526,22 @@ impl Aside {
     /// Draws the sheet through the body view, rebuilding it only when something about it changed or
 /// something in it moves. A sheet standing still replays what it drew last frame.
 pub(super) fn verses(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    // The stroke and fan sheets draw as views of their own over the whole page, and a cached
+    // body laid them out at the wrong bounds, so those modes are built straight as before.
+    if self.tab == SideTab::Lyrics {
+        let behind = {
+            let s = self.settings.read(cx);
+            s.stroke_lyrics() || s.fan_lyrics()
+        };
+        let synced = self
+            .lyrics
+            .read(cx)
+            .current()
+            .is_some_and(|hit| matches!(&hit.lyrics, music::Lyrics::Synced { .. }));
+        if behind && synced {
+            return self.build_sheet(window, cx);
+        }
+    }
     let key = self.still_key(window, cx);
     let moving = self.sheet_moving(window, cx);
     let stale = moving || self.sheet_key.as_ref() != Some(&key) || self.body_view.is_none();
@@ -550,6 +566,7 @@ pub(super) fn verses(&mut self, window: &mut Window, cx: &mut Context<Self>) -> 
             .min_h_0(),
     )
     .stale(stale)
+    .into_any_element()
 }
 
 /// Whether anything in the sheet moves on its own this frame, which has it draw again whatever
