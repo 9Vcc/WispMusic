@@ -539,8 +539,17 @@ pub(super) fn verses(&mut self, window: &mut Window, cx: &mut Context<Self>) -> 
             view
         }
     };
-    view.cached(StyleRefinement::default().relative().size_full().min_h_0())
-        .stale(stale)
+    // The sheet is a column: the scroller and the stroke and fan sheets fill their height with
+    // `flex_1`, which a row-parent would spend on width and leave them no height at all.
+    view.cached(
+        StyleRefinement::default()
+            .flex()
+            .flex_col()
+            .relative()
+            .size_full()
+            .min_h_0(),
+    )
+    .stale(stale)
 }
 
 /// Whether anything in the sheet moves on its own this frame, which has it draw again whatever
