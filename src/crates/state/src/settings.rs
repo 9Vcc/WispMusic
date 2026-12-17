@@ -494,7 +494,6 @@ struct Values {
     edge_feather_lyrics: bool,
     distance_scale_lyrics: bool,
     breathing_lyrics: bool,
-    gap_dots_lyrics: bool,
     /// 笔画歌词动效：当前句逐字按笔画飞入，句尾散开。
     stroke_lyrics: bool,
     /// 扇形歌词动效：当前句停在弧线右端，上下邻句沿 6° 展开。
@@ -874,7 +873,6 @@ impl Default for Values {
             edge_feather_lyrics: true,
             distance_scale_lyrics: false,
             breathing_lyrics: false,
-            gap_dots_lyrics: false,
             stroke_lyrics: false,
             fan_lyrics: false,
             fan_angle_deg: 6.,
@@ -1579,10 +1577,6 @@ impl AppSettings {
 
     pub fn breathing_lyrics(&self) -> bool {
         self.values.breathing_lyrics
-    }
-
-    pub fn gap_dots_lyrics(&self) -> bool {
-        self.values.gap_dots_lyrics
     }
 
     pub fn stroke_lyrics(&self) -> bool {
@@ -2495,11 +2489,6 @@ impl AppSettings {
 
     pub fn set_breathing_lyrics(&mut self, breathing: bool, cx: &mut Context<Self>) {
         self.values.breathing_lyrics = breathing;
-        self.schedule_save(cx);
-    }
-
-    pub fn set_gap_dots_lyrics(&mut self, dots: bool, cx: &mut Context<Self>) {
-        self.values.gap_dots_lyrics = dots;
         self.schedule_save(cx);
     }
 
@@ -4159,7 +4148,6 @@ mod tests {
         assert!(values.edge_feather_lyrics);
         assert!(!values.distance_scale_lyrics);
         assert!(!values.breathing_lyrics);
-        assert!(!values.gap_dots_lyrics);
         assert!(!values.stroke_lyrics);
         assert!(!values.fan_lyrics);
         assert_eq!(values.fan_angle_deg, 6.);

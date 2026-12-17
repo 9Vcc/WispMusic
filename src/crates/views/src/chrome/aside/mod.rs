@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::{collections::HashMap, ops::Range, path::PathBuf};
+use std::{collections::HashMap, collections::HashSet, ops::Range, path::PathBuf};
 
 use gpui::prelude::*;
 
@@ -12,7 +12,7 @@ use gpui::{
     ExternalPaths, FocusHandle, Font, FontWeight, Hsla, Modifiers, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollHandle, SharedString,
     Size, SpringConfig, SpringState, StyledText, Task, UniformListScrollHandle, Window, canvas,
-    div, ease_in_out, px, relative, size, svg, uniform_list,
+    div, ease_in_out, px, relative, size, uniform_list,
 };
 use i18n::t;
 use music::{Contributor, Listening, LyricsLine, RadioSeed, Shape, Spectrum, Track, Voice};
@@ -112,10 +112,10 @@ const HAZE_STEP: Pixels = px(0.25);
 const SPARE_MARGIN: f32 = 0.25;
 // How far a verse sinks while it is held.
 const PRESSED: f32 = 0.955;
-// What a sheet settling on the best answer comes in through: it blurs and fades
-// on the way, once, on a curve that is the same going in as coming out.
+/// How blurred, relative to the verse size, a line that a better sheet rewrites comes in, clearing
+/// as it fades in. Lines the better sheet reads the same keep still, so one that only adds word
+/// timings changes nothing but the highlight.
 const RESOLVE_BLUR: f32 = 0.2;
-const RESOLVE_FADE: f32 = 0.5;
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(4);
 /// How long the sheet may go undrawn before the song counts as having moved on without it. A
 /// sheet that comes back later than this, to a verse more than one row from the one it left,
@@ -132,6 +132,9 @@ const PLAIN_REST: f32 = 0.5;
 /// after a seek or a return to the song, glides there.
 const PLAIN_STEP: f32 = 2.;
 const INSTRUMENTAL_BREAK: std::time::Duration = std::time::Duration::from_secs(5);
+/// How far apart two takes of a song's lyrics may end an instrumental break for it to count as the
+/// same break, so lyrics that arrive while it plays keep its dots on screen.
+const BREAK_SAME: std::time::Duration = std::time::Duration::from_secs(1);
 // karaoke sweep ceiling
 const KARAOKE_HZ: u32 = 45;
 const KARAOKE_FRAME: std::time::Duration =
@@ -451,7 +454,25 @@ pub(crate) struct Aside {
     swept_frame: std::time::Instant,
     sweeping: Option<Task<()>>,
     showed: bool,
-    resolving: bool,
+    /// The sheet's lines with only their letters kept, to tell which lines a better sheet rewrites.
+    readings: Vec<String>,
+    /// The lines the last better sheet rewrote, which fade in from `resolved`.
+    rewritten: HashSet<usize>,
+    /// Set as a better sheet comes in, so the line being sung carries on rather than growing again.
+    adopting: bool,
+    /// When the sheet last came in on a better answer, which the lines it rewrote fade in from.
+    resolved: std::time::Instant,
+    /// The instrumental break playing on the sheet, by when it ends, and when the sheet first drew
+    /// it playing. A break come to by a seek starts its dots from there.
+    break_seen: Option<(std::time::Duration, std::time::Instant)>,
+    /// The break playing on the sheet as the last frame drew it.
+    break_stand: Option<interlude::Stand>,
+    /// A break the song left before its end, as a seek away from it does, and when it did. The
+    /// sheet draws it on while its dots leave and its room closes.
+    break_cut: Option<(interlude::Stand, std::time::Instant)>,
+    /// The row of a break left early and how much room it still has to give up as it closes, as
+    /// the last frame drew it, so a line followed is aimed at where it stands once it has.
+    break_closing: Option<(usize, Pixels)>,
     credit: Option<Credit>,
     /// Set once the sheet has been laid out, and taken by the next render, so rows are only stood
     /// in for while the bounds the scroll handle holds are the last frame's.
@@ -621,7 +642,14 @@ impl Aside {
             swept_frame: std::time::Instant::now(),
             sweeping: None,
             showed: false,
-            resolving: false,
+            readings: Vec::new(),
+            rewritten: HashSet::new(),
+            adopting: false,
+            resolved: std::time::Instant::now(),
+            break_seen: None,
+            break_stand: None,
+            break_cut: None,
+            break_closing: None,
             credit: None,
             laid: Rc::new(Cell::new(false)),
             sheet_layout: None,
@@ -846,6 +874,11 @@ impl Aside {
         self.pinning = None;
         self.previous_active_line = None;
         self.departing_line = None;
+        self.break_seen = None;
+        self.break_stand = None;
+        self.break_cut = None;
+        self.break_closing = None;
+        self.adopting = false;
         self.placing = true;
         self.unlaid = true;
         self.laid.set(false);
@@ -1249,6 +1282,7 @@ impl Render for Aside {
 }
 
 mod body;
+mod interlude;
 mod placed;
 mod queue;
 mod rows;

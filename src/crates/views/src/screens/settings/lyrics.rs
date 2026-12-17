@@ -49,7 +49,6 @@ impl SettingsView {
                     Slot::EdgeFeatherLyrics,
                     Slot::DistanceScaleLyrics,
                     Slot::BreathingLyrics,
-                    Slot::GapDotsLyrics,
                     Slot::ParallaxLyrics,
                     Slot::LyricsMotion,
                 ]),
@@ -790,16 +789,6 @@ impl SettingsView {
             "settings-breathing-lyrics",
             self.settings.read(cx).breathing_lyrics(),
             AppSettings::set_breathing_lyrics,
-            cx,
-        )
-    }
-
-    pub(super) fn gap_dots_lyrics_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        self.lyrics_effect_row(
-            "gap-dots-lyrics",
-            "settings-gap-dots-lyrics",
-            self.settings.read(cx).gap_dots_lyrics(),
-            AppSettings::set_gap_dots_lyrics,
             cx,
         )
     }

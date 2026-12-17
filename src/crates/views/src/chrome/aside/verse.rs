@@ -1972,49 +1972,6 @@ pub(super) fn background_line_singing(
     !line_active && position >= line.start && own_sung_end(line).is_some_and(|end| position < end)
 }
 
-pub(super) fn instrumental_row(
-    progress: f32,
-    past: bool,
-    verse: Pixels,
-    theme: &ui::Theme,
-    dots: bool,
-) -> Div {
-    let note_size = verse * 1.;
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .py(verse * 0.45)
-        .children((0..3).map(|index| {
-            let note_progress = (progress * 3. - index as f32).clamp(0., 1.);
-            let tint = match past {
-                true => quiet(theme).opacity(PAST),
-                false => mix(quiet(theme).opacity(AHEAD), theme.primary, note_progress),
-            };
-            match dots {
-                true => {
-                    let size = (verse * 0.26).clamp(px(6.), px(16.));
-                    div()
-                        .size(size)
-                        .rounded_full()
-                        .bg(tint.opacity(0.3 + 0.7 * note_progress))
-                        .layer_scale(0.7 + 0.3 * note_progress)
-                }
-                false => div()
-                    .size(note_size)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        svg()
-                            .path(icons::path("icons/music-2.svg"))
-                            .size(note_size)
-                            .text_color(tint),
-                    ),
-            }
-        }))
-}
-
 pub(super) fn wordless(key: &'static str, icon: &'static str) -> gpui::AnyElement {
     Vacancy::new(i18n::lookup(key, None))
         .spoken(key)

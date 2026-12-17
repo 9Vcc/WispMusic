@@ -41,6 +41,8 @@ pub(super) struct RowLook {
     pub(super) fade: Option<(&'static str, u64, bool)>,
     pub(super) softness: f32,
     pub(super) row_blur: Pixels,
+    /// How far the line has come in on a better sheet that rewrote it, 1 once it stands.
+    pub(super) shown: f32,
     /// The playback position, for a row whose drawing follows it and `None` for any other.
     pub(super) position: Option<Duration>,
     /// The breathing swell of the line, 1 when it does not breathe.
@@ -108,6 +110,7 @@ impl PartialEq for RowLook {
             && self.fade == other.fade
             && self.softness == other.softness
             && self.row_blur == other.row_blur
+            && self.shown == other.shown
             && self.position == other.position
             && self.breath == other.breath
             && self.verse == other.verse

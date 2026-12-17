@@ -1,5 +1,6 @@
 use super::*;
 use gpui::StyleRefinement;
+use super::interlude::{Interlude, Stand};
 use super::placed::Placed;
 use super::words::Words;
 use super::queue::*;
@@ -598,7 +599,12 @@ fn sheet_moving(&self, window: &Window, cx: &App) -> bool {
         || (self.pinned && self.aiming)
         || self.flying
         || self.placing
-        || self.resolving
+        || (animations && !self.rewritten.is_empty())
+        || (animations
+            && self
+                .break_seen
+                .is_some_and(|(_, at)| at.elapsed() < Interlude::ENTRANCE))
+        || (animations && self.break_cut.is_some())
         || self.unlaid
         || parallax
         || self.plain_at.is_some()
@@ -659,7 +665,7 @@ impl Aside {
             LyricsState::Missing => 4,
             LyricsState::Failed(_) => 5,
         };
-        let (f_fade, f_edge, f_distance, f_breath, f_parallax, f_karaoke, f_gap, f_blur, f_cover,
+        let (f_fade, f_edge, f_distance, f_breath, f_parallax, f_karaoke, f_blur, f_cover,
             f_plain, f_stroke, f_fan, blur_amount, font) = {
             let s = self.settings.read(cx);
             (
@@ -669,7 +675,6 @@ impl Aside {
                 s.breathing_lyrics(),
                 s.parallax_lyrics(),
                 s.karaoke_lyrics(),
-                s.gap_dots_lyrics(),
                 s.blur_lyrics(),
                 s.lyrics_cover_color(),
                 s.scroll_plain_lyrics(),
@@ -681,7 +686,7 @@ impl Aside {
         };
         let mut flags = 0u32;
         for (bit, on) in [
-            f_fade, f_edge, f_distance, f_breath, f_parallax, f_karaoke, f_gap, f_blur, f_cover,
+            f_fade, f_edge, f_distance, f_breath, f_parallax, f_karaoke, f_blur, f_cover,
             f_plain, f_stroke, f_fan, ui::effects(), ui::motion::animates(cx), self.titled,
         ]
         .iter()
@@ -862,7 +867,6 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
             edge_feather_lyrics,
             distance_scale_lyrics,
             breathing_lyrics,
-            gap_dots_lyrics,
             parallax_lyrics,
         ) = {
             let settings = self.settings.read(cx);
@@ -877,7 +881,6 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                 settings.edge_feather_lyrics(),
                 settings.distance_scale_lyrics(),
                 settings.breathing_lyrics(),
-                settings.gap_dots_lyrics(),
                 settings.parallax_lyrics(),
             )
         };
@@ -922,6 +925,8 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
         if let Some(following) = following {
             self.verse_of = following;
             self.verse_take = take;
+            self.readings = readings(lines.as_deref());
+            self.rewritten.clear();
             self.forget_verse();
             self.anchor_verse();
             let scroll = self.verse_bar.read(cx).scroll().clone();
@@ -930,10 +935,36 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                 .update(cx, |bar, _| bar.remember_offset(scroll.offset().y));
         } else if self.verse_take != take {
             self.verse_take = take;
+            let readings = readings(lines.as_deref());
             // Nothing was on screen before, so there is no change to play: the
             // sheet is simply put up.
-            self.resolving = self.showed;
+            self.rewritten = match self.showed {
+                true => rewritten(&self.readings, &readings),
+                false => HashSet::new(),
+            };
+            // Synced lyrics on screen keep their rows where they stood, so the lines the new ones
+            // read the same stay as sharp as they were rather than hazing as not laid out.
+            let kept = self.showed && !self.readings.is_empty();
+            self.readings = readings;
+            self.resolved = std::time::Instant::now();
+            // New lyrics for the same song keep a break that plays on through them, and see out
+            // one the song just left, now before whichever of their lines starts as it ended.
+            let (seen, unlaid) = (self.break_seen, self.unlaid);
+            let cut = self.break_cut.take().and_then(|(mut stand, at)| {
+                let lines = lines.as_deref().unwrap_or_default();
+                stand.line = (0..lines.len()).find(|&index| {
+                    lines[index].start.abs_diff(stand.span.end) <= BREAK_SAME
+                        && instrumental_gap_before(lines, index) >= INSTRUMENTAL_BREAK
+                })?;
+                Some((stand, at))
+            });
             self.forget_verse();
+            self.break_seen = seen;
+            self.break_cut = cut;
+            if kept {
+                self.unlaid = unlaid;
+            }
+            self.adopting = self.showed;
             self.anchor_verse();
         }
         self.showed = shown;
@@ -1067,6 +1098,9 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                 {
                     self.keep_moving(window, cx);
                 }
+                if std::mem::take(&mut self.adopting) {
+                    self.previous_active_line = active_line;
+                }
                 if self.previous_active_line != active_line {
                     if self.previous_active_line.is_some() {
                         self.departing_line = self.previous_active_line;
@@ -1083,6 +1117,37 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                     self.departing_line = None;
                 }
                 let instrumental_line = active_instrumental(lines, position);
+                let break_end = instrumental_line.map(|line| lines[line].start);
+                let same_break = |end: std::time::Duration| {
+                    break_end.is_some_and(|now| now.abs_diff(end) <= BREAK_SAME)
+                };
+                // A break that stops playing takes its room with it and moves the lines after it,
+                // so a line aimed at while it still stood, as a click is before its seek lands,
+                // is aimed at again.
+                if self.pinned && self.break_seen.is_some_and(|(end, _)| !same_break(end)) {
+                    self.aiming = true;
+                    window.request_animation_frame();
+                }
+                // A break the song leaves before its end, as a seek away from it does, sees its
+                // dots out rather than dropping them.
+                if let Some(stand) = self.break_stand.take()
+                    && animations
+                    && instrumental_line != Some(stand.line)
+                    && stand.left_early(position, singing)
+                    && !stand.cut(std::time::Duration::ZERO).over()
+                {
+                    self.break_cut = Some((stand, std::time::Instant::now()));
+                }
+                // with motion turned down the dots of a break left early are simply gone
+                if !animations {
+                    self.break_cut = None;
+                }
+                self.break_closing = None;
+                self.break_seen = match (break_end, self.break_seen) {
+                    (Some(now), Some((end, at))) if same_break(end) => Some((now, at)),
+                    (Some(now), _) => Some((now, std::time::Instant::now())),
+                    (None, _) => None,
+                };
                 let hazing = effects()
                     && self.pinned
                     && (blur_lyrics || fade_lyrics || distance_scale_lyrics);
@@ -1105,19 +1170,19 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                 if hazing && scroll.bounds_for_item(0).is_none() {
                     window.request_animation_frame();
                 }
+                let resolve = match animations && !self.rewritten.is_empty() {
+                    true => ramp(self.resolved, window),
+                    false => 1.,
+                };
+                if resolve >= 1. {
+                    self.rewritten.clear();
+                }
                 // the line being sung never turns; every other line turns away from it by how
                 // many rows it sits away over the room above or below the pinned line
 
                 for (index, line) in lines.iter().enumerate() {
                     let gap = instrumental_gap_before(lines, index);
                     let instrumental_start = line.start.saturating_sub(gap);
-                    let has_instrumental = gap >= INSTRUMENTAL_BREAK;
-                    let instrumental_progress = if has_instrumental {
-                        progress_between(instrumental_start, line.start, position)
-                    } else {
-                        0.
-                    };
-                    let instrumental_has_passed = position >= line.start;
 
                     let verse_touch = self.touch(Warm::Verse(index), sharpen, sink);
                     let notes_touch = self.touch(Warm::Break(index), sharpen, sink);
@@ -1128,74 +1193,132 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                         (false, false) => depth,
                     };
                     let haze = |depth: f32| clearing(verse_touch, depth);
-                    if has_instrumental {
+                    if gap >= INSTRUMENTAL_BREAK {
                         let notes_row = placed.row();
                         self.settled.push(false);
-                        if singing && instrumental_line == Some(index) {
-                            window.request_animation_frame();
-                        }
-                        let notes_along = rows.along(notes_row, view, drag.downward);
-                        let notes_drift = self.dragged(notes_row, notes_along, drag);
-                        drifting |= notes_drift.is_some();
-                        let notes_translation = presentation + notes_drift.unwrap_or_default();
-                        let softness = match (hazing && instrumental_line != Some(index), unlaid) {
-                            (true, true) => clearing(notes_touch, 1.),
-                            (true, false) => clearing(
-                                notes_touch,
-                                rows.softness(notes_row, view, blur, notes_translation, pin_lift),
-                            ),
-                            (false, _) => 0.,
+                        let seen = self
+                            .break_seen
+                            .filter(|_| instrumental_line == Some(index))
+                            .map(|(_, at)| at.elapsed());
+                        let span = instrumental_start..line.start;
+                        let interlude = match seen {
+                            Some(seen) => {
+                                let shown = seen.min(position.saturating_sub(instrumental_start));
+                                self.break_stand = Some(Stand {
+                                    line: index,
+                                    span: span.clone(),
+                                    position,
+                                    shown,
+                                    drawn: std::time::Instant::now(),
+                                });
+                                // the dots fill with the song as a sung word does, at its pace
+                                if singing {
+                                    self.keep_moving(window, cx);
+                                } else if animations && seen < Interlude::ENTRANCE {
+                                    window.request_animation_frame();
+                                }
+                                Some(Interlude {
+                                    span,
+                                    position,
+                                    shown,
+                                    moving: animations,
+                                    cut: None,
+                                })
+                            }
+                            None => {
+                                let cut = (self.break_cut.as_ref())
+                                    .filter(|(stand, _)| stand.line == index)
+                                    .map(|(stand, at)| stand.cut(at.elapsed()));
+                                match cut {
+                                    Some(cut) if cut.over() => {
+                                        self.break_cut = None;
+                                        None
+                                    }
+                                    Some(cut) => {
+                                        window.request_animation_frame();
+                                        Some(cut)
+                                    }
+                                    None => None,
+                                }
+                            }
                         };
-                        // Like a verse, the hover tint sits on the notes so it ends where they do.
-                        let glyphs = instrumental_row(
-                            instrumental_progress,
-                            instrumental_has_passed,
-                            verse,
-                            &theme,
-                            gap_dots_lyrics,
-                        )
-                        .px(verse_pad)
-                        .rounded(theme.radius)
-                        .when(notes_touch.warmth > 0., |this| {
-                            this.bg(theme.table_hover.opacity(notes_touch.warmth))
-                        });
-                        let notes = div()
-                            .id(("instrumental", index))
-                            .role(Role::Button)
-                            .aria_label(t!("lyrics-instrumental-break"))
-                            .when(instrumental_line == Some(index), |this| {
-                                this.aria_selected(true)
-                            })
-                            .w_full()
-                            .flex()
-                            .cursor_pointer()
-                            .child(glyphs)
-                            .when(notes_touch.depth > 0., |this| {
-                                this.layer_scale(1. - (1. - PRESSED) * notes_touch.depth)
-                            })
-                            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                                this.set_hovered(Warm::Break(index), *over, cx)
-                            }))
-                            .on_mouse_down(
-                                gpui::MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.press_verse(Warm::Break(index), true, cx)
-                                }),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.seek_verse(notes_row, instrumental_start, cx);
-                            }))
-                            .when(distance_scale_lyrics && softness > 0., |this| {
-                                this.layer_scale(1. - DISTANCE_SCALE_AMOUNT * softness)
-                            })
-                            .when(fade_lyrics && softness > 0., |this| {
-                                this.opacity(1. - VEIL * softness)
-                            })
-                            .map(|this| match (blur_lyrics, stepped(blur * softness)) {
-                                (true, soft) if soft > HAZE_LEAST => this.blur(soft),
-                                _ => this,
-                            });
-                        placed.push(adrift(notes, notes_translation, false, window));
+                        match interlude {
+                            // A break takes no room until it plays, so the sheet reads as the
+                            // lyrics alone.
+                            None => {
+                                self.drifts.remove(&notes_row);
+                                // the row is gone, so it never hears the pointer leave
+                                if self.over == Some(Warm::Break(index)) {
+                                    self.over = None;
+                                }
+                                if self.hovered == Some(Warm::Break(index)) {
+                                    self.hovered = None;
+                                }
+                                // The empty row keeps every line after it on its row number,
+                                // and gives back the gap the column leaves before it.
+                                placed.push(
+                                    div().flex_none().w_full().h(px(0.)).mb(-phrase_gap),
+                                );
+                            }
+                            Some(interlude) => {
+                                let open = interlude.open();
+                                let notes_along = rows.along(notes_row, view, drag.downward);
+                                let notes_drift = self.dragged(notes_row, notes_along, drag);
+                                drifting |= notes_drift.is_some();
+                                let notes_translation =
+                                    presentation + notes_drift.unwrap_or_default();
+                                // What the row and the gap under it take from the sheet.
+                                let whole = line_height + verse * VERSE_PADDING * 2. + phrase_gap;
+                                if interlude.cut.is_some() {
+                                    self.break_closing = Some((notes_row, whole * open));
+                                }
+                                let room = (whole - phrase_gap) * open;
+                                let shut = phrase_gap * (1. - open);
+                                // Like a verse, the hover tint sits on the dots so it ends where
+                                // they do.
+                                let glyphs = interlude
+                                    .dots(verse, room, sung.mirrored, sung.glow, window, &theme)
+                                    .px(verse_pad)
+                                    .rounded(theme.radius)
+                                    .when(notes_touch.warmth > 0., |this| {
+                                        this.bg(theme.table_hover.opacity(notes_touch.warmth))
+                                    });
+                                let notes = div()
+                                    .id(("instrumental", index))
+                                    .role(Role::Button)
+                                    .aria_label(t!("lyrics-instrumental-break"))
+                                    .aria_selected(interlude.cut.is_none())
+                                    .when(sung.mirrored, |this| this.justify_end())
+                                    .w_full()
+                                    .flex()
+                                    .cursor_pointer()
+                                    .child(glyphs)
+                                    .when(notes_touch.depth > 0., |this| {
+                                        this.layer_scale(1. - (1. - PRESSED) * notes_touch.depth)
+                                    })
+                                    .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                                        this.set_hovered(Warm::Break(index), *over, cx)
+                                    }))
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.press_verse(Warm::Break(index), true, cx)
+                                        }),
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.seek_verse(notes_row, instrumental_start, cx);
+                                    }));
+                                // The gap below the row closes with it, here on the scroller's own
+                                // child where the column lays it out.
+                                placed.push(
+                                    div()
+                                        .flex_none()
+                                        .w_full()
+                                        .mb(-shut)
+                                        .child(adrift(notes, notes_translation, false, window)),
+                                );
+                            }
+                        }
                     }
 
                     let row = placed.row();
@@ -1341,6 +1464,11 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                     let traded = index
                         .checked_sub(1)
                         .is_some_and(|previous| lines[previous].voice != line.voice);
+                    // A line a better sheet rewrote fades in out of a blur, which clears as it does.
+                    let shown = match self.rewritten.contains(&index) {
+                        true => resolve,
+                        false => 1.,
+                    };
                     // A row drawn with the song moving through it follows the position; a
                     // settled one is drawn from its look alone.
                     let live = (primary_karaoke || fade.is_some()).then_some(position);
@@ -1363,6 +1491,7 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                         fade,
                         softness,
                         row_blur,
+                        shown,
                         position: live,
                         breath,
                         verse,
@@ -1571,22 +1700,7 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
             this.layer_translate(parallax).layer_scale(1.01)
         });
 
-        // A sheet only ever replaces another once, when every source has
-        // answered, and that is the one change worth showing.
-        let sheet = match self.resolving && ui::motion::animates(cx) {
-            true => sheet
-                .with_animation(
-                    ("verse-sheet", self.verse_take as usize),
-                    Animation::new(Motion::Base.span()).with_easing(ui::ease_in_out_cubic),
-                    move |this, t| {
-                        this.blur(verse * RESOLVE_BLUR * (1. - t))
-                            .opacity(1. - RESOLVE_FADE * (1. - t))
-                    },
-                )
-                .into_any_element(),
-            false => sheet.into_any_element(),
-        };
-        sheet
+        sheet.into_any_element()
     }
 
     /// Draws the synced line `look` describes the way the sheet draws it among its rows. The
@@ -1794,14 +1908,16 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
         let opacity = match (self.settings.read(cx).fade_lyrics(), softness > 0.) {
             (true, true) => 1. - VEIL * softness,
             _ => 1.,
-        };
+        } * look.shown;
         let scale = distance_scale * look.breath;
         verse_line
             .when(opacity < 1., |this| this.opacity(opacity))
             .when(scale != 1., |this| this.layer_scale(scale))
-            .map(|this| match stepped(look.row_blur * softness) {
-                soft if soft > HAZE_LEAST => this.blur(soft),
-                _ => this,
+            .map(|this| {
+                match stepped(look.row_blur * softness + verse * RESOLVE_BLUR * (1. - look.shown)) {
+                    soft if soft > HAZE_LEAST => this.blur(soft),
+                    _ => this,
+                }
             })
     }
 
@@ -1994,13 +2110,26 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
             return;
         };
         let view = self.shown(scroll.bounds(), window, cx);
+        // A break left early gives up its room as it closes, moving the lines after it, so the
+        // verse is aimed at where it stands once the break has shut.
+        let (closing, above) = self
+            .break_closing
+            .map_or((px(0.), px(0.)), |(at, closing)| {
+                (
+                    closing,
+                    match at < row {
+                        true => closing,
+                        false => px(0.),
+                    },
+                )
+            });
         // Preserve the fractional target. Spring scrolls are presented by the compositor, so the
         // text never has to walk the raster grid while the layer is settling.
         let goal = anchored_lyrics_offset(
             view.origin.y,
-            item.origin.y,
+            item.origin.y - above,
             view.size.height,
-            scroll.max_offset().y,
+            (scroll.max_offset().y - closing).max(px(0.)),
             self.lyric_line_height(window, cx) * PIN_LIFT_LINES,
         );
         if !self.aiming {
@@ -2107,5 +2236,92 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
         };
         let goal = Self::pinned_offset(index, window, cx);
         Some(goal.clamp(Pixels::ZERO, handle.max_offset().y))
+    }
+}
+
+/// Each line of a sheet as it [reads](reading).
+fn readings(lines: Option<&[LyricsLine]>) -> Vec<String> {
+    (lines.unwrap_or_default().iter())
+        .map(|line| reading(&line.text))
+        .collect()
+}
+
+/// A line as it reads, lowercased, its words kept apart by single spaces and only their letters
+/// and digits kept, so two sources that write a line with other capitals or punctuation count as
+/// reading it the same, while "a part" and "apart" do not.
+fn reading(text: &str) -> String {
+    text.split(|letter: char| !letter.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The lines of `new` that do not read as a line of `old` standing in the same order, found by
+/// the longest run of lines the two share in order. A line rewritten to read as another line of
+/// the song, as a repeated chorus line does, still counts as rewritten.
+fn rewritten(old: &[String], new: &[String]) -> HashSet<usize> {
+    // shared[i][j] is how many lines `old[i..]` and `new[j..]` share in order
+    let mut shared = vec![vec![0usize; new.len() + 1]; old.len() + 1];
+    for i in (0..old.len()).rev() {
+        for j in (0..new.len()).rev() {
+            shared[i][j] = match old[i] == new[j] {
+                true => shared[i + 1][j + 1] + 1,
+                false => shared[i + 1][j].max(shared[i][j + 1]),
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut changed = HashSet::new();
+    while j < new.len() {
+        if i < old.len() && old[i] == new[j] {
+            i += 1;
+            j += 1;
+        } else if i < old.len() && shared[i + 1][j] > shared[i][j + 1] {
+            i += 1;
+        } else {
+            changed.insert(j);
+            j += 1;
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sheet(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|line| reading(line)).collect()
+    }
+
+    #[test]
+    fn reading_keeps_words_apart() {
+        assert_eq!(reading("A PART!"), reading("a, part"));
+        assert_ne!(
+            reading("We are a part of it"),
+            reading("We are apart of it")
+        );
+    }
+
+    #[test]
+    fn rewritten_line_reading_as_another_still_fades() {
+        let changed = rewritten(
+            &sheet(&["misheard", "chorus"]),
+            &sheet(&["chorus", "chorus"]),
+        );
+        assert_eq!(changed, HashSet::from([0]));
+        let changed = rewritten(
+            &sheet(&["chorus", "misheard"]),
+            &sheet(&["chorus", "chorus"]),
+        );
+        assert_eq!(changed, HashSet::from([1]));
+    }
+
+    #[test]
+    fn rewritten_follows_inserted_and_dropped_lines() {
+        let old = sheet(&["one", "two", "three", "four"]);
+        let new = sheet(&["one", "added", "two", "four"]);
+        assert_eq!(rewritten(&old, &new), HashSet::from([1]));
     }
 }
