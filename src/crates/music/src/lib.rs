@@ -1175,6 +1175,8 @@ pub enum SignInPrompt {
         url: String,
         hint: Option<String>,
     },
+    /// [wisp] 平台已确认登录，正在读取账号资料。
+    Reading,
     /// [wisp] 手机号验证码登录。`notice` 是状态提示（如「验证码已发送」）。
     /// 输入通道收到的文本约定：
     ///   `send:<手机号>`            —— 请求发送验证码

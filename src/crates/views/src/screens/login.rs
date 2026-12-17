@@ -7,9 +7,9 @@ use crate::shared::sign_in::SignInChoice as _;
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-    AnimationExt as _, AnyElement, App, ClipboardItem, Context, Entity, FontWeight, Hsla,
-    IntoElement, Pixels, Point, Render, SharedString, Task, Window, div, hsla, point, px, relative,
-    rgb, svg,
+    Animation, AnimationExt as _, AnyElement, App, ClipboardItem, Context, Entity, FontWeight, Hsla,
+    IntoElement, Pixels, Point, Render, SharedString, Task, Transformation, Window, div, hsla,
+    percentage, point, px, relative, rgb, svg,
 };
 use i18n::t;
 use music::{AccountChoices, SignIn, SignInPrompt};
@@ -53,7 +53,7 @@ const FROST: Pixels = px(28.);
 /// How hard the provider column blurs what lies behind it.
 const SIDE_FROST: Pixels = px(42.);
 /// How far corners bend from circular arcs toward continuous ones.
-const CORNER_SMOOTHING: f32 = 0.7;
+pub(crate) const CORNER_SMOOTHING: f32 = 0.7;
 /// How tall the bands are where the provider list fades out at its ends when the column is
 /// too short to show it whole.
 const FADE: Pixels = px(16.);
@@ -115,6 +115,8 @@ enum Scene {
     },
     /// Phone number and SMS code.
     Phone,
+    /// The platform confirmed the sign-in and the account is being read.
+    Reading,
     /// The last attempt against the selected provider failed.
     Failed(Failure),
 }
@@ -1187,14 +1189,41 @@ impl LoginView {
         div().w_full().child(form).into_any_element()
     }
 
+    /// The QR code on the white square, from a picture the platform minted or by encoding the
+    /// text ourselves.
+    fn qr_art(url: &str) -> AnyElement {
+        match QrPicture::new(url) {
+            Some(picture) => picture
+                .width(px(QR_PX))
+                .rounded(px(12.))
+                .into_any_element(),
+            None => Qr::new(url.to_owned())
+                .size(px(QR_PX))
+                .rounded(px(12.))
+                .into_any_element(),
+        }
+    }
+
+    /// The colour of icons and words painted on a solid brand surface.
+    fn on_brand(brand: Hsla, theme: &ui::Theme) -> Hsla {
+        match brand.l > 0.68 {
+            true => theme.background,
+            false => gpui::white(),
+        }
+    }
+
     /// The picture side of the card: a round disc for the welcome, phone and failure scenes,
-    /// the provider's spinner while connecting, and the QR code on white.
+    /// the provider's spinner while connecting, and the QR code on white. Once the code is
+    /// scanned the brand colour grows over the tile around a phone, and while the account is
+    /// read it turns into the account mark with a turning arc.
     fn tile(
         &self,
         scene: &Scene,
         selected: Option<&ProviderInfo>,
         brand: Option<Hsla>,
         scene_t: f32,
+        scene_age: f32,
+        time: f32,
         animates: bool,
         cx: &App,
     ) -> AnyElement {
@@ -1204,6 +1233,7 @@ impl LoginView {
             true => ui::ease_out_cubic(scene_t.clamp(0., 1.)),
             false => 1.,
         };
+        let on_brand = Self::on_brand(brand, &theme);
         let disc = |bg: Hsla, icon: &'static str, color: Hsla| {
             div()
                 .flex()
@@ -1219,6 +1249,184 @@ impl LoginView {
                         .text_color(color),
                 )
         };
+
+        if let Scene::Code {
+            url,
+            confirming: true,
+            ..
+        } = scene
+        {
+            let age = match animates {
+                true => scene_age,
+                false => 10.,
+            };
+            let source_opacity = 1. - part_f(age, 0., 0.11, ui::ease_in_out_cubic);
+            let cover = part_f(age, 0., 0.42, ui::ease_in_out_cubic);
+            let disc_t = part_f(age, 0.18, 0.46, ui::ease_out_cubic);
+            let phone_t = part_f(age, 0.20, 0.46, ui::ease_out_cubic);
+            let ring_strength = part_f(age, 0.45, 0.65, ui::ease_out_cubic);
+            let grown = TILE * 0.5 * cover;
+            let cover_size = TILE * cover;
+            let cover_radius = mix_f(grown, 12., cover);
+            let cover_offset = (TILE - cover_size) / 2.;
+            let mut rings: Vec<AnyElement> = Vec::new();
+            for offset in [0.0f32, 0.5] {
+                let phase = (time / 1.8 + offset).fract();
+                let at = ui::ease_out_cubic(phase);
+                let radius = mix_f(44., 94., at);
+                let opacity = ring_strength * (1. - phase) * 0.5;
+                rings.push(
+                    div()
+                        .absolute()
+                        .left(px((TILE / 2.) - radius))
+                        .top(px((TILE / 2.) - radius))
+                        .size(px(radius * 2.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(on_brand.opacity(opacity))
+                        .into_any_element(),
+                );
+            }
+            let center = |content: AnyElement| {
+                div()
+                    .absolute()
+                    .left(px(0.))
+                    .top(px(0.))
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(content)
+                    .into_any_element()
+            };
+            let disc_el = center(
+                div()
+                    .size(px(88.))
+                    .rounded_full()
+                    .bg(on_brand.opacity(0.13))
+                    .opacity(disc_t)
+                    .when(disc_t < 1. && animates, |this| {
+                        this.layer_scale(0.8 + 0.2 * disc_t)
+                    })
+                    .into_any_element(),
+            );
+            let phone_el = center(
+                div()
+                    .opacity(phone_t)
+                    .when(phone_t < 1. && animates, |this| {
+                        this.layer_scale(0.86 + 0.14 * phone_t)
+                    })
+                    .child(
+                        svg()
+                            .path(icons::path("icons/smartphone.svg"))
+                            .size(px(36.))
+                            .text_color(on_brand),
+                    )
+                    .into_any_element(),
+            );
+            let tile = div()
+                .relative()
+                .flex_none()
+                .size(px(TILE))
+                .rounded(px(16.))
+                .corner_smoothing(CORNER_SMOOTHING)
+                .overflow_hidden()
+                .bg(theme.secondary.opacity(0.45))
+                .when(source_opacity > 0., |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .left(px(0.))
+                            .top(px(0.))
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .opacity(source_opacity)
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(0.))
+                                    .top(px(0.))
+                                    .size_full()
+                                    .rounded(px(16.))
+                                    .corner_smoothing(CORNER_SMOOTHING)
+                                    .bg(gpui::white()),
+                            )
+                            .child(Self::qr_art(url.as_str())),
+                    )
+                })
+                .when(cover > 0., |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .left(px(cover_offset))
+                            .top(px(cover_offset))
+                            .size(px(cover_size))
+                            .rounded(px(cover_radius))
+                            .corner_smoothing(CORNER_SMOOTHING)
+                            .bg(brand),
+                    )
+                })
+                .when(ring_strength > 0., |this| this.children(rings))
+                .child(disc_el)
+                .child(phone_el);
+            return tile.into_any_element();
+        }
+
+        if matches!(scene, Scene::Reading) {
+            let arc = svg()
+                .path(icons::path("icons/loader-circle.svg"))
+                .size(px(118.))
+                .text_color(on_brand.opacity(0.88));
+            let arc = match animates {
+                true => arc
+                    .with_animation(
+                        "login-reading-arc",
+                        Animation::new(Duration::from_millis(1200)).repeat_synced(),
+                        |arc, turned| {
+                            arc.with_transformation(Transformation::rotate(percentage(turned)))
+                        },
+                    )
+                    .into_any_element(),
+                false => arc.into_any_element(),
+            };
+            return div()
+                .relative()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(TILE))
+                .rounded(px(16.))
+                .corner_smoothing(CORNER_SMOOTHING)
+                .overflow_hidden()
+                .bg(brand)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(88.))
+                        .rounded_full()
+                        .bg(on_brand.opacity(0.13))
+                        .child(
+                            svg()
+                                .path(icons::path("icons/user.svg"))
+                                .size(px(36.))
+                                .text_color(on_brand),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px((TILE - 118.) / 2.))
+                        .top(px((TILE - 118.) / 2.))
+                        .child(arc),
+                )
+                .into_any_element();
+        }
+
         let content: AnyElement = match scene {
             Scene::Welcome => disc(
                 theme.secondary,
@@ -1252,22 +1460,14 @@ impl LoginView {
                     })
                     .into_any_element()
             }
-            Scene::Code { url, .. } => match QrPicture::new(url.as_str()) {
-                Some(picture) => picture
-                    .width(px(QR_PX))
-                    .rounded(px(12.))
-                    .into_any_element(),
-                None => Qr::new(url.clone())
-                    .size(px(QR_PX))
-                    .rounded(px(12.))
-                    .into_any_element(),
-            },
+            Scene::Code { url, .. } => Self::qr_art(url.as_str()),
             Scene::Phone => disc(
                 theme.secondary,
                 "icons/smartphone.svg",
                 theme.foreground.opacity(0.72),
             )
             .into_any_element(),
+            Scene::Reading => div().into_any_element(),
             Scene::Failed(failure) => {
                 let offline = failure.offline();
                 let color = match offline {
@@ -1427,25 +1627,38 @@ impl LoginView {
         for (index, step) in marks.iter().enumerate() {
             if index > 0 {
                 let done = index <= current;
-                let line = div().h(px(2.)).rounded_full().bg(match done {
-                    true => brand,
-                    false => theme.border.opacity(0.9),
-                });
+                let fill = div()
+                    .absolute()
+                    .left(px(0.))
+                    .top(px(0.))
+                    .h_full()
+                    .rounded_full()
+                    .bg(brand);
                 let connector = div()
-                    .flex()
-                    .items_center()
+                    .relative()
                     .w(px(STEP_LINE))
                     .h(px(2.))
-                    .child(match (done, animates) {
-                        (true, true) => line
-                            .with_animation(
-                                SharedString::from(format!("login-step-line-{index}")),
-                                ui::motion::Motion::Slow.animation(),
-                                |line, t| line.w(px(STEP_LINE * t)),
-                            )
-                            .into_any_element(),
-                        (true, false) => line.w(px(STEP_LINE)).into_any_element(),
-                        (false, _) => line.w(px(0.)).into_any_element(),
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(0.))
+                            .top(px(0.))
+                            .w_full()
+                            .h_full()
+                            .rounded_full()
+                            .bg(theme.border.opacity(0.9)),
+                    )
+                    .when(done, |this| {
+                        this.child(match animates {
+                            true => fill
+                                .with_animation(
+                                    SharedString::from(format!("login-step-line-{index}")),
+                                    ui::motion::Motion::Slow.animation(),
+                                    |line, t| line.w(px(STEP_LINE * t)),
+                                )
+                                .into_any_element(),
+                            false => fill.w(px(STEP_LINE)).into_any_element(),
+                        })
                     });
                 items.push(connector.into_any_element());
             }
@@ -1601,6 +1814,7 @@ impl Render for LoginView {
             Some(SignInPrompt::Verify { kind, context }) => Some((kind.clone(), context.clone())),
             _ => None,
         };
+        let reading = matches!(&prompt, Some(SignInPrompt::Reading));
         let state_failure = match &state {
             SessionState::Failed(failure) => Some(failure.clone()),
             _ => None,
@@ -1625,6 +1839,7 @@ impl Render for LoginView {
         let scene = match (selected, &selected_failure, &method) {
             (None, _, _) => Scene::Welcome,
             (Some(_), Some(failure), _) => Scene::Failed(failure.clone()),
+            (Some(_), None, _) if reading => Scene::Reading,
             (Some(_), None, Some(_)) => match qr_scene.clone() {
                 Some((url, hint, confirming)) => Scene::Code {
                     url,
@@ -1658,6 +1873,10 @@ impl Render for LoginView {
                 selected_slug.as_deref().unwrap_or("")
             ),
             Scene::Phone => format!("phone:{}", selected_slug.as_deref().unwrap_or("")),
+            Scene::Reading => format!(
+                "reading:{}:{method_key}",
+                selected_slug.as_deref().unwrap_or("")
+            ),
             Scene::Failed(failure) => format!(
                 "failed:{}:{}",
                 selected_slug.as_deref().unwrap_or(""),
@@ -1683,6 +1902,10 @@ impl Render for LoginView {
         };
         let enter_t = progress(self.entered_at, ui::motion::Motion::Base.span());
         let scene_t = progress(self.scene_at, ui::motion::Motion::Base.span());
+        let scene_age = match animates {
+            true => self.scene_at.elapsed().as_secs_f32(),
+            false => 10.,
+        };
 
         let lamp = match &self.hovered {
             Some(slug) => crate::shared::marks::ProviderMark::of(slug.as_ref()).brand(cx),
@@ -1773,7 +1996,9 @@ impl Render for LoginView {
                 steps = Some((STEPS, 0));
             }
             Scene::Code {
-                hint, confirming, ..
+                hint,
+                confirming: false,
+                ..
             } => {
                 let slug = selected_slug.clone().unwrap_or_default();
                 let name = selected_name.clone().unwrap_or_default();
@@ -1784,10 +2009,7 @@ impl Render for LoginView {
                     &chosen_method,
                     hint.clone(),
                 ));
-                note = match confirming {
-                    true => None,
-                    false => Some(t!("login-qr-note")),
-                };
+                note = Some(t!("login-qr-note"));
                 if let Some(owner) = selected_slug.clone() {
                     let chosen = method.clone().unwrap_or(SignIn::Qr);
                     actions.push(
@@ -1803,10 +2025,17 @@ impl Render for LoginView {
                             .into_any_element(),
                     );
                 }
-                steps = Some((STEPS, match confirming {
-                    true => 1,
-                    false => 0,
-                }));
+                steps = Some((STEPS, 0));
+            }
+            Scene::Code {
+                confirming: true, ..
+            } => {
+                headline = Some(t!("login-qr-scanned"));
+                steps = Some((STEPS, 1));
+            }
+            Scene::Reading => {
+                headline = Some(t!("login-reading-account"));
+                steps = Some((STEPS, 2));
             }
             Scene::Phone => {
                 let slug = selected_slug.clone().unwrap_or_default();
@@ -1826,7 +2055,6 @@ impl Render for LoginView {
                         .on_click(cx.listener(|this, _, _, cx| this.submit_phone(cx)))
                         .into_any_element(),
                 );
-                steps = Some((STEPS, 1));
             }
             Scene::Failed(failure) => {
                 content = Some(
@@ -1850,8 +2078,15 @@ impl Render for LoginView {
             }
         }
 
-        let tabs = match (selected_slug.as_deref(), methods.len()) {
-            (Some(slug), len) if len > 1 => {
+        let hide_tabs = matches!(
+            &scene,
+            Scene::Code {
+                confirming: true,
+                ..
+            } | Scene::Reading
+        );
+        let tabs = match (selected_slug.as_deref(), methods.len(), hide_tabs) {
+            (Some(slug), len, false) if len > 1 => {
                 let active = methods
                     .iter()
                     .position(|candidate| Some(candidate) == method.as_ref())
@@ -1871,7 +2106,7 @@ impl Render for LoginView {
         let step_marks_el = steps.map(|(marks, current)| {
             Self::step_marks(&marks, current, primary_brand, time, animates, cx)
         });
-        let tile_el = self.tile(&scene, selected, brand, scene_t, animates, cx);
+        let tile_el = self.tile(&scene, selected, brand, scene_t, scene_age, time, animates, cx);
         let scene_ease = match animates {
             true => ui::ease_out_cubic(scene_t.clamp(0., 1.)),
             false => 1.,
@@ -2171,6 +2406,43 @@ impl Render for LoginView {
             })
             .into_any_element()
     }
+}
+
+/// Where the sign-in tile's centre sits in the window, matching this card's layout.
+pub(crate) fn tile_center(window: &Window, cx: &App) -> Point<Pixels> {
+    let theme = *cx.theme();
+    let viewport = window.viewport_size();
+    let pad = theme.metrics.pad;
+    let title = theme.metrics.title_bar;
+    let narrow = !Chrome::window_room(window).fits(Room::Wide);
+    let card_w = match narrow {
+        true => (viewport.width - pad * 2.).max(px(320.)),
+        false => (viewport.width - pad * 2.)
+            .min(px(CARD_W))
+            .max(px(320.)),
+    };
+    let area_height = (viewport.height - title - pad).max(px(CARD_MIN_H));
+    let card_top = title + (area_height - px(CARD_MIN_H)) / 2.;
+    let card_left = (viewport.width - card_w) / 2.;
+    match narrow {
+        true => point(
+            card_left + card_w / 2.,
+            card_top + px(HEADER_H + 4. + 34. + 12. + 20. + TILE / 2.),
+        ),
+        false => point(
+            card_left + px(SIDE_W + BODY_PAD + TILE / 2.),
+            card_top + px((CARD_MIN_H + HEADER_H) / 2.),
+        ),
+    }
+}
+
+/// A slice from `from` to `to` seconds eased into 0..=1.
+fn part_f(t: f32, from: f32, to: f32, ease: impl Fn(f32) -> f32) -> f32 {
+    ease(((t - from) / (to - from)).clamp(0., 1.))
+}
+
+fn mix_f(a: f32, b: f32, k: f32) -> f32 {
+    a + (b - a) * k
 }
 
 fn verify_detail(kind: &str, context: &str) -> SharedString {

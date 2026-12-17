@@ -1233,6 +1233,11 @@ impl WasmProvider {
                         prompt(SignInPrompt::Secret);
                         input_text = input.recv().await.context("sign-in was cancelled")?;
                     }
+                    wisp_plugin_api::Prompt::Reading => {
+                        prompt(SignInPrompt::Reading);
+                        input_text.clear();
+                        tokio::time::sleep(Duration::from_millis(650)).await;
+                    }
                 },
                 wisp_plugin_api::SignInStep::Wait { ms } => {
                     tokio::time::sleep(Duration::from_millis(ms)).await;

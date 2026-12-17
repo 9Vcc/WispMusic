@@ -1169,8 +1169,7 @@ impl Session {
         let login = self.login;
         let method = self.login_method.clone();
         if let Some(index) = self.awaiting {
-            let provider = self.providers[index].clone();
-            self.io.spawn(async move { provider.abandon() });
+            self.providers[index].abandon();
         }
         self.task = None;
         self.prompt_task = None;

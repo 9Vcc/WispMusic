@@ -24,6 +24,7 @@ use crate::chrome::{
     Busy, PlayerBar, ThemeInvite, TitleBar, TitleBarEvent, TitleBarOptions, ToastStack, Toolbar,
     Tooled, Wallpaper,
 };
+use crate::screens::login_success::LoginSuccessView;
 use crate::screens::picks::{DailyEmpty, RadioHeader, RadioView};
 use crate::screens::search::SearchView;
 use crate::screens::settings::SettingsHeader;
@@ -167,6 +168,8 @@ pub struct Root {
     playback: Entity<Playback>,
     io: Io,
     login: Entity<LoginView>,
+    /// 登录成功后铺满窗口的颜色动画，账户读完后播放。
+    login_done: Entity<LoginSuccessView>,
     title_bar: Entity<TitleBar>,
     ambient: Entity<Ambient>,
     /// The question before a linked theme is installed, drawn over whichever shell is up.
@@ -239,7 +242,8 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&session, |this, session, cx| {
-            if matches!(session.read(cx).state(), SessionState::SignedOut) {
+            let state = session.read(cx).state().clone();
+            if matches!(state, SessionState::SignedOut) {
                 this.navigation_transition = None;
                 this.shell_entrance = None;
                 this.shell_zoom = None;
@@ -255,11 +259,33 @@ impl Root {
                 this.screens.playlist = None;
                 this.screens.playlist_detail = None;
             }
+            if this.signing_in && !this.login_done.read(cx).active() {
+                if let SessionState::SignedIn(profile) = &state {
+                    let active = {
+                        let session = session.read(cx);
+                        session.provider_slug().map(|slug| {
+                            let name = session
+                                .providers()
+                                .find(|info| info.slug.as_ref() == slug)
+                                .map(|info| info.name.clone())
+                                .unwrap_or_else(|| gpui::SharedString::from(slug));
+                            (gpui::SharedString::from(slug), name)
+                        })
+                    };
+                    if let Some((slug, name)) = active {
+                        let profile = profile.clone();
+                        this.login_done.update(cx, |done, cx| {
+                            done.play(slug, name, profile, cx);
+                        });
+                    }
+                }
+            }
             cx.notify();
         })
         .detach();
 
         let login = cx.new(|cx| LoginView::new(session.clone(), cx));
+        let login_done = cx.new(LoginSuccessView::new);
 
         let navigation = router::trail(cx);
 
@@ -418,6 +444,7 @@ impl Root {
             playback,
             io,
             login,
+            login_done,
             title_bar,
             shells: Shells {
                 workspace,
@@ -1824,7 +1851,8 @@ impl Render for Root {
                         ),
                     ),
             )
-            .when(!show_sign_in, |this| this.child(shell));
+            .when(!show_sign_in, |this| this.child(shell))
+            .child(self.login_done.clone());
         // A closed menu or dialog fades out here, over everything else in the window.
         let root = root.child(ui::lingers());
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]

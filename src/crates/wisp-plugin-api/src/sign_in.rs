@@ -53,6 +53,9 @@ pub enum Prompt {
         notice: Option<String>,
     },
     Secret,
+    /// The platform confirmed the sign-in and the plugin is finishing the account exchange.
+    /// The host shows the reading-account state, waits briefly, then asks for the next step.
+    Reading,
 }
 
 /// A secondary verification step. KuGou answers some requests with `ssa-code` and expects a
@@ -75,6 +78,15 @@ pub struct Verify {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reading_prompt_round_trips() {
+        let step = SignInStep::Prompt(Prompt::Reading);
+        let json = serde_json::to_string(&step).expect("serializes");
+        assert_eq!(json, r#"{"step":"prompt","kind":"reading"}"#);
+        let back: SignInStep = serde_json::from_str(&json).expect("parses");
+        assert_eq!(back, step);
+    }
 
     #[test]
     fn a_qr_prompt_round_trips() {

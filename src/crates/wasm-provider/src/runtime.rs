@@ -283,7 +283,10 @@ impl Host for SessionHost {
             }
             let response = builder.send().await.map_err(|error| {
                 PluginError::new(
-                    ErrorCode::Network,
+                    match error.is_timeout() {
+                        true => ErrorCode::Timeout,
+                        false => ErrorCode::Network,
+                    },
                     format!("the plugin request failed: {error}"),
                 )
             })?;
@@ -300,7 +303,10 @@ impl Host for SessionHost {
                 .collect();
             let body = response.bytes().await.map_err(|error| {
                 PluginError::new(
-                    ErrorCode::Network,
+                    match error.is_timeout() {
+                        true => ErrorCode::Timeout,
+                        false => ErrorCode::Network,
+                    },
                     format!("the plugin response failed: {error}"),
                 )
             })?;
