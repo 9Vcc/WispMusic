@@ -23,7 +23,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use semver::Version;
 use wisp_plugin_api::{ABI_MAJOR, Manifest};
-use wisp_plugin_pack::{VerifyOptions, load as load_package};
+use wisp_plugin_pack::VerifyOptions;
 
 use music::MusicProvider;
 
@@ -303,51 +303,62 @@ fn scan_flat(dir: &Path) -> Vec<PluginInfo> {
         {
             continue;
         }
-        let package = match load_package(&path, &flat_verify_options()) {
-            Ok(package) => package,
+        let probe = match wisp_plugin_pack::probe(&path, &flat_verify_options()) {
+            Ok(probe) => probe,
             Err(error) => {
                 log::warn!("plugins: cannot read {}: {error:#}", path.display());
                 continue;
             }
         };
-        if package.manifest.abi.major != ABI_MAJOR {
+        let manifest = probe.manifest();
+        if manifest.abi.major != ABI_MAJOR {
             log::warn!(
                 "plugins: {} needs ABI {}, skipping",
-                package.manifest.slug,
-                package.manifest.abi.major
+                manifest.slug,
+                manifest.abi.major
             );
             continue;
         }
-        if package.manifest.slug.is_empty() || package.manifest.id.is_empty() {
+        if manifest.slug.is_empty() || manifest.id.is_empty() {
             log::warn!("plugins: {} has an empty id or slug", path.display());
             continue;
         }
-        let Ok(version) = Version::parse(&package.manifest.version) else {
+        let Ok(version) = Version::parse(&manifest.version) else {
             log::warn!(
                 "plugins: {} has an invalid version {}",
                 path.display(),
-                package.manifest.version
+                manifest.version
             );
             continue;
         };
         log::info!(
             "plugins: loaded flat package {} {} from {}",
-            package.manifest.slug,
-            package.manifest.version,
+            manifest.slug,
+            manifest.version,
             path.display()
         );
-        let icon = package
-            .manifest
+        // Only the icon is inflated while scanning; the wasm payload stays on disk until the
+        // package is actually instantiated.
+        let icon = manifest
             .assets
             .icon
             .as_deref()
-            .and_then(|name| package.entry(name))
-            .map(|entry| entry.raw.clone());
+            .and_then(|name| match probe.entry(name) {
+                Ok(entry) => entry,
+                Err(error) => {
+                    log::warn!(
+                        "plugins: cannot read the icon of {}: {error:#}",
+                        path.display()
+                    );
+                    None
+                }
+            });
+        let manifest = manifest.clone();
         groups
-            .entry(package.manifest.id.clone())
+            .entry(manifest.id.clone())
             .or_default()
             .push(FlatEntry {
-                manifest: package.manifest,
+                manifest,
                 path,
                 icon,
                 version,
@@ -565,13 +576,13 @@ pub fn flat_versions(dir: &Path, id: &str) -> Result<Vec<(Version, PathBuf)>> {
         {
             continue;
         }
-        let Ok(package) = load_package(&path, &flat_verify_options()) else {
+        let Ok(probe) = wisp_plugin_pack::probe(&path, &flat_verify_options()) else {
             continue;
         };
-        if package.manifest.id != id {
+        if probe.manifest().id != id {
             continue;
         }
-        if let Ok(version) = Version::parse(&package.manifest.version) {
+        if let Ok(version) = Version::parse(&probe.manifest().version) {
             versions.push((version, path));
         }
     }

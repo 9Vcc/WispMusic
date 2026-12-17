@@ -1075,7 +1075,7 @@ impl WasmProvider {
     ) -> Result<Arc<dyn MusicProvider>> {
         let package = std::fs::canonicalize(package)
             .with_context(|| format!("cannot resolve {}", package.display()))?;
-        let loaded = wisp_plugin_pack::load(
+        let probe = wisp_plugin_pack::probe(
             &package,
             &wisp_plugin_pack::VerifyOptions {
                 public_key: None,
@@ -1084,7 +1084,8 @@ impl WasmProvider {
                 skip_signature: true,
             },
         )?;
-        let hosts = loaded.manifest.network.hosts.clone();
+        let manifest = probe.manifest().clone();
+        let hosts = manifest.network.hosts.clone();
         let host = sound::dns::try_handle().map(|handle| {
             let http = music::tls::preconfigure(reqwest::Client::builder())
                 .dns_resolver(sound::dns::dns())
@@ -1094,13 +1095,8 @@ impl WasmProvider {
             host.set_storage_dir(super::plugins_dir().join(slug).join("data"));
             Arc::new(host)
         });
-        let plugin = super::runtime::shared(&package, host)?;
-        Ok(Arc::new(Self::with_manifest(
-            plugin,
-            loaded.manifest,
-            slug,
-            name,
-        )))
+        let plugin = super::runtime::shared_with_manifest(&package, manifest.clone(), host)?;
+        Ok(Arc::new(Self::with_manifest(plugin, manifest, slug, name)))
     }
 
     pub fn new(plugin: Arc<WasmPlugin>, slug: &'static str, name: &'static str) -> Self {

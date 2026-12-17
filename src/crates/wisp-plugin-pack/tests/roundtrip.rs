@@ -442,3 +442,51 @@ fn the_manifest_entry_must_be_in_the_container() -> Result<()> {
     assert!(format!("{error:#}").contains("missing"), "{error:#}");
     Ok(())
 }
+
+#[test]
+fn a_probe_reads_the_manifest_and_one_entry_without_decoding_the_rest() -> Result<()> {
+    let temp = TempDir::new()?;
+    let source = temp.path().join("source");
+    let package = signed_package(&source, "1.0.0")?;
+    let path = temp.path().join("demo.wisp");
+    write_wisp(&package, &path)?;
+
+    let probe = wisp_plugin_pack::probe(&path, &verify_options())?;
+    assert_eq!(probe.manifest().id, "demo");
+    assert_eq!(probe.manifest().version, "1.0.0");
+    assert!(probe.signed());
+    assert_eq!(
+        probe.entry_names().collect::<Vec<_>>(),
+        ["LICENSE", "icons/demo.svg", "lib.wasm"]
+    );
+    assert_eq!(probe.entry("icons/demo.svg")?, Some(b"<svg/>".to_vec()));
+    assert!(probe.entry("missing")?.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_probe_skips_entry_digests_until_an_entry_is_read() -> Result<()> {
+    let temp = TempDir::new()?;
+    let source = temp.path().join("source");
+    let package = signed_package(&source, "1.0.0")?;
+    let path = temp.path().join("demo.wisp");
+    write_wisp(&package, &path)?;
+    // Flip one byte of the last payload entry (the stored wasm); the table and manifest stay
+    // intact, so only a caller that decodes the entry sees the damage.
+    let mut bytes = fs::read(&path)?;
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    let corrupt = temp.path().join("corrupt.wisp");
+    fs::write(&corrupt, &bytes)?;
+
+    let probe = wisp_plugin_pack::probe(&corrupt, &verify_options())?;
+    assert_eq!(probe.manifest().version, "1.0.0");
+    assert!(probe.entry("icons/demo.svg")?.is_some());
+    let error = probe
+        .entry("lib.wasm")
+        .expect_err("the digest is checked on read");
+    assert!(format!("{error:#}").contains("SHA-256"), "{error:#}");
+    let error = load(&corrupt, &verify_options()).expect_err("load checks every entry");
+    assert!(format!("{error:#}").contains("SHA-256"), "{error:#}");
+    Ok(())
+}

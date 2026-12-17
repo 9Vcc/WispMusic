@@ -9,14 +9,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
 use wisp_plugin_api::{
     ErrorCode, Header, Host, HttpMethod, HttpRequest, HttpResponse, LogLevel, Manifest, PluginError,
 };
 use wisp_plugin_host::{LoadedPlugin as HostPlugin, PolicyHost, Runtime};
-use wisp_plugin_pack::{VerifyOptions, load as load_package};
+use wisp_plugin_pack::{VerifyOptions, load as load_package, probe as probe_package};
 
 pub(crate) fn verify_options() -> VerifyOptions {
     VerifyOptions {
@@ -474,9 +474,25 @@ pub fn sign_in_required_for(slug: &str) -> Option<bool> {
 /// compile the package, which can take seconds, and the UI reads health through `health_for`
 /// on the main thread — holding the registry lock across that work would freeze it.
 pub fn shared(package: &Path, host: Option<Arc<SessionHost>>) -> Result<Arc<WasmPlugin>> {
+    let manifest = probe_package(
+        &fs::canonicalize(package)
+            .with_context(|| format!("cannot resolve {}", package.display()))?,
+        &verify_options(),
+    )?
+    .manifest()
+    .clone();
+    shared_with_manifest(package, manifest, host)
+}
+
+/// [`shared`] for a caller that already read the package manifest, so the package is not
+/// inspected twice while a provider is built.
+pub(crate) fn shared_with_manifest(
+    package: &Path,
+    manifest: Manifest,
+    host: Option<Arc<SessionHost>>,
+) -> Result<Arc<WasmPlugin>> {
     let package = fs::canonicalize(package)
         .with_context(|| format!("cannot resolve {}", package.display()))?;
-    let manifest = load_package(&package, &verify_options())?.manifest;
     let slots = SHARED.get_or_init(|| Mutex::new(HashMap::new()));
 
     let existing = {
@@ -497,8 +513,10 @@ pub fn shared(package: &Path, host: Option<Arc<SessionHost>>) -> Result<Arc<Wasm
     }
 
     let plugin = Arc::new(match host {
-        Some(host) => WasmPlugin::with_session_host(&package, host)?,
-        None => WasmPlugin::new(&package)?,
+        Some(host) => {
+            WasmPlugin::with_session_host_and_manifest(&package, host, manifest.clone())?
+        }
+        None => WasmPlugin::with_host(&package, None)?,
     });
     {
         let mut slots = slots
@@ -551,8 +569,27 @@ impl Drop for HighPriority<'_> {
     }
 }
 
+/// The file state a package was last read at, so a file overwritten under the same name (as a
+/// development loop does) is noticed and read again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl Stamp {
+    fn of(path: &Path) -> Self {
+        let metadata = fs::metadata(path).ok();
+        Self {
+            len: metadata.as_ref().map_or(0, fs::Metadata::len),
+            modified: metadata.and_then(|metadata| metadata.modified().ok()),
+        }
+    }
+}
+
 struct State {
     package: PathBuf,
+    stamp: Stamp,
     previous: Option<PathBuf>,
     loaded: Option<Loaded>,
     failed: Option<String>,
@@ -572,6 +609,7 @@ struct Loaded {
 
 struct Staged {
     package: PathBuf,
+    stamp: Stamp,
     loaded: Loaded,
     description: String,
 }
@@ -582,27 +620,41 @@ impl WasmPlugin {
     }
 
     pub fn with_host(package: &Path, host: Option<Arc<dyn Host>>) -> Result<Self> {
-        Self::build(package, host, None)
+        Self::build(package, host, None, None)
     }
 
     pub fn with_session_host(package: &Path, host: Arc<SessionHost>) -> Result<Self> {
-        Self::build(package, None, Some(host))
+        Self::build(package, None, Some(host), None)
+    }
+
+    fn with_session_host_and_manifest(
+        package: &Path,
+        host: Arc<SessionHost>,
+        manifest: Manifest,
+    ) -> Result<Self> {
+        Self::build(package, None, Some(host), Some(manifest))
     }
 
     fn build(
         package: &Path,
         host: Option<Arc<dyn Host>>,
         session_host: Option<Arc<SessionHost>>,
+        manifest: Option<Manifest>,
     ) -> Result<Self> {
         let package = fs::canonicalize(package)
             .with_context(|| format!("cannot resolve {}", package.display()))?;
-        let loaded = load_package(&package, &verify_options())?;
+        let manifest = match manifest {
+            Some(manifest) => manifest,
+            None => probe_package(&package, &verify_options())?.manifest().clone(),
+        };
+        let stamp = Stamp::of(&package);
         Ok(Self {
-            manifest: loaded.manifest,
+            manifest,
             host,
             session_host,
             state: Mutex::new(State {
                 package,
+                stamp,
                 previous: None,
                 loaded: None,
                 failed: None,
@@ -620,13 +672,16 @@ impl WasmPlugin {
     /// Replaces the active package after a hot install. The new module is compiled and
     /// described as a shadow instance first; if an op is running, it waits in `pending` and is
     /// activated at the first idle window. A bad shadow leaves the active instance untouched.
+    /// The same package file unchanged is a no-op, and one whose bytes were overwritten is
+    /// instantiated again even when the path and version stayed the same.
     pub fn swap(&self, package: &Path) -> Result<()> {
         let package = fs::canonicalize(package)
             .with_context(|| format!("cannot resolve {}", package.display()))?;
+        let stamp = Stamp::of(&package);
         if let Ok(state) = self.state.try_lock()
             && state.package == package
-            && state.loaded.is_some()
             && state.failed.is_none()
+            && state.stamp == stamp
         {
             return Ok(());
         }
@@ -635,6 +690,7 @@ impl WasmPlugin {
         let version = loaded.version.clone();
         let staged = Staged {
             package,
+            stamp,
             loaded,
             description,
         };
@@ -683,6 +739,7 @@ impl WasmPlugin {
             .then(|| p95(&state.samples))
             .flatten();
         state.package = staged.package;
+        state.stamp = staged.stamp;
         state.failed = None;
         state.description = Some(staged.description);
         state.samples.clear();
@@ -805,6 +862,7 @@ impl WasmPlugin {
         match self.instantiate(&previous) {
             Ok((loaded, description)) => {
                 self.apply_session_policy(&loaded);
+                state.stamp = Stamp::of(&previous);
                 state.package = previous;
                 state.loaded = Some(loaded);
                 state.description = Some(description);
@@ -1124,6 +1182,31 @@ mod tests {
         assert_eq!(plugin.describe().expect("describe"), "one");
         plugin.swap(&two).expect("the hot swap");
         assert_eq!(plugin.describe().expect("describe"), "two");
+    }
+
+    #[test]
+    fn swapping_an_unchanged_package_keeps_the_lazy_load() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let package = marked_package(dir.path(), "7.0.0", "one");
+        let plugin = WasmPlugin::new(&package).expect("the plugin");
+        plugin.swap(&package).expect("the same package is a no-op");
+        assert!(
+            plugin.state.lock().expect("the state lock").loaded.is_none(),
+            "an unchanged package is still loaded lazily"
+        );
+        assert_eq!(plugin.describe().expect("describe"), "one");
+    }
+
+    #[test]
+    fn swapping_an_overwritten_package_reloads_it_in_place() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let package = marked_package(dir.path(), "8.0.0", "one");
+        let plugin = WasmPlugin::new(&package).expect("the plugin");
+        assert_eq!(plugin.describe().expect("describe"), "one");
+        // Same path and version, different bytes: the development loop overwrote the file.
+        marked_package(dir.path(), "8.0.0", "a longer marker");
+        plugin.swap(&package).expect("the hot swap");
+        assert_eq!(plugin.describe().expect("describe"), "a longer marker");
     }
 
     #[test]

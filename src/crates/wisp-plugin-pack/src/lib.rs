@@ -310,7 +310,13 @@ pub fn read_zip(path: &Path, options: &VerifyOptions) -> Result<Package> {
     let manifest: Manifest =
         serde_json::from_slice(&manifest_bytes).context("wisp.json is not a valid manifest")?;
     validate_manifest(&manifest)?;
-    verify_entry_references(&manifest, &entries)?;
+    verify_entry_references(
+        &manifest,
+        &entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+    )?;
     Ok(Package {
         manifest,
         manifest_bytes,
@@ -320,7 +326,72 @@ pub fn read_zip(path: &Path, options: &VerifyOptions) -> Result<Package> {
     })
 }
 
-fn decode_wisp(bytes: &[u8], options: &VerifyOptions) -> Result<Package> {
+/// The manifest and entry table of a `.wisp` container, read without inflating or hashing its
+/// entries. A catalog scan uses this so only the package that is actually loaded pays for its
+/// wasm; entries that are needed eagerly, such as the icon, are read through [`Self::entry`].
+pub struct PackageProbe {
+    manifest: Manifest,
+    manifest_bytes: Vec<u8>,
+    signed: bool,
+    bytes: Vec<u8>,
+    payload_start: usize,
+    entries: Vec<PendingEntry>,
+}
+
+impl PackageProbe {
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    pub fn manifest_bytes(&self) -> &[u8] {
+        &self.manifest_bytes
+    }
+
+    pub fn signed(&self) -> bool {
+        self.signed
+    }
+
+    pub fn entry_names(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|entry| entry.name.as_str())
+    }
+
+    /// Inflates entry `name` and checks it against its recorded digest. `Ok(None)` when the
+    /// container has no such entry; a payload that does not match its digest is an error.
+    pub fn entry(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        let Some(entry) = self.entries.iter().find(|entry| entry.name == name) else {
+            return Ok(None);
+        };
+        Ok(Some(decode_entry(&self.bytes, self.payload_start, entry)?))
+    }
+}
+
+/// Reads the header, manifest and entry table of a `.wisp` container, checking its structure,
+/// signature policy and manifest without inflating or hashing the entries themselves. Entry
+/// payloads are only checked when [`PackageProbe::entry`] asks for one.
+pub fn probe(path: &Path, options: &VerifyOptions) -> Result<PackageProbe> {
+    let bytes = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let head = parse_wisp_head(&bytes, options)
+        .with_context(|| format!("cannot inspect {}", path.display()))?;
+    Ok(PackageProbe {
+        manifest: head.manifest,
+        manifest_bytes: head.manifest_bytes,
+        signed: head.signed,
+        bytes,
+        payload_start: head.payload_start,
+        entries: head.entries,
+    })
+}
+
+struct WispHead {
+    manifest: Manifest,
+    manifest_bytes: Vec<u8>,
+    signature: Vec<u8>,
+    signed: bool,
+    entries: Vec<PendingEntry>,
+    payload_start: usize,
+}
+
+fn parse_wisp_head(bytes: &[u8], options: &VerifyOptions) -> Result<WispHead> {
     ensure!(bytes.len() >= HEADER_BYTES, "the .wisp header is truncated");
     ensure!(&bytes[..4] == WISP_MAGIC, "the .wisp magic is missing");
     let format = u16::from_le_bytes(bytes[4..6].try_into().expect("two bytes"));
@@ -485,19 +556,53 @@ fn decode_wisp(bytes: &[u8], options: &VerifyOptions) -> Result<Package> {
     let manifest: Manifest =
         serde_json::from_slice(manifest_bytes).context("wisp.json is not a valid manifest")?;
     validate_manifest(&manifest)?;
+    verify_entry_references(
+        &manifest,
+        &entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+    )?;
+    Ok(WispHead {
+        manifest,
+        manifest_bytes: manifest_bytes.to_vec(),
+        signature: signature.to_vec(),
+        signed,
+        entries,
+        payload_start,
+    })
+}
 
+fn decode_entry(bytes: &[u8], payload_start: usize, entry: &PendingEntry) -> Result<Vec<u8>> {
+    let offset = usize::try_from(entry.offset).context("an entry offset is too large")?;
+    let compressed_len =
+        usize::try_from(entry.compressed_len).context("an entry length is too large")?;
+    let compressed = &bytes[payload_start + offset..payload_start + offset + compressed_len];
+    let raw = decompress(compressed, entry.method, entry.raw_len, &entry.name)?;
+    ensure!(
+        sha256(&raw) == entry.sha256,
+        "entry `{}` does not match its SHA-256",
+        entry.name
+    );
+    Ok(raw)
+}
+
+fn decode_wisp(bytes: &[u8], options: &VerifyOptions) -> Result<Package> {
+    let WispHead {
+        manifest,
+        manifest_bytes,
+        signature,
+        signed,
+        entries,
+        payload_start,
+    } = parse_wisp_head(bytes, options)?;
     let mut package_entries = Vec::with_capacity(entries.len());
     for entry in &entries {
         let offset = usize::try_from(entry.offset).context("an entry offset is too large")?;
         let compressed_len =
             usize::try_from(entry.compressed_len).context("an entry length is too large")?;
         let compressed = &bytes[payload_start + offset..payload_start + offset + compressed_len];
-        let raw = decompress(compressed, entry.method, entry.raw_len, &entry.name)?;
-        ensure!(
-            sha256(&raw) == entry.sha256,
-            "entry `{}` does not match its SHA-256",
-            entry.name
-        );
+        let raw = decode_entry(bytes, payload_start, entry)?;
         package_entries.push(PackageEntry {
             name: entry.name.clone(),
             raw,
@@ -506,11 +611,10 @@ fn decode_wisp(bytes: &[u8], options: &VerifyOptions) -> Result<Package> {
             sha256: entry.sha256,
         });
     }
-    verify_entry_references(&manifest, &package_entries)?;
     Ok(Package {
         manifest,
-        manifest_bytes: manifest_bytes.to_vec(),
-        signature: signature.to_vec(),
+        manifest_bytes,
+        signature,
         signed,
         entries: package_entries,
     })
@@ -572,16 +676,16 @@ fn signing_digest(manifest_bytes: &[u8], entries: &[SigningEntry]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-fn verify_entry_references(manifest: &Manifest, entries: &[PackageEntry]) -> Result<()> {
+fn verify_entry_references(manifest: &Manifest, names: &[&str]) -> Result<()> {
     ensure!(
-        entries.iter().any(|entry| entry.name == manifest.entry),
+        names.contains(&manifest.entry.as_str()),
         "the manifest entry `{}` is missing",
         manifest.entry
     );
     if let Some(icon) = &manifest.assets.icon {
         validate_entry_name(icon)?;
         ensure!(
-            entries.iter().any(|entry| entry.name == *icon),
+            names.contains(&icon.as_str()),
             "the manifest icon `{icon}` is missing"
         );
     }
