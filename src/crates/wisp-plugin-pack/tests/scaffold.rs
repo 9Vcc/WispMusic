@@ -51,6 +51,7 @@ fn the_scaffold_writes_a_plugin_crate_that_packs() -> anyhow::Result<()> {
     }
     let readme = fs::read_to_string(dir.join("README.md"))?;
     assert!(readme.contains("myprovider-0.1.0.wisp"), "{readme}");
+    assert!(readme.contains("myprovider.dev"), "{readme}");
     assert!(readme.contains("wisp-plugin-pack"), "{readme}");
     Ok(())
 }

@@ -54,6 +54,9 @@ impl SettingsView {
             {
                 meta.push_str(&format!(" · {}", t!("settings-plugin-needs-sign-in")));
             }
+            if plugin.dev.is_some() {
+                meta.push_str(&format!(" · {}", t!("settings-plugin-dev")));
+            }
             let actions = {
                 let mut actions = div().flex().flex_none().items_center().gap_1();
                 let enabled = plugin.enabled;
@@ -153,12 +156,17 @@ impl SettingsView {
                             let plugins = Wisp::global(cx).plugins.clone();
                             let slug = plugin.slug.clone();
                             let name = SharedString::from(name);
+                            let dev = plugin.dev.is_some();
                             move |_, _, cx| {
                                 let plugins = plugins.clone();
                                 let slug = slug.clone();
                                 let name = name.clone();
                                 Confirm::ask(
-                                    Kind::PluginUninstall(name),
+                                    if dev {
+                                        Kind::PluginUninstallDev(name)
+                                    } else {
+                                        Kind::PluginUninstall(name)
+                                    },
                                     move |cx| {
                                         plugins.update(cx, |plugins, cx| {
                                         match plugins.uninstall(&slug, cx) {

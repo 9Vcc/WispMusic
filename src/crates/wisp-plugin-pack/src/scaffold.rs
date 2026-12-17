@@ -200,6 +200,27 @@ PowerShell: replace the shell lines with `New-Item -ItemType Directory package`,
 wisp.json, target\wasm32-wasip1\release\@CRATE_WASM@.wasm package` (rename the wasm to `lib.wasm`) and
 the same `cargo run ...` commands.
 
+## Iterate without packing
+
+The host can read `wisp.json` and the wasm entry straight from a directory. Build, put the wasm
+beside the manifest, and point an `@ID@.dev` sidecar in the plugin folder at this crate:
+
+```sh
+rustup target add wasm32-wasip1
+cargo build --release --target wasm32-wasip1
+cp target/wasm32-wasip1/release/@CRATE_WASM@.wasm lib.wasm
+mkdir -p ../WispMusic/wisp/plugins
+printf '%s\n' "$(pwd)" > ../WispMusic/wisp/plugins/@ID@.dev
+```
+
+A running WispMusic watches the manifest and `lib.wasm` of linked development folders (and the
+`@ID@.dev` sidecar itself) and hot-swaps a second or two after they change, so each iteration is
+`cargo build ... && cp ... lib.wasm`. No `.wisp` packing, `.current` or signature is involved.
+Remove `@ID@.dev` (or click Uninstall in **Settings → Provider plugins**; only the sidecar and
+its disabled marker are removed) to stop; this source directory is left alone. The sidecar holds
+one path per file, absolute or relative to the plugin folder, and lines starting with `#` are
+comments.
+
 ## Call ops without the app
 
 ```sh

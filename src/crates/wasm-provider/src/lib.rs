@@ -27,6 +27,15 @@ use wisp_plugin_pack::VerifyOptions;
 
 use music::MusicProvider;
 
+/// An unpacked plugin directory loaded in development mode: `<plugins>/<id>.dev` names the
+/// directory whose `wisp.json` and entry the host reads directly instead of a `.wisp` package.
+#[derive(Clone, Debug)]
+pub struct DevSource {
+    pub root: PathBuf,
+    /// The manifest's wasm entry inside `root`.
+    pub entry: PathBuf,
+}
+
 #[derive(Clone, Debug)]
 pub struct PluginInfo {
     pub id: String,
@@ -50,8 +59,11 @@ pub struct PluginInfo {
     pub icon_bytes: Option<Vec<u8>>,
     pub brand: Option<String>,
     pub path: PathBuf,
-    /// Set for a flat `.wisp` package; `None` for the legacy version-directory layout.
+    /// Set for a flat `.wisp` package; `None` for the legacy version-directory layout or a
+    /// development directory.
     pub package: Option<PathBuf>,
+    /// Set when the plugin is loaded straight from an unpacked directory in development mode.
+    pub dev: Option<DevSource>,
     /// Whether the installed plugin is switched on. A `DISABLED` marker (legacy) or
     /// `<id>.disabled` sidecar (flat) keeps it installed while removing it from the provider list.
     pub enabled: bool,
@@ -87,6 +99,7 @@ impl PluginInfo {
             brand: manifest.assets.brand.clone(),
             path,
             package: None,
+            dev: None,
             enabled,
             previous,
         }
@@ -129,8 +142,48 @@ impl PluginInfo {
             brand: manifest.assets.brand.clone(),
             path: package.clone(),
             package: Some(package),
+            dev: None,
             enabled,
             previous,
+        }
+    }
+
+    /// A plugin read from an unpacked development directory named by an `<id>.dev` sidecar.
+    fn from_dev(manifest: &Manifest, root: PathBuf, icon: Option<Vec<u8>>, enabled: bool) -> Self {
+        let display = manifest.name.default.trim();
+        let display = match display.is_empty() {
+            true => manifest.slug.clone(),
+            false => display.to_owned(),
+        };
+        let icon_asset = icon.as_ref().map(|_| {
+            let name = manifest
+                .assets
+                .icon
+                .as_deref()
+                .and_then(|path| path.rsplit('/').next())
+                .unwrap_or("icon.svg");
+            leak(format!("plugin-icons/{}/{name}", manifest.slug))
+        });
+        let entry = root.join(&manifest.entry);
+        Self {
+            id: manifest.id.clone(),
+            slug: manifest.slug.clone(),
+            name: leak(display),
+            name_i18n: manifest.name.clone(),
+            version: manifest.version.clone(),
+            abi: format!("{}.{}", manifest.abi.major, manifest.abi.minor),
+            publisher: manifest.publisher.name.clone(),
+            icon: manifest.assets.icon.clone(),
+            update: manifest.update.clone(),
+            icon_asset,
+            icon_file: None,
+            icon_bytes: icon,
+            brand: manifest.assets.brand.clone(),
+            path: root.clone(),
+            package: None,
+            dev: Some(DevSource { root, entry }),
+            enabled,
+            previous: None,
         }
     }
 }
@@ -188,17 +241,29 @@ impl Catalog {
         let mut plugins = Vec::new();
         let mut ids = HashSet::new();
         let mut slugs = HashSet::new();
-        for plugin in scan_flat(dir) {
+        for plugin in scan_dev(dir) {
             if !ids.insert(plugin.id.clone()) || !slugs.insert(plugin.slug.clone()) {
-                log::warn!("plugins: duplicate flat plugin {} ignored", plugin.id);
+                log::warn!("plugins: duplicate dev plugin {} ignored", plugin.id);
                 continue;
             }
+            plugins.push(plugin);
+        }
+        for plugin in scan_flat(dir) {
+            if ids.contains(&plugin.id) || slugs.contains(&plugin.slug) {
+                log::info!(
+                    "plugins: the development directory shadows the flat package for {}",
+                    plugin.id
+                );
+                continue;
+            }
+            ids.insert(plugin.id.clone());
+            slugs.insert(plugin.slug.clone());
             plugins.push(plugin);
         }
         for plugin in scan_legacy(dir) {
             if ids.contains(&plugin.id) || slugs.contains(&plugin.slug) {
                 log::info!(
-                    "plugins: flat package shadows the legacy directory for {}",
+                    "plugins: an installed or development plugin shadows the legacy directory for {}",
                     plugin.id
                 );
                 continue;
@@ -262,12 +327,39 @@ impl Catalog {
             if !seen.insert(plugin.slug.as_str()) {
                 continue;
             }
-            match provider_for(&plugin.slug, plugin.name, plugin.package.as_deref()) {
+            let source = plugin
+                .package
+                .as_deref()
+                .or_else(|| plugin.dev.as_ref().map(|dev| dev.root.as_path()));
+            match provider_for(&plugin.slug, plugin.name, source) {
                 Some(provider) => providers.push(provider),
                 None => log::warn!("plugins: no host bridge for {}", plugin.slug),
             }
         }
         providers
+    }
+
+    /// The files behind dev plugins (their manifest and entry), so the plugin folder watcher can
+    /// notice a rebuilt wasm inside a source directory without a change in the plugin folder.
+    pub fn dev_fingerprint(&self) -> Vec<(String, u64, Option<std::time::SystemTime>)> {
+        let mut files = Vec::new();
+        for plugin in &self.plugins {
+            let Some(dev) = &plugin.dev else {
+                continue;
+            };
+            for (label, path) in [
+                ("wisp.json", dev.root.join("wisp.json")),
+                ("entry", dev.entry.clone()),
+            ] {
+                let metadata = fs::metadata(&path).ok();
+                files.push((
+                    format!("{}.dev:{label}", plugin.id),
+                    metadata.as_ref().map_or(0, fs::Metadata::len),
+                    metadata.and_then(|metadata| metadata.modified().ok()),
+                ));
+            }
+        }
+        files
     }
 }
 
@@ -285,6 +377,115 @@ fn flat_verify_options() -> VerifyOptions {
         allow_zip: false,
         skip_signature: true,
     }
+}
+
+/// Reads `<plugins>/<id>.dev` sidecars. Each holds the path (absolute, or relative to the
+/// plugin folder) of an unpacked plugin directory used for development: the first non-empty,
+/// non-comment line names the directory holding `wisp.json` and the wasm entry.
+fn scan_dev(dir: &Path) -> Vec<PluginInfo> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut plugins = Vec::new();
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let path = entry.path();
+        if !path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("dev"))
+        {
+            continue;
+        }
+        let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            log::warn!("plugins: {} has no usable id", path.display());
+            continue;
+        };
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                log::warn!("plugins: cannot read {}: {error}", path.display());
+                continue;
+            }
+        };
+        let Some(target) = dev_target(dir, &text) else {
+            log::warn!("plugins: {} names no directory", path.display());
+            continue;
+        };
+        let root = match fs::canonicalize(&target) {
+            Ok(root) if root.is_dir() => root,
+            Ok(root) => {
+                log::warn!(
+                    "plugins: {} points at {}, which is not a directory",
+                    path.display(),
+                    root.display()
+                );
+                continue;
+            }
+            Err(error) => {
+                log::warn!(
+                    "plugins: cannot resolve the development directory in {}: {error}",
+                    path.display()
+                );
+                continue;
+            }
+        };
+        let manifest = match wisp_plugin_pack::read_dir_manifest(&root) {
+            Ok((manifest, _)) => manifest,
+            Err(error) => {
+                log::warn!(
+                    "plugins: cannot load the development directory for {id} at {}: {error:#}",
+                    root.display()
+                );
+                continue;
+            }
+        };
+        if manifest.id != id {
+            log::warn!(
+                "plugins: {} names the development directory for `{id}`, but its manifest id is `{}`",
+                path.display(),
+                manifest.id
+            );
+            continue;
+        }
+        log::info!(
+            "plugins: loaded dev plugin {} {} from {}",
+            manifest.slug,
+            manifest.version,
+            root.display()
+        );
+        let icon = manifest
+            .assets
+            .icon
+            .as_deref()
+            .and_then(|name| match wisp_plugin_pack::read_dir_entry(&root, name) {
+                Ok(icon) => icon,
+                Err(error) => {
+                    log::warn!(
+                        "plugins: cannot read the icon of {}: {error:#}",
+                        root.display()
+                    );
+                    None
+                }
+            });
+        let enabled = !dir.join(format!("{id}.disabled")).exists();
+        plugins.push(PluginInfo::from_dev(&manifest, root, icon, enabled));
+    }
+    plugins
+}
+
+fn dev_target(folder: &Path, text: &str) -> Option<PathBuf> {
+    let line = text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#'))?;
+    let path = Path::new(line);
+    Some(match path.is_absolute() {
+        true => path.to_path_buf(),
+        false => folder.join(path),
+    })
 }
 
 fn scan_flat(dir: &Path) -> Vec<PluginInfo> {
@@ -657,6 +858,25 @@ pub fn uninstall_flat(dir: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Removes the `<id>.dev` development pointer (and its disabled marker) from the plugin folder.
+/// The development directory itself and any flat packages installed for the id are untouched.
+pub fn uninstall_dev(dir: &Path, id: &str) -> Result<()> {
+    if id.is_empty() || id.contains(['/', '\\']) || id.contains("..") {
+        bail!("`{id}` is not a valid plugin id");
+    }
+    for suffix in ["dev", "disabled"] {
+        let path = dir.join(format!("{id}.{suffix}"));
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot remove {}", path.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let temporary = path.with_file_name(format!(
         ".{}.tmp-{}",
@@ -923,5 +1143,106 @@ mod tests {
         );
         let current = Version::parse("1.0.0").expect("a version");
         assert!(newest_below(&current, []).is_none());
+    }
+
+    fn dev_source(dir: &Path, version: &str) -> PathBuf {
+        let source = dir.join("dev-source");
+        fs::create_dir_all(source.join("icons")).expect("the source tree");
+        let mut manifest = manifest("netease");
+        manifest.version = version.to_owned();
+        fs::write(
+            source.join("wisp.json"),
+            serde_json::to_vec(&manifest).expect("the manifest"),
+        )
+        .expect("wisp.json");
+        fs::write(source.join("lib.wasm"), b"not a wasm module").expect("the entry");
+        fs::write(source.join("icons/netease.svg"), b"<svg/>").expect("the icon");
+        source
+    }
+
+    #[test]
+    fn a_dev_sidecar_loads_the_unpacked_directory_as_a_provider() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let source = dev_source(dir.path(), "1.0.0");
+        // Relative targets resolve against the plugin folder.
+        fs::write(dir.path().join("netease.dev"), "dev-source\n").expect("the sidecar");
+        let catalog = Catalog::scan(dir.path());
+        let plugin = catalog.find("netease").expect("the dev plugin is listed");
+        assert_eq!(plugin.version, "1.0.0");
+        assert!(plugin.package.is_none());
+        let dev = plugin.dev.as_ref().expect("a dev source");
+        assert_eq!(dev.root, fs::canonicalize(&source).expect("canonical"));
+        assert_eq!(dev.entry, dev.root.join("lib.wasm"));
+        assert_eq!(plugin.icon_bytes.as_deref(), Some(&b"<svg/>"[..]));
+        let providers = catalog.providers();
+        assert_eq!(providers.len(), 1, "the dev directory becomes the provider");
+        assert_eq!(providers[0].slug(), "netease");
+    }
+
+    #[test]
+    fn a_dev_sidecar_shadows_the_flat_package_of_the_same_id() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        flat_package(dir.path(), "1.0.0");
+        dev_source(dir.path(), "2.0.0");
+        fs::write(dir.path().join("netease.dev"), "dev-source\n").expect("the sidecar");
+        let catalog = Catalog::scan(dir.path());
+        assert_eq!(catalog.all().count(), 1);
+        let plugin = catalog.find("netease").expect("the plugin");
+        assert_eq!(plugin.version, "2.0.0");
+        assert!(plugin.dev.is_some());
+        assert!(plugin.package.is_none());
+    }
+
+    #[test]
+    fn a_dev_plugin_respects_the_disabled_marker() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        dev_source(dir.path(), "1.0.0");
+        fs::write(dir.path().join("netease.dev"), "dev-source\n").expect("the sidecar");
+        fs::write(dir.path().join("netease.disabled"), b"disabled\n").expect("the marker");
+        let catalog = Catalog::scan(dir.path());
+        let plugin = catalog.find("netease").expect("the plugin");
+        assert!(!plugin.enabled);
+        assert!(catalog.providers().is_empty());
+    }
+
+    #[test]
+    fn a_dev_sidecar_naming_the_wrong_id_is_ignored() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        dev_source(dir.path(), "1.0.0");
+        fs::write(dir.path().join("other.dev"), "# comment\ndev-source\n").expect("the sidecar");
+        assert!(Catalog::scan(dir.path()).all().next().is_none());
+    }
+
+    #[test]
+    fn the_dev_fingerprint_tracks_the_entry_and_manifest() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let source = dev_source(dir.path(), "1.0.0");
+        fs::write(dir.path().join("netease.dev"), "dev-source\n").expect("the sidecar");
+        let catalog = Catalog::scan(dir.path());
+        let before = catalog.dev_fingerprint();
+        assert_eq!(before.len(), 2);
+        let mut entry = fs::read(source.join("lib.wasm")).expect("the entry");
+        entry.extend_from_slice(b" more");
+        fs::write(source.join("lib.wasm"), entry).expect("the rebuilt entry");
+        assert_ne!(catalog.dev_fingerprint(), before);
+        fs::remove_file(source.join("lib.wasm")).expect("remove the entry");
+        assert_ne!(catalog.dev_fingerprint(), before);
+    }
+
+    #[test]
+    fn uninstalling_a_dev_plugin_removes_only_its_sidecar() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let source = dev_source(dir.path(), "1.0.0");
+        fs::write(dir.path().join("netease.dev"), "dev-source\n").expect("the sidecar");
+        fs::write(dir.path().join("netease.disabled"), b"disabled\n").expect("the marker");
+        uninstall_dev(dir.path(), "netease").expect("the uninstall");
+        assert!(!dir.path().join("netease.dev").exists());
+        assert!(!dir.path().join("netease.disabled").exists());
+        assert!(
+            source.join("wisp.json").is_file(),
+            "the source directory stays"
+        );
+        assert!(Catalog::scan(dir.path()).all().next().is_none());
+        assert!(uninstall_dev(dir.path(), "../escape").is_err());
     }
 }

@@ -1075,16 +1075,21 @@ impl WasmProvider {
     ) -> Result<Arc<dyn MusicProvider>> {
         let package = std::fs::canonicalize(package)
             .with_context(|| format!("cannot resolve {}", package.display()))?;
-        let probe = wisp_plugin_pack::probe(
-            &package,
-            &wisp_plugin_pack::VerifyOptions {
-                public_key: None,
-                allow_unsigned: true,
-                allow_zip: false,
-                skip_signature: true,
-            },
-        )?;
-        let manifest = probe.manifest().clone();
+        let manifest = match package.is_dir() {
+            true => wisp_plugin_pack::read_dir_manifest(&package)?.0,
+            false => {
+                let probe = wisp_plugin_pack::probe(
+                    &package,
+                    &wisp_plugin_pack::VerifyOptions {
+                        public_key: None,
+                        allow_unsigned: true,
+                        allow_zip: false,
+                        skip_signature: true,
+                    },
+                )?;
+                probe.manifest().clone()
+            }
+        };
         let hosts = manifest.network.hosts.clone();
         let host = sound::dns::try_handle().map(|handle| {
             let http = music::tls::preconfigure(reqwest::Client::builder())

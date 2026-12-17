@@ -385,6 +385,103 @@ pub fn probe(path: &Path, options: &VerifyOptions) -> Result<PackageProbe> {
     })
 }
 
+/// Reads and validates `<root>/wisp.json` from an unpacked plugin directory (development mode).
+/// Directory packages have no container or signature; manifest rules and path containment are
+/// still checked, and the entry and icon it names must exist inside the directory.
+pub fn read_dir_manifest(root: &Path) -> Result<(Manifest, Vec<u8>)> {
+    let root = fs::canonicalize(root)
+        .with_context(|| format!("cannot resolve {}", root.display()))?;
+    ensure!(root.is_dir(), "{} is not a directory", root.display());
+    let manifest_path = dir_file(&root, "wisp.json")?
+        .with_context(|| format!("{} has no wisp.json", root.display()))?;
+    let bytes = read_bounded(&manifest_path, MAX_MANIFEST_BYTES as u64, "wisp.json")?;
+    let manifest: Manifest =
+        serde_json::from_slice(&bytes).context("wisp.json is not a valid manifest")?;
+    validate_manifest(&manifest)?;
+    dir_file(&root, &manifest.entry)?
+        .with_context(|| format!("the manifest entry `{}` is missing", manifest.entry))?;
+    if let Some(icon) = &manifest.assets.icon {
+        validate_entry_name(icon)?;
+        dir_file(&root, icon)?
+            .with_context(|| format!("the manifest icon `{icon}` is missing"))?;
+    }
+    Ok((manifest, bytes))
+}
+
+/// Reads one entry of an unpacked plugin directory. `Ok(None)` when the file is missing; a path
+/// that tries to leave the directory or is not a regular file is an error.
+pub fn read_dir_entry(root: &Path, name: &str) -> Result<Option<Vec<u8>>> {
+    let root = fs::canonicalize(root)
+        .with_context(|| format!("cannot resolve {}", root.display()))?;
+    validate_entry_name(name)?;
+    let Some(path) = dir_file(&root, name)? else {
+        return Ok(None);
+    };
+    let bytes = read_bounded(&path, MAX_ENTRY_BYTES, name)?;
+    Ok(Some(bytes))
+}
+
+fn dir_file(root_canonical: &Path, name: &str) -> Result<Option<PathBuf>> {
+    validate_entry_name(name)?;
+    let path = root_canonical.join(name);
+    let Ok(canonical) = fs::canonicalize(&path) else {
+        return Ok(None);
+    };
+    ensure!(
+        canonical.starts_with(root_canonical),
+        "`{name}` points outside the plugin directory"
+    );
+    ensure!(canonical.is_file(), "`{name}` is not a regular file");
+    Ok(Some(canonical))
+}
+
+fn read_bounded(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>> {
+    let metadata = fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
+    ensure!(metadata.len() <= limit, "`{what}` exceeds {limit} bytes");
+    fs::read(path).with_context(|| format!("cannot read {}", path.display()))
+}
+
+/// Loads an unpacked plugin directory as a [`Package`] without building a container. Used by
+/// the host's development mode; like [`probe`], only the wasm entry and icon are read.
+pub fn load_dir(root: &Path) -> Result<Package> {
+    let root = fs::canonicalize(root)
+        .with_context(|| format!("cannot resolve {}", root.display()))?;
+    let (manifest, manifest_bytes) = read_dir_manifest(&root)?;
+    let mut entries = Vec::new();
+    let raw = read_dir_entry(&root, &manifest.entry)?
+        .with_context(|| format!("the manifest entry `{}` is missing", manifest.entry))?;
+    entries.push(dir_entry(manifest.entry.clone(), raw));
+    if let Some(icon) = &manifest.assets.icon
+        && let Some(raw) = read_dir_entry(&root, icon)?
+    {
+        entries.push(dir_entry(icon.clone(), raw));
+    }
+    verify_entry_references(
+        &manifest,
+        &entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+    )?;
+    Ok(Package {
+        manifest,
+        manifest_bytes,
+        signature: Vec::new(),
+        signed: false,
+        entries,
+    })
+}
+
+fn dir_entry(name: String, raw: Vec<u8>) -> PackageEntry {
+    PackageEntry {
+        sha256: sha256(&raw),
+        compressed: raw.clone(),
+        name,
+        raw,
+        method: Method::Store,
+    }
+}
+
 struct WispHead {
     manifest: Manifest,
     manifest_bytes: Vec<u8>,

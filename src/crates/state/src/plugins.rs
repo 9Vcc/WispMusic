@@ -23,22 +23,22 @@ pub enum PluginsEvent {
 /// sidecar changed outside the app is noticed without rescanning every second.
 type DirStamp = Vec<(String, u64, Option<SystemTime>)>;
 
-fn dir_stamp(dir: &Path) -> DirStamp {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
+fn dir_stamp(dir: &Path, catalog: &Catalog) -> DirStamp {
     let mut files = Vec::new();
-    for entry in entries.flatten() {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
-        if metadata.is_file() {
-            files.push((name, metadata.len(), metadata.modified().ok()));
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if metadata.is_file() {
+                files.push((name, metadata.len(), metadata.modified().ok()));
+            }
         }
     }
+    files.extend(catalog.dev_fingerprint());
     files.sort();
     files
 }
@@ -58,7 +58,7 @@ impl EventEmitter<PluginsEvent> for Plugins {}
 
 impl Plugins {
     pub fn new(dir: PathBuf, catalog: Catalog) -> Self {
-        let stamp = dir_stamp(&dir);
+        let stamp = dir_stamp(&dir, &catalog);
         let this = Self {
             dir,
             catalog,
@@ -122,7 +122,7 @@ impl Plugins {
                         // rolled-back pointer) reloads the catalog. The listing has to stay
                         // the same on two ticks so a package caught mid-copy is not scanned
                         // half-written.
-                        let stamp = dir_stamp(&this.dir);
+                        let stamp = dir_stamp(&this.dir, &this.catalog);
                         if stamp != this.stamp {
                             if pending.as_ref() == Some(&stamp) {
                                 pending = None;
@@ -177,7 +177,7 @@ impl Plugins {
         cx: &mut Context<Self>,
     ) {
         self.catalog = catalog;
-        self.stamp = dir_stamp(&self.dir);
+        self.stamp = dir_stamp(&self.dir, &self.catalog);
         self.register_icons();
         cx.notify();
         cx.emit(PluginsEvent::Changed { providers });
@@ -212,6 +212,12 @@ impl Plugins {
             .find(slug)
             .cloned()
             .with_context(|| format!("{slug} is not installed"))?;
+        if plugin.dev.is_some() {
+            anyhow::bail!(
+                "{} is loaded from a development directory and has no installed versions",
+                plugin.id
+            );
+        }
         let version = match plugin.package {
             Some(_) => wasm_provider::rollback_flat(&self.dir, &plugin.id)?,
             None => wasm_provider::rollback(&self.dir, slug)?,
@@ -226,12 +232,18 @@ impl Plugins {
             .find(slug)
             .cloned()
             .with_context(|| format!("{slug} is not installed"))?;
-        if plugin.package.is_some() {
-            wasm_provider::uninstall_flat(&self.dir, &plugin.id)?;
-        }
-        let legacy = self.dir.join(&plugin.slug);
-        if legacy.exists() {
-            wasm_provider::uninstall(&self.dir, &plugin.slug)?;
+        if plugin.dev.is_some() {
+            // A development plugin only has a pointer in the plugin folder; the source
+            // directory and any installed flat packages stay.
+            wasm_provider::uninstall_dev(&self.dir, &plugin.id)?;
+        } else {
+            if plugin.package.is_some() {
+                wasm_provider::uninstall_flat(&self.dir, &plugin.id)?;
+            }
+            let legacy = self.dir.join(&plugin.slug);
+            if legacy.exists() {
+                wasm_provider::uninstall(&self.dir, &plugin.slug)?;
+            }
         }
         self.reload_async(cx);
         Ok(())
@@ -243,7 +255,7 @@ impl Plugins {
             .find(slug)
             .cloned()
             .with_context(|| format!("{slug} is not installed"))?;
-        if plugin.package.is_some() {
+        if plugin.package.is_some() || plugin.dev.is_some() {
             wasm_provider::set_flat_enabled(&self.dir, &plugin.id, enabled)?;
         } else {
             wasm_provider::set_enabled(&self.dir, slug, enabled)?;
@@ -363,6 +375,10 @@ impl Plugins {
         let mut by_url: HashMap<String, Vec<(String, Version)>> = HashMap::new();
         let mut unlisted: Vec<(String, Version)> = Vec::new();
         for plugin in self.catalog.installed() {
+            // Development plugins are built locally and must not be replaced by an index update.
+            if plugin.dev.is_some() {
+                continue;
+            }
             let Ok(version) = Version::parse(&plugin.version) else {
                 log::warn!("plugins: {} has no semantic version", plugin.slug);
                 continue;
@@ -575,6 +591,7 @@ async fn download_package(
 fn known_versions(catalog: &Catalog) -> Vec<(String, Version)> {
     catalog
         .installed()
+        .filter(|plugin| plugin.package.is_some())
         .filter_map(|plugin| {
             Version::parse(&plugin.version)
                 .ok()
@@ -662,16 +679,17 @@ mod tests {
     #[test]
     fn the_directory_stamp_notices_files_dropped_into_the_plugin_folder() {
         let dir = tempfile::tempdir().expect("a temp dir");
-        let before = dir_stamp(dir.path());
+        let empty = wasm_provider::Catalog::default();
+        let before = dir_stamp(dir.path(), &empty);
         assert!(before.is_empty());
         std::fs::write(dir.path().join("netease.current"), "netease-1.0.0.wisp\n")
             .expect("the sidecar");
-        let after = dir_stamp(dir.path());
+        let after = dir_stamp(dir.path(), &empty);
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].0, "netease.current");
         assert_ne!(after, before);
         std::fs::create_dir(dir.path().join("nested")).expect("the nested dir");
-        assert_eq!(dir_stamp(dir.path()), after);
+        assert_eq!(dir_stamp(dir.path(), &empty), after);
     }
 
     #[test]

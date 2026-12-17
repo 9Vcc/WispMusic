@@ -16,7 +16,10 @@ use wisp_plugin_api::{
     ErrorCode, Header, Host, HttpMethod, HttpRequest, HttpResponse, LogLevel, Manifest, PluginError,
 };
 use wisp_plugin_host::{LoadedPlugin as HostPlugin, PolicyHost, Runtime};
-use wisp_plugin_pack::{VerifyOptions, load as load_package, probe as probe_package};
+use wisp_plugin_pack::{
+    VerifyOptions, load as load_package, load_dir as load_dir_package, probe as probe_package,
+    read_dir_manifest,
+};
 
 pub(crate) fn verify_options() -> VerifyOptions {
     VerifyOptions {
@@ -24,6 +27,22 @@ pub(crate) fn verify_options() -> VerifyOptions {
         allow_unsigned: true,
         allow_zip: false,
         skip_signature: true,
+    }
+}
+
+/// Reads the manifest of either a `.wisp` package or an unpacked development directory.
+fn source_manifest(path: &Path) -> Result<Manifest> {
+    match path.is_dir() {
+        true => Ok(read_dir_manifest(path)?.0),
+        false => Ok(probe_package(path, &verify_options())?.manifest().clone()),
+    }
+}
+
+/// Loads either a `.wisp` package or an unpacked development directory.
+fn load_source(path: &Path) -> Result<wisp_plugin_pack::Package> {
+    match path.is_dir() {
+        true => load_dir_package(path),
+        false => load_package(path, &verify_options()),
     }
 }
 
@@ -569,22 +588,43 @@ impl Drop for HighPriority<'_> {
     }
 }
 
-/// The file state a package was last read at, so a file overwritten under the same name (as a
-/// development loop does) is noticed and read again.
+/// The file state a source was last read at, so a file overwritten under the same name or an
+/// entry rebuilt inside a development directory is noticed and read again.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Stamp {
-    len: u64,
-    modified: Option<SystemTime>,
+enum Stamp {
+    File {
+        len: u64,
+        modified: Option<SystemTime>,
+    },
+    /// A development directory: its manifest and the entry file it names decide whether the
+    /// directory changed.
+    Directory {
+        manifest: (u64, Option<SystemTime>),
+        entry: Option<(u64, Option<SystemTime>)>,
+    },
 }
 
 impl Stamp {
     fn of(path: &Path) -> Self {
-        let metadata = fs::metadata(path).ok();
-        Self {
-            len: metadata.as_ref().map_or(0, fs::Metadata::len),
-            modified: metadata.and_then(|metadata| metadata.modified().ok()),
+        if path.is_dir() {
+            let manifest = file_stamp(&path.join("wisp.json"));
+            let entry = read_dir_manifest(path)
+                .ok()
+                .map(|(manifest, _)| file_stamp(&path.join(&manifest.entry)));
+            Self::Directory { manifest, entry }
+        } else {
+            let (len, modified) = file_stamp(path);
+            Self::File { len, modified }
         }
     }
+}
+
+fn file_stamp(path: &Path) -> (u64, Option<SystemTime>) {
+    let metadata = fs::metadata(path).ok();
+    (
+        metadata.as_ref().map_or(0, fs::Metadata::len),
+        metadata.and_then(|metadata| metadata.modified().ok()),
+    )
 }
 
 struct State {
@@ -645,7 +685,7 @@ impl WasmPlugin {
             .with_context(|| format!("cannot resolve {}", package.display()))?;
         let manifest = match manifest {
             Some(manifest) => manifest,
-            None => probe_package(&package, &verify_options())?.manifest().clone(),
+            None => source_manifest(&package)?,
         };
         let stamp = Stamp::of(&package);
         Ok(Self {
@@ -783,7 +823,7 @@ impl WasmPlugin {
     }
 
     fn instantiate(&self, package: &Path) -> Result<(Loaded, String)> {
-        let package_manifest = load_package(package, &verify_options())
+        let package_manifest = load_source(package)
             .context("cannot read the package for wasm execution")?;
         if package_manifest.manifest.id != self.manifest.id
             || package_manifest.manifest.slug != self.manifest.slug
@@ -1109,7 +1149,7 @@ mod tests {
             .collect()
     }
 
-    fn marked_package(dir: &Path, version: &str, marker: &str) -> PathBuf {
+    fn marked_source(dir: &Path, version: &str, marker: &str) -> PathBuf {
         let source = dir.join(format!("source-{version}"));
         fs::create_dir_all(source.join("icons")).expect("the source tree");
         let mut manifest = crate::test_support::manifest("netease");
@@ -1127,6 +1167,11 @@ mod tests {
         )
         .expect("lib.wasm");
         fs::write(source.join("icons/netease.svg"), b"<svg/>").expect("the icon");
+        source
+    }
+
+    fn marked_package(dir: &Path, version: &str, marker: &str) -> PathBuf {
+        let source = marked_source(dir, version, marker);
         let package = wisp_plugin_pack::pack_dir(&source, None).expect("the package");
         let path = dir.join(format!("netease-{version}.wisp"));
         wisp_plugin_pack::write_wisp(&package, &path).expect("the flat package");
@@ -1206,6 +1251,20 @@ mod tests {
         // Same path and version, different bytes: the development loop overwrote the file.
         marked_package(dir.path(), "8.0.0", "a longer marker");
         plugin.swap(&package).expect("the hot swap");
+        assert_eq!(plugin.describe().expect("describe"), "a longer marker");
+    }
+
+    #[test]
+    fn a_slot_loads_and_hot_swaps_a_development_directory() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let source = marked_source(dir.path(), "9.0.0", "one");
+        let plugin = WasmPlugin::new(&source).expect("the dev plugin");
+        assert_eq!(plugin.describe().expect("describe"), "one");
+        plugin.swap(&source).expect("the unchanged directory is a no-op");
+        assert_eq!(plugin.describe().expect("describe"), "one");
+        // Same directory and manifest, rebuilt wasm entry: swap reads it again.
+        marked_source(dir.path(), "9.0.0", "a longer marker");
+        plugin.swap(&source).expect("the hot swap");
         assert_eq!(plugin.describe().expect("describe"), "a longer marker");
     }
 

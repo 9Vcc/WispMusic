@@ -15,6 +15,8 @@ pub(crate) enum Kind {
     PluginRollback(SharedString, SharedString),
     /// A provider plugin, by display name.
     PluginUninstall(SharedString),
+    /// A provider plugin loaded from a development directory, by display name.
+    PluginUninstallDev(SharedString),
 }
 
 impl Kind {
@@ -23,7 +25,9 @@ impl Kind {
             Self::DeleteTrackFiles(_) => t!("confirm-delete-track-files-title"),
             Self::EqualizerProfile(_) => t!("equalizer-delete"),
             Self::PluginRollback(..) => t!("settings-plugin-rollback"),
-            Self::PluginUninstall(_) => t!("settings-plugin-uninstall"),
+            Self::PluginUninstall(_) | Self::PluginUninstallDev(_) => {
+                t!("settings-plugin-uninstall")
+            }
         }
     }
 
@@ -44,13 +48,18 @@ impl Kind {
             Self::PluginUninstall(ref name) => {
                 t!("settings-plugin-uninstall-confirm", name = name)
             }
+            Self::PluginUninstallDev(ref name) => {
+                t!("settings-plugin-uninstall-dev-confirm", name = name)
+            }
         }
     }
 
     fn action(&self) -> gpui::SharedString {
         match self {
             Self::PluginRollback(..) => t!("settings-plugin-rollback"),
-            Self::PluginUninstall(_) => t!("settings-plugin-uninstall"),
+            Self::PluginUninstall(_) | Self::PluginUninstallDev(_) => {
+                t!("settings-plugin-uninstall")
+            }
             _ => t!("common-delete"),
         }
     }
