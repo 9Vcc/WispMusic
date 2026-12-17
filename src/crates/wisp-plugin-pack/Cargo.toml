@@ -15,16 +15,19 @@ required-features = ["cli"]
 
 [features]
 default = ["cli", "instantiate"]
-# The host app can verify and lay out a package without linking wasmtime or clap. The CLI keeps
-# both on by default.
-cli = ["dep:clap"]
+# The host app can verify and lay out a package without linking wasmtime, clap or HTTP. The CLI
+# keeps the runtime (for `call` and install checks) and a blocking HTTP client for `call`'s
+# development host on by default.
+cli = ["dep:clap", "instantiate", "dep:reqwest", "dep:rustls"]
 instantiate = ["dep:wisp-plugin-host"]
 
 [dependencies]
 anyhow.workspace = true
 clap = { workspace = true, optional = true }
 flate2.workspace = true
+reqwest = { workspace = true, optional = true }
 ring.workspace = true
+rustls = { workspace = true, optional = true }
 semver.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

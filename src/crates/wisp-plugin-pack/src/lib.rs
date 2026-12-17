@@ -22,6 +22,9 @@ use wisp_plugin_api::{ABI_MAJOR, Manifest};
 #[cfg(feature = "instantiate")]
 use wisp_plugin_host::Runtime;
 
+mod scaffold;
+pub use scaffold::{ScaffoldOptions, scaffold};
+
 pub const WISP_MAGIC: &[u8; 4] = b"WISP";
 pub const FORMAT_VERSION: u16 = 1;
 
