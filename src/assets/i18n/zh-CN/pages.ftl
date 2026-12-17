@@ -236,7 +236,6 @@ login-qr-note = 扫码确认后会自动登录
 login-qr-scanned = 扫描成功！请在手机上确认
 login-reading-account = 正在读取账号…
 login-success = 登录成功！
-login-manage-plugins = 音源插件
 track-row-name = 歌曲
 home-daily = 每日推荐
 home-daily-detail = 为你量身定制

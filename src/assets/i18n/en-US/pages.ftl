@@ -52,7 +52,6 @@ login-qr-note = You are signed in as soon as you scan
 login-qr-scanned = Scanned! Confirm on your phone
 login-reading-account = Reading your account…
 login-success = Signed in!
-login-manage-plugins = Source plugins
 login-welcome-title = Welcome to Wisp
 login-welcome-detail = You can add more services later in Settings.
 login-or = or

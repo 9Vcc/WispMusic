@@ -1,13 +1,13 @@
 // src/crates/views/src/screens/login_success.rs
-// The full-window success screen after a sign-in: the provider's colour grows from the sign-in
-// tile across the window, the account's avatar and name land beside the provider's watermark, a
-// tick arrives, and the whole layer fades away. Mirrors folia-major's login-done sequence.
+// The success screen inside the sign-in card: the provider's colour grows from the tile across
+// the card, the account's avatar and name land beside the provider's watermark, a tick arrives,
+// and the card layer fades away. Mirrors folia-major's login-done sequence inside the window.
 
 use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    Context, FontWeight, IntoElement, Pixels, Render, SharedString, Window, div, px, relative, svg,
+    Context, FontWeight, IntoElement, Render, SharedString, Window, div, px, relative, svg,
 };
 use i18n::t;
 use music::UserProfile;
@@ -48,6 +48,12 @@ impl LoginSuccessView {
         self.active
     }
 
+    /// Whether the login card should still stand underneath: until the success layer starts
+    /// leaving, the lattice backdrop stays around the card.
+    pub fn visible(&self) -> bool {
+        self.active && self.started.elapsed().as_secs_f32() < 1.26
+    }
+
     /// Starts the success sequence for the account that just signed in. Reduced motion skips it.
     pub fn play(
         &mut self,
@@ -80,53 +86,62 @@ impl Render for LoginSuccessView {
         }
         let Some(profile) = self.profile.clone() else {
             self.active = false;
+            cx.notify();
             return div().into_any_element();
         };
         let elapsed = self.started.elapsed().as_secs_f32();
         if elapsed >= DURATION {
             self.active = false;
+            cx.notify();
             return div().into_any_element();
         }
         window.request_animation_frame();
 
         let g = elapsed * 1000.;
         let theme = *cx.theme();
-        let viewport = window.viewport_size();
-        let center = login::tile_center(window, cx);
-        let width = viewport.width.as_f32();
-        let height = viewport.height.as_f32();
+        let rect = login::card_rect(window, cx);
+        let tile = login::tile_center(window, cx);
+        let narrow = login::card_narrow(window);
+        let card_w = rect.size.width.as_f32();
+        let card_h = rect.size.height.as_f32();
+        let center_x = tile.x.as_f32() - rect.origin.x.as_f32();
+        let center_y = tile.y.as_f32() - rect.origin.y.as_f32();
         let brand = crate::shared::marks::ProviderMark::of(self.slug.as_ref()).brand(cx);
         let on_brand = match brand.l > 0.68 {
             true => theme.background,
             false => gpui::white(),
         };
 
-        // The colour floods out from the tile's centre to the farthest window corner.
+        // The colour grows from the tile's rounded square into a circle and floods out to the
+        // farthest card corner.
         let cover = part(g, 110., 570., ui::ease_in_out_cubic);
-        let reach = center
-            .x
-            .as_f32()
-            .max(width - center.x.as_f32())
-            .hypot(center.y.as_f32().max(height - center.y.as_f32()))
+        let reach = center_x
+            .max(card_w - center_x)
+            .hypot(center_y.max(card_h - center_y))
             + 8.;
         let radius = mix(TILE_RADIUS, reach, cover);
-        let dim = part(g, 0., 140., ui::ease_out_cubic) * (1. - cover);
+        let gather = part(g, 0., 110., ui::ease_in_out_cubic);
+        let (diameter, corner) = match g < 110. {
+            true => (200., mix(16., 100., gather)),
+            false => (radius * 2., radius),
+        };
         let light = 0.16
             * part(g, 110., 220., ui::ease_out_cubic)
             * (1. - part(g, 430., 570., ui::ease_out_cubic));
-        let circle = |diameter: f32| {
+        let flood = |diameter: f32, corner: f32| {
             div()
                 .absolute()
-                .left(px(center.x.as_f32() - diameter / 2.))
-                .top(px(center.y.as_f32() - diameter / 2.))
+                .left(px(center_x - diameter / 2.))
+                .top(px(center_y - diameter / 2.))
                 .size(px(diameter))
-                .rounded_full()
+                .rounded(px(corner))
+                .corner_smoothing(CORNER_SMOOTHING)
         };
 
         // The account picture, its ping and the tick.
         let picture_in = part(g, 200., 340., ui::ease_out_cubic);
         let landed = part(g, 200., 640., ui::ease_in_out_cubic);
-        let lift = (center.y.as_f32() - height / 2.) * (1. - landed);
+        let lift = (center_y - card_h / 2.) * (1. - landed);
         let scale = mix(1.2, 1., landed);
         let line1 = part(g, 250., 530., ui::ease_out_cubic);
         let line2 = part(g, 290., 610., ui::ease_out_cubic);
@@ -233,12 +248,14 @@ impl Render for LoginSuccessView {
             );
         let content = div()
             .absolute()
-            .left(px(0.))
+            .left(px(match narrow {
+                true => 24.,
+                false => 292.,
+            }))
             .top(px(0.))
-            .size_full()
+            .h_full()
             .flex()
             .items_center()
-            .justify_center()
             .gap(px(22.))
             .child(picture)
             .child(text);
@@ -252,7 +269,7 @@ impl Render for LoginSuccessView {
         let watermark = div()
             .absolute()
             .right(px(-72. - 30. * drift))
-            .top(px(height / 2. - 170.))
+            .top(px(card_h / 2. - 170.))
             .flex()
             .items_center()
             .justify_center()
@@ -280,45 +297,35 @@ impl Render for LoginSuccessView {
                     .child(letter.to_string()),
             );
 
-        let close = div()
-            .absolute()
-            .right(px(12.))
-            .top(px(12.))
-            .child(
-                Button::new("login-success-close")
-                    .ghost()
-                    .small()
-                    .corner_smoothing(CORNER_SMOOTHING)
-                    .icon("icons/x.svg")
-                    .tooltip("common-close")
-                    .tint(on_brand)
-                    .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
-            );
-
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        let corner_radius = crate::chrome::window_radius(
-            state::Wisp::global(cx).settings.read(cx),
-            cx,
-            window,
+        let close = div().absolute().right(px(12.)).top(px(12.)).child(
+            Button::new("login-success-close")
+                .ghost()
+                .small()
+                .corner_smoothing(CORNER_SMOOTHING)
+                .icon("icons/x.svg")
+                .tooltip("common-close")
+                .tint(on_brand)
+                .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
         );
-        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-        let corner_radius: Option<Pixels> = None;
 
         let gone = part(g, 1260., 1800., ui::ease_in_out_cubic);
-        let fade = 1. - part(g, 1480., 1800., ui::ease_in_out_cubic);
+        let fade = 1. - gone;
         let overlay = div()
             .absolute()
-            .left(px(0.))
-            .top(px(0.))
-            .size_full()
+            .left(rect.origin.x)
+            .top(rect.origin.y)
+            .w(rect.size.width)
+            .h(rect.size.height)
+            .rounded(ui::corners(theme.radius))
+            .corner_smoothing(CORNER_SMOOTHING)
+            .clip_corners()
             .overflow_hidden()
             .occlude()
-            .when_some(corner_radius, |this, radius| this.rounded(radius))
-            .bg(theme.background.opacity(0.45 * dim))
-            .child(circle(radius * 2.).bg(brand))
+            .bg(theme.background.opacity(0.94))
+            .child(flood(diameter, corner).bg(brand))
             .when(light > 0., |this| {
                 this.child(
-                    circle(radius * 2.)
+                    flood(radius * 2., radius)
                         .border_1()
                         .border_color(on_brand.opacity(light)),
                 )

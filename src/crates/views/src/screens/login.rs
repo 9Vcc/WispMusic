@@ -13,7 +13,6 @@ use gpui::{
 };
 use i18n::t;
 use music::{AccountChoices, SignIn, SignInPrompt};
-use router::{Destination, SettingsPage, navigate};
 use state::{Failure, ProviderInfo, Session, SessionState};
 use ui::ActiveTheme as _;
 use ui::{
@@ -590,40 +589,6 @@ impl LoginView {
                     .size(size)
                     .text_color(brand),
             )
-    }
-
-    /// The button at the foot of the provider column: close the card and open the page that
-    /// manages source plugins.
-    fn manage_plugins(cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = *cx.theme();
-        div()
-            .id("login-manage-plugins")
-            .role(Role::Button)
-            .aria_label(t!("login-manage-plugins"))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .h(px(36.))
-            .px(px(10.))
-            .rounded(px(8.))
-            .corner_smoothing(CORNER_SMOOTHING)
-            .cursor_pointer()
-            .text_size(theme.text(Text::Small))
-            .text_color(theme.muted_foreground)
-            .hover(move |style| style.bg(theme.secondary).text_color(theme.foreground))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.session
-                    .update(cx, |session, cx| session.close_login(cx));
-                navigate(Destination::Settings(SettingsPage::Providers), cx);
-            }))
-            .child(
-                svg()
-                    .path(icons::path("icons/layout-grid.svg"))
-                    .size(px(15.))
-                    .text_color(theme.muted_foreground),
-            )
-            .child(t!("login-manage-plugins"))
     }
 
     /// The providers as rows: a brand-tinted disc, the name and what the row is doing, with a
@@ -1589,7 +1554,8 @@ impl LoginView {
         }
     }
 
-    /// The provider wash and waiting rings painted behind the content pane.
+    /// The provider wash and waiting rings painted behind the content pane. `clip_radius` clips
+    /// the layer to the card's rounded corners when there is no pane element to clip it.
     fn underlay(
         selected: Option<&ProviderInfo>,
         brand: Option<Hsla>,
@@ -1597,12 +1563,19 @@ impl LoginView {
         rings_shown: bool,
         ring_brand: Hsla,
         time: f32,
+        clip_radius: Option<Pixels>,
     ) -> AnyElement {
         div()
             .absolute()
             .left(px(0.))
             .top(px(0.))
             .size_full()
+            .overflow_hidden()
+            .when_some(clip_radius, |this, radius| {
+                this.rounded(radius)
+                    .corner_smoothing(CORNER_SMOOTHING)
+                    .clip_corners()
+            })
             .when_some(selected.zip(brand), |this, (info, brand)| {
                 this.child(Self::tint(info.slug.as_ref(), brand, animates))
             })
@@ -2206,6 +2179,7 @@ impl Render for LoginView {
         #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
         let radius: Option<Pixels> = None;
 
+        let card_radius = ui::corners(theme.radius);
         let card = div()
             .relative()
             .flex()
@@ -2213,7 +2187,7 @@ impl Render for LoginView {
             .w(px(card_w))
             .min_h(px(CARD_MIN_H))
             .max_h_full()
-            .rounded(ui::corners(theme.radius))
+            .rounded(card_radius)
             .corner_smoothing(CORNER_SMOOTHING)
             .border_1()
             .border_color(theme.border.opacity(0.75))
@@ -2230,6 +2204,7 @@ impl Render for LoginView {
                     false,
                     primary_brand,
                     time,
+                    Some(card_radius),
                 ))
                 .child(header)
                 .child(
@@ -2264,6 +2239,8 @@ impl Render for LoginView {
                     .w(px(SIDE_W))
                     .p(px(SIDE_PAD))
                     .gap(px(6.))
+                    .rounded_l(card_radius)
+                    .corner_smoothing(CORNER_SMOOTHING)
                     .bg(theme.sidebar.opacity(0.26))
                     .backdrop_blur(SIDE_FROST)
                     .backdrop_saturate(1.3)
@@ -2274,8 +2251,7 @@ impl Render for LoginView {
                         selected_slug.as_deref(),
                         false,
                         cx,
-                    ))
-                    .child(Self::manage_plugins(cx));
+                    ));
                 let pane = div()
                     .relative()
                     .flex()
@@ -2283,6 +2259,9 @@ impl Render for LoginView {
                     .flex_1()
                     .min_w_0()
                     .self_stretch()
+                    .rounded_r(card_radius)
+                    .corner_smoothing(CORNER_SMOOTHING)
+                    .clip_corners()
                     .overflow_hidden()
                     .bg(theme.background.opacity(0.56))
                     .child(Self::underlay(
@@ -2292,6 +2271,7 @@ impl Render for LoginView {
                         rings_shown,
                         primary_brand,
                         time,
+                        None,
                     ))
                     .child(header)
                     .child(
@@ -2408,8 +2388,13 @@ impl Render for LoginView {
     }
 }
 
-/// Where the sign-in tile's centre sits in the window, matching this card's layout.
-pub(crate) fn tile_center(window: &Window, cx: &App) -> Point<Pixels> {
+/// Whether the sign-in card uses its narrow layout.
+pub(crate) fn card_narrow(window: &Window) -> bool {
+    !Chrome::window_room(window).fits(Room::Wide)
+}
+
+/// Where the sign-in card stands in the window, matching this view's layout.
+pub(crate) fn card_rect(window: &Window, cx: &App) -> gpui::Bounds<Pixels> {
     let theme = *cx.theme();
     let viewport = window.viewport_size();
     let pad = theme.metrics.pad;
@@ -2424,14 +2409,21 @@ pub(crate) fn tile_center(window: &Window, cx: &App) -> Point<Pixels> {
     let area_height = (viewport.height - title - pad).max(px(CARD_MIN_H));
     let card_top = title + (area_height - px(CARD_MIN_H)) / 2.;
     let card_left = (viewport.width - card_w) / 2.;
+    gpui::Bounds::new(point(card_left, card_top), gpui::size(card_w, px(CARD_MIN_H)))
+}
+
+/// Where the sign-in tile's centre sits in the window, matching this card's layout.
+pub(crate) fn tile_center(window: &Window, cx: &App) -> Point<Pixels> {
+    let rect = card_rect(window, cx);
+    let narrow = !Chrome::window_room(window).fits(Room::Wide);
     match narrow {
         true => point(
-            card_left + card_w / 2.,
-            card_top + px(HEADER_H + 4. + 34. + 12. + 20. + TILE / 2.),
+            rect.origin.x + rect.size.width / 2.,
+            rect.origin.y + px(HEADER_H + 4. + 34. + 12. + 20. + TILE / 2.),
         ),
         false => point(
-            card_left + px(SIDE_W + BODY_PAD + TILE / 2.),
-            card_top + px((CARD_MIN_H + HEADER_H) / 2.),
+            rect.origin.x + px(SIDE_W + BODY_PAD + TILE / 2.),
+            rect.origin.y + px((CARD_MIN_H + HEADER_H) / 2.),
         ),
     }
 }

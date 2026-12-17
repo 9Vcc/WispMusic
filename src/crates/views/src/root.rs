@@ -286,6 +286,7 @@ impl Root {
 
         let login = cx.new(|cx| LoginView::new(session.clone(), cx));
         let login_done = cx.new(LoginSuccessView::new);
+        cx.observe(&login_done, |_, _, cx| cx.notify()).detach();
 
         let navigation = router::trail(cx);
 
@@ -1362,12 +1363,13 @@ impl Render for Root {
         // network puts the sign-in page up: the workspace stays, on what the library kept and
         // on the local files.
         // [wisp] 默认落在首页；只有用户主动发起登录（设置页点登录）才切到登录页。
-        let show_sign_in = {
+        let signing_required = {
             let session = self.session.read(cx);
             session.login_page()
                 || session.login_slug().is_some()
                 || matches!(session.state(), SessionState::Authorizing(_))
         };
+        let show_sign_in = signing_required || self.login_done.read(cx).visible();
         self.signing_in = show_sign_in;
         self.follow_focus_fallback(cx);
 
