@@ -1,0 +1,402 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WispMusic provider plugin manifest (wisp.json)",
+  "description": "The manifest every ABI 1.0 provider plugin package carries at its root. The Rust definition lives in wisp-plugin-api/src/manifest.rs and the semantic checks in wisp-plugin-pack validate_manifest().",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "slug",
+    "name",
+    "version",
+    "abi",
+    "min_app_version",
+    "entry",
+    "publisher",
+    "license",
+    "declares",
+    "network",
+    "storage",
+    "assets"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional editor hint pointing at this schema; ignored by the host."
+    },
+    "id": {
+      "$ref": "#/$defs/token",
+      "description": "Immutable identity of the plugin. Changing it is a new plugin."
+    },
+    "slug": {
+      "$ref": "#/$defs/token",
+      "description": "Stable session/settings/data-directory key. Changing it does not migrate anything."
+    },
+    "name": {
+      "$ref": "#/$defs/localized_text",
+      "description": "Display name: a default plus optional locale translations."
+    },
+    "version": {
+      "$ref": "#/$defs/semver",
+      "description": "Plugin version; the host refuses downgrades."
+    },
+    "abi": {
+      "$ref": "#/$defs/abi"
+    },
+    "min_app_version": {
+      "$ref": "#/$defs/semver",
+      "description": "Oldest app version this plugin claims to support."
+    },
+    "entry": {
+      "$ref": "#/$defs/entry_path",
+      "description": "Path inside the package to the wasm module (usually lib.wasm)."
+    },
+    "publisher": {
+      "$ref": "#/$defs/publisher"
+    },
+    "license": {
+      "type": "string",
+      "minLength": 1
+    },
+    "homepage": {
+      "type": ["string", "null"],
+      "pattern": "^https://",
+      "description": "Optional project page; must use HTTPS."
+    },
+    "update": {
+      "type": ["string", "null"],
+      "pattern": "^https?://",
+      "description": "Optional update-index address. The index lists newer versions, package addresses and sha256 digests."
+    },
+    "declares": {
+      "$ref": "#/$defs/declares"
+    },
+    "network": {
+      "$ref": "#/$defs/network"
+    },
+    "secrets": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/token"
+      },
+      "description": "Secret keys the plugin may read and write through wisp_secret_get/set. cookie is special and stays in the host session."
+    },
+    "storage": {
+      "$ref": "#/$defs/storage"
+    },
+    "assets": {
+      "$ref": "#/$defs/assets"
+    },
+    "i18n": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/i18n"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "token": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9._-]+$",
+      "not": {
+        "enum": [".", ".."]
+      }
+    },
+    "semver": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+    },
+    "entry_path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$",
+      "not": {
+        "pattern": "(^|/)\\.{1,2}(/|$)"
+      },
+      "description": "Relative POSIX path made of plain path segments; no leading slash, backslash, dot segments or reserved characters."
+    },
+    "hostname": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$",
+      "description": "Exact ASCII DNS name: no scheme, port, path or wildcard; localhost and .local are rejected by the validator."
+    },
+    "abi": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["major", "minor"],
+      "properties": {
+        "major": {
+          "const": 1,
+          "description": "ABI major version; the host accepts only major == 1."
+        },
+        "minor": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Minor versions are additive; the host accepts any minor of major 1."
+        }
+      }
+    },
+    "localized_text": {
+      "type": "object",
+      "properties": {
+        "default": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "The default display name plus locale codes (for example zh-Hans) as string properties."
+    },
+    "publisher": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "declares": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "const": "provider"
+          },
+          "description": "v1 has exactly one kind: provider."
+        },
+        "ops": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "description": "Op names the plugin answers, as written in declares.ops (for example search, stream_resolve)."
+        },
+        "sign_in": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "enum": ["qr", "phone", "secret", "password", "qq", "wechat"]
+          },
+          "description": "Sign-in methods offered, in the order the host lists them; empty keeps the host defaults."
+        },
+        "capabilities": {
+          "$ref": "#/$defs/capabilities"
+        }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "follow_artists": {
+          "type": "boolean",
+          "default": false
+        },
+        "radio": {
+          "type": "boolean",
+          "default": false
+        },
+        "radio_modes": {
+          "type": "boolean",
+          "default": false,
+          "description": "The provider understands the FM mode and song-pool switches."
+        },
+        "checkin": {
+          "type": "boolean",
+          "default": false
+        },
+        "playcounts": {
+          "type": "boolean",
+          "default": false
+        },
+        "home_parts": {
+          "type": "boolean",
+          "default": false,
+          "description": "The home feed can be asked for one shelf at a time through HomeArgs.parts."
+        },
+        "playlist_visibility": {
+          "type": "boolean",
+          "default": true
+        },
+        "qualities": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/offer"
+          }
+        }
+      }
+    },
+    "offer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["quality", "encoding"],
+      "properties": {
+        "quality": {
+          "type": "string",
+          "minLength": 1
+        },
+        "encoding": {
+          "$ref": "#/$defs/encoding"
+        },
+        "up_to": {
+          "type": "boolean",
+          "default": false,
+          "description": "This quality is an upper bound resolved by the provider."
+        }
+      }
+    },
+    "encoding": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "depth", "rate"],
+          "properties": {
+            "kind": {
+              "const": "flac"
+            },
+            "depth": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "rate": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "kbps"],
+          "properties": {
+            "kind": {
+              "const": "mp3"
+            },
+            "kbps": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "kbps"],
+          "properties": {
+            "kind": {
+              "const": "aac"
+            },
+            "kbps": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      ]
+    },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hosts", "schemes"],
+      "properties": {
+        "hosts": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/hostname"
+          },
+          "description": "The only hosts the plugin may reach. Exact DNS names; no wildcard in v1."
+        },
+        "schemes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "enum": ["http", "https"]
+          },
+          "default": ["https"]
+        },
+        "redirects": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 1
+        },
+        "max_body_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 67108864,
+          "default": 8388608,
+          "description": "Largest HTTP response body accepted, up to 64 MiB."
+        }
+      }
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "private_dir": {
+          "type": "boolean",
+          "default": true
+        },
+        "max_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 16777216
+        }
+      }
+    },
+    "assets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/entry_path"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Package entry path of the provider icon, for example icons/example.svg."
+        },
+        "brand": {
+          "type": ["string", "null"],
+          "description": "Brand colour, usually a #RRGGBB value."
+        }
+      }
+    },
+    "i18n": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fluent": {
+          "type": ["string", "null"],
+          "description": "Directory path (package entry) holding Fluent translations, for example i18n/."
+        }
+      }
+    }
+  }
+}

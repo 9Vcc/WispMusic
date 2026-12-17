@@ -163,6 +163,10 @@ pub struct Manifest {
     pub i18n: Option<I18n>,
 }
 
+/// The JSON Schema (draft 2020-12) of `wisp.json`, kept beside the type it describes and
+/// printed by `wisp-plugin-pack schema` for editors and plugin authors.
+pub const MANIFEST_SCHEMA: &str = include_str!("../manifest.schema.json");
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,5 +220,54 @@ mod tests {
         let text = serde_json::to_string(&manifest).expect("the manifest serializes");
         let again: Manifest = serde_json::from_str(&text).expect("the manifest round trips");
         assert_eq!(again, manifest);
+    }
+
+    #[test]
+    fn the_manifest_schema_is_valid_json_and_covers_the_example() {
+        let schema: serde_json::Value =
+            serde_json::from_str(MANIFEST_SCHEMA).expect("the schema is valid JSON");
+        let properties = schema["properties"]
+            .as_object()
+            .expect("the root schema has properties");
+        let example: serde_json::Value =
+            serde_json::from_str(EXAMPLE).expect("the example parses");
+        for key in example.as_object().expect("the example is an object").keys() {
+            assert!(
+                properties.contains_key(key),
+                "the schema does not describe `{key}`"
+            );
+        }
+        for field in [
+            "id",
+            "slug",
+            "name",
+            "version",
+            "abi",
+            "min_app_version",
+            "entry",
+            "publisher",
+            "license",
+            "homepage",
+            "update",
+            "declares",
+            "network",
+            "secrets",
+            "storage",
+            "assets",
+            "i18n",
+            "$schema",
+        ] {
+            assert!(properties.contains_key(field), "the schema misses `{field}`");
+        }
+        for key in schema["required"]
+            .as_array()
+            .expect("the root schema lists required fields")
+        {
+            let key = key.as_str().expect("a required field name");
+            assert!(
+                example.get(key).is_some(),
+                "the example is missing required `{key}`"
+            );
+        }
     }
 }

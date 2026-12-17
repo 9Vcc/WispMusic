@@ -260,6 +260,206 @@ pub fn is_known(op: u32) -> bool {
         || ext::ALL.contains(&op)
 }
 
+/// Every op with its group and the snake_case name `wisp.json`'s `declares.ops` uses. Names
+/// repeat across groups (`name`, `search`), so lookups go by group as well as by plain name.
+const NAMED: &[(&str, u32, &str)] = &[
+    ("music_api", music_api::ALIVE, "alive"),
+    ("music_api", music_api::COVER_AT, "cover_at"),
+    ("music_api", music_api::COVER_ORIGINAL, "cover_original"),
+    ("music_api", music_api::SHARE_URL, "share_url"),
+    ("music_api", music_api::PROFILE, "profile"),
+    ("music_api", music_api::USER, "user"),
+    ("music_api", music_api::ARTIST, "artist"),
+    ("music_api", music_api::ARTIST_CATALOGUE, "artist_catalogue"),
+    ("music_api", music_api::ARTIST_TRACKS, "artist_tracks"),
+    ("music_api", music_api::ARTIST_PROFILE, "artist_profile"),
+    ("music_api", music_api::ARTIST_IMAGES, "artist_images"),
+    ("music_api", music_api::SAVED_ARTISTS, "saved_artists"),
+    ("music_api", music_api::ALL_ARTISTS, "all_artists"),
+    (
+        "music_api",
+        music_api::SAVED_ARTISTS_PAGED,
+        "saved_artists_paged",
+    ),
+    (
+        "music_api",
+        music_api::ALL_ARTISTS_PAGED,
+        "all_artists_paged",
+    ),
+    ("music_api", music_api::SET_ARTIST_SAVED, "set_artist_saved"),
+    ("music_api", music_api::SEARCH_KEYWORDS, "search_keywords"),
+    ("music_api", music_api::SEARCH, "search"),
+    ("music_api", music_api::SEARCH_ALBUMS, "search_albums"),
+    ("music_api", music_api::SEARCH_PLAYLISTS, "search_playlists"),
+    ("music_api", music_api::SEARCH_ARTISTS, "search_artists"),
+    ("music_api", music_api::SEARCH_ALL, "search_all"),
+    ("music_api", music_api::ALBUM, "album"),
+    ("music_api", music_api::ALBUM_TRACKS, "album_tracks"),
+    ("music_api", music_api::ALBUM_CATALOGUE, "album_catalogue"),
+    ("music_api", music_api::SAVED_ALBUMS, "saved_albums"),
+    ("music_api", music_api::ALL_ALBUMS, "all_albums"),
+    (
+        "music_api",
+        music_api::SAVED_ALBUMS_PAGED,
+        "saved_albums_paged",
+    ),
+    ("music_api", music_api::ALL_ALBUMS_PAGED, "all_albums_paged"),
+    ("music_api", music_api::SET_ALBUM_SAVED, "set_album_saved"),
+    ("music_api", music_api::HOME, "home"),
+    ("music_api", music_api::HOME_PAGED, "home_paged"),
+    (
+        "music_api",
+        music_api::NAME_HOME_PLAYLISTS,
+        "name_home_playlists",
+    ),
+    ("music_api", music_api::GENRES, "genres"),
+    ("music_api", music_api::GENRE, "genre"),
+    ("music_api", music_api::GENRE_COVER, "genre_cover"),
+    ("music_api", music_api::RECENTLY_PLAYED, "recently_played"),
+    ("music_api", music_api::SAVED_TRACKS, "saved_tracks"),
+    (
+        "music_api",
+        music_api::SAVED_TRACKS_PAGED,
+        "saved_tracks_paged",
+    ),
+    ("music_api", music_api::ALL_TRACKS, "all_tracks"),
+    ("music_api", music_api::ALL_TRACKS_PAGED, "all_tracks_paged"),
+    ("music_api", music_api::SET_TRACK_SAVED, "set_track_saved"),
+    ("music_api", music_api::TRACK, "track"),
+    ("music_api", music_api::TRACK_TAGS, "track_tags"),
+    ("music_api", music_api::SET_TRACK_TAGS, "set_track_tags"),
+    (
+        "music_api",
+        music_api::DELETE_TRACK_FILE,
+        "delete_track_file",
+    ),
+    ("music_api", music_api::TRACK_PLAYCOUNT, "track_playcount"),
+    ("music_api", music_api::TRACK_RADIO, "track_radio"),
+    ("music_api", music_api::REPORT, "report"),
+    ("music_api", music_api::PLAYED, "played"),
+    ("music_api", music_api::REPORT_PLAY, "report_play"),
+    ("music_api", music_api::DISLIKE, "dislike"),
+    ("music_api", music_api::CLIMAX, "climax"),
+    ("music_api", music_api::PLAYLISTS, "playlists"),
+    ("music_api", music_api::SET_PINNED, "set_pinned"),
+    ("music_api", music_api::PIN_TARGETS, "pin_targets"),
+    ("music_api", music_api::PIN_URI, "pin_uri"),
+    ("music_api", music_api::PLAYLIST, "playlist"),
+    (
+        "music_api",
+        music_api::PLAYLIST_CONTINUATION,
+        "playlist_continuation",
+    ),
+    ("music_api", music_api::PLAYLIST_TRACKS, "playlist_tracks"),
+    ("music_api", music_api::PLAYLIST_COVERS, "playlist_covers"),
+    ("music_api", music_api::CREATE_PLAYLIST, "create_playlist"),
+    ("music_api", music_api::RENAME_PLAYLIST, "rename_playlist"),
+    ("music_api", music_api::DELETE_PLAYLIST, "delete_playlist"),
+    (
+        "music_api",
+        music_api::REMOVE_PLAYLIST_FROM_LIBRARY,
+        "remove_playlist_from_library",
+    ),
+    (
+        "music_api",
+        music_api::ADD_PLAYLIST_TO_LIBRARY,
+        "add_playlist_to_library",
+    ),
+    ("music_api", music_api::SET_IN_LIBRARY, "set_in_library"),
+    (
+        "music_api",
+        music_api::SET_PLAYLIST_PUBLIC,
+        "set_playlist_public",
+    ),
+    (
+        "music_api",
+        music_api::SET_PLAYLIST_COVER,
+        "set_playlist_cover",
+    ),
+    ("music_api", music_api::SMART_PLAYLIST, "smart_playlist"),
+    (
+        "music_api",
+        music_api::CREATE_SMART_PLAYLIST,
+        "create_smart_playlist",
+    ),
+    (
+        "music_api",
+        music_api::UPDATE_SMART_PLAYLIST,
+        "update_smart_playlist",
+    ),
+    (
+        "music_api",
+        music_api::ADD_TRACK_TO_PLAYLIST,
+        "add_track_to_playlist",
+    ),
+    (
+        "music_api",
+        music_api::ADD_TRACKS_TO_PLAYLIST,
+        "add_tracks_to_playlist",
+    ),
+    (
+        "music_api",
+        music_api::REMOVE_TRACK_FROM_PLAYLIST,
+        "remove_track_from_playlist",
+    ),
+    ("music_api", music_api::REORDER_PLAYLIST, "reorder_playlist"),
+    ("music_api", music_api::IMPORT_PLAYLIST, "import_playlist"),
+    ("music_api", music_api::EXPORT_PLAYLIST, "export_playlist"),
+    ("provider", provider::NAME, "name"),
+    ("provider", provider::SLUG, "slug"),
+    ("provider", provider::HAS_LIBRARIES, "has_libraries"),
+    ("provider", provider::LIBRARY, "library"),
+    ("provider", provider::LIBRARIES, "libraries"),
+    ("provider", provider::CHOOSE_LIBRARY, "choose_library"),
+    ("provider", provider::FORGET_SCAN, "forget_scan"),
+    ("provider", provider::PLAYBACK_FACTORY, "playback_factory"),
+    ("provider", provider::TRACK_FROM_PATH, "track_from_path"),
+    ("provider", provider::SIGN_IN_OPTIONS, "sign_in_options"),
+    ("provider", provider::STORED, "stored"),
+    ("provider", provider::STORED_GUEST, "stored_guest"),
+    ("provider", provider::LOCATION, "location"),
+    ("provider", provider::REACH, "reach"),
+    ("provider", provider::LISTENING_TO, "listening_to"),
+    ("provider", provider::PUBLIC_ART, "public_art"),
+    ("provider", provider::OFFLINE_PLAYBACK, "offline_playback"),
+    ("provider", provider::LINK, "link"),
+    ("provider", provider::RESTORE, "restore"),
+    ("provider", provider::SIGN_IN, "sign_in"),
+    ("provider", provider::ABANDON, "abandon"),
+    ("provider", provider::SIGN_OUT, "sign_out"),
+    ("provider", provider::WEB_SIGN_IN, "web_sign_in"),
+    ("lyrics", lyrics::NAME, "name"),
+    ("lyrics", lyrics::SEARCH, "search"),
+    ("ext", ext::STREAM_RESOLVE, "stream_resolve"),
+    ("ext", ext::CHECKIN, "checkin"),
+];
+
+/// Resolves an op name the way `wisp.json` writes it (`search`, `stream_resolve`, …). A bare
+/// name resolves in the fixed order `music_api`, `provider`, `lyrics`, `ext`; a `group.name`
+/// form such as `lyrics.search` or `provider.name` picks a group explicitly. `None` when the
+/// name is unknown.
+pub fn by_name(name: &str) -> Option<u32> {
+    let name = name.trim();
+    let (group, op) = match name.split_once('.') {
+        Some((group, op)) => (Some(group), op),
+        None => (None, name),
+    };
+    NAMED
+        .iter()
+        .find(|(named_group, _, named_op)| {
+            *named_op == op && group.is_none_or(|group| group == *named_group)
+        })
+        .map(|(_, code, _)| *code)
+}
+
+/// The canonical name of `op`, e.g. for log lines and CLI output.
+pub fn name(op: u32) -> Option<&'static str> {
+    NAMED
+        .iter()
+        .find(|(_, code, _)| *code == op)
+        .map(|(_, _, name)| *name)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -306,5 +506,54 @@ mod tests {
         assert!(is_known(music_api::SEARCH));
         assert!(is_known(provider::SIGN_IN));
         assert!(is_known(ext::STREAM_RESOLVE));
+    }
+
+    #[test]
+    fn every_op_has_one_name_and_resolves_back() {
+        assert_eq!(
+            NAMED.len(),
+            music_api::ALL.len() + provider::ALL.len() + lyrics::ALL.len() + ext::ALL.len()
+        );
+        let mut named = HashSet::new();
+        for (group, code, named_op) in NAMED {
+            assert!(is_known(*code), "{named_op} names an unknown op");
+            assert!(
+                !named_op.is_empty()
+                    && named_op
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte == b'_'),
+                "bad op name `{named_op}`"
+            );
+            assert!(
+                named.insert((*group, *named_op)),
+                "duplicate {group}.{named_op}"
+            );
+            assert!(by_name(named_op).is_some(), "`{named_op}` does not resolve");
+            assert_eq!(by_name(&format!("{group}.{named_op}")), Some(*code));
+            assert_eq!(name(*code), Some(*named_op));
+        }
+        for op in music_api::ALL
+            .iter()
+            .chain(&provider::ALL)
+            .chain(&lyrics::ALL)
+            .chain(&ext::ALL)
+        {
+            assert!(
+                NAMED.iter().any(|(_, code, _)| code == op),
+                "op {op:#06x} has no name"
+            );
+        }
+    }
+
+    #[test]
+    fn bare_names_resolve_in_group_order() {
+        assert_eq!(by_name("search"), Some(music_api::SEARCH));
+        assert_eq!(by_name("lyrics.search"), Some(lyrics::SEARCH));
+        assert_eq!(by_name("name"), Some(provider::NAME));
+        assert_eq!(by_name("lyrics.name"), Some(lyrics::NAME));
+        assert_eq!(by_name("stream_resolve"), Some(ext::STREAM_RESOLVE));
+        assert_eq!(by_name("checkin"), Some(ext::CHECKIN));
+        assert_eq!(by_name("not_an_op"), None);
+        assert_eq!(by_name("lyrics.not_an_op"), None);
     }
 }

@@ -37,8 +37,8 @@ pub use dto::{
 pub use error::{ErrorCode, PluginError};
 pub use host::{Host, HttpMethod, HttpRequest, HttpResponse, LogLevel};
 pub use manifest::{
-    AbiVersion, Assets, CapabilitiesDto, Declares, EncodingDto, I18n, LocalizedText, Manifest,
-    NetworkPolicy, OfferDto, Publisher, StoragePolicy,
+    AbiVersion, Assets, CapabilitiesDto, Declares, EncodingDto, I18n, LocalizedText,
+    MANIFEST_SCHEMA, Manifest, NetworkPolicy, OfferDto, Publisher, StoragePolicy,
 };
 pub use sign_in::{
     FLOW_PASSWORD, FLOW_PHONE, FLOW_QQ, FLOW_QR, FLOW_SECRET, FLOW_WECHAT, Prompt, SignInStep,
