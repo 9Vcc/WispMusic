@@ -55,6 +55,13 @@ enum Command {
         #[arg(long)]
         dev: bool,
     },
+    /// Print a package's manifest, entries and declared capabilities.
+    Inspect {
+        package: PathBuf,
+        /// Accept zip side-loads as well as .wisp containers.
+        #[arg(long)]
+        dev: bool,
+    },
     /// Verify and install a package under <plugins-dir>/<id>/<version>.
     Install {
         package: PathBuf,
@@ -156,6 +163,76 @@ fn run() -> Result<()> {
                 package.entries.len(),
                 if package.signed { "signed" } else { "unsigned" }
             );
+        }
+        Command::Inspect { package, dev } => {
+            let package = load(
+                &package,
+                &VerifyOptions {
+                    public_key: None,
+                    allow_unsigned: true,
+                    allow_zip: dev,
+                    skip_signature: true,
+                },
+            )?;
+            let manifest = &package.manifest;
+            println!("id: {}", manifest.id);
+            println!("slug: {}", manifest.slug);
+            println!("name: {}", manifest.name.default);
+            println!("version: {}", manifest.version);
+            println!("abi: {}.{}", manifest.abi.major, manifest.abi.minor);
+            println!("min_app_version: {}", manifest.min_app_version);
+            println!("entry: {}", manifest.entry);
+            println!(
+                "publisher: {} ({})",
+                manifest.publisher.name, manifest.publisher.id
+            );
+            println!("license: {}", manifest.license);
+            if let Some(homepage) = &manifest.homepage {
+                println!("homepage: {homepage}");
+            }
+            if let Some(update) = &manifest.update {
+                println!("update: {update}");
+            }
+            println!("signed: {}", package.signed);
+            println!(
+                "kind: {}",
+                if manifest.declares.kind.is_empty() {
+                    "(none)".to_owned()
+                } else {
+                    manifest.declares.kind.join(", ")
+                }
+            );
+            println!(
+                "ops ({}): {}",
+                manifest.declares.ops.len(),
+                manifest.declares.ops.join(", ")
+            );
+            println!(
+                "sign_in: {}",
+                if manifest.declares.sign_in.is_empty() {
+                    "(host defaults)".to_owned()
+                } else {
+                    manifest.declares.sign_in.join(", ")
+                }
+            );
+            println!("network hosts: {}", manifest.network.hosts.join(", "));
+            println!("network schemes: {}", manifest.network.schemes.join(", "));
+            println!(
+                "secrets: {}",
+                if manifest.secrets.is_empty() {
+                    "(none)".to_owned()
+                } else {
+                    manifest.secrets.join(", ")
+                }
+            );
+            println!(
+                "storage: private_dir={} max_bytes={}",
+                manifest.storage.private_dir, manifest.storage.max_bytes
+            );
+            println!("entries ({}):", package.entries.len());
+            for entry in &package.entries {
+                println!("  {}\t{} raw bytes", entry.name, entry.raw.len());
+            }
         }
         Command::Install {
             package,

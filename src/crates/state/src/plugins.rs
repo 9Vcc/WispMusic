@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
 use gpui::{Context, EventEmitter};
@@ -19,6 +19,30 @@ pub enum PluginsEvent {
     },
 }
 
+/// The names, sizes and modification times of the files in the plugin folder, so a package or
+/// sidecar changed outside the app is noticed without rescanning every second.
+type DirStamp = Vec<(String, u64, Option<SystemTime>)>;
+
+fn dir_stamp(dir: &Path) -> DirStamp {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if metadata.is_file() {
+            files.push((name, metadata.len(), metadata.modified().ok()));
+        }
+    }
+    files.sort();
+    files
+}
+
 /// The installed-plugin catalog, kept behind an entity so management actions can refresh the
 /// settings list and the live provider list without rebuilding the whole app.
 pub struct Plugins {
@@ -26,16 +50,20 @@ pub struct Plugins {
     catalog: Catalog,
     /// Whether an update check is already running, so a second ask joins nothing.
     checking: bool,
+    /// The plugin folder listing the catalog was last scanned from.
+    stamp: DirStamp,
 }
 
 impl EventEmitter<PluginsEvent> for Plugins {}
 
 impl Plugins {
     pub fn new(dir: PathBuf, catalog: Catalog) -> Self {
+        let stamp = dir_stamp(&dir);
         let this = Self {
             dir,
             catalog,
             checking: false,
+            stamp,
         };
         this.register_icons();
         this
@@ -63,6 +91,7 @@ impl Plugins {
             }
         }
         cx.spawn(async move |this, cx| {
+            let mut pending: Option<DirStamp> = None;
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let alive = this
@@ -89,6 +118,25 @@ impl Plugins {
                         for key in alerts {
                             Toasts::show(Outcome::Warning, key, cx);
                         }
+                        // A package or sidecar changed outside the app (a copied build, a
+                        // rolled-back pointer) reloads the catalog. The listing has to stay
+                        // the same on two ticks so a package caught mid-copy is not scanned
+                        // half-written.
+                        let stamp = dir_stamp(&this.dir);
+                        if stamp != this.stamp {
+                            if pending.as_ref() == Some(&stamp) {
+                                pending = None;
+                                log::info!(
+                                    "plugins: the plugin folder changed, reloading the catalog"
+                                );
+                                this.reload_async(cx);
+                                this.stamp = stamp;
+                            } else {
+                                pending = Some(stamp);
+                            }
+                        } else {
+                            pending = None;
+                        }
                     })
                     .is_ok();
                 if !alive {
@@ -102,6 +150,11 @@ impl Plugins {
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let (catalog, providers) = build_catalog(&self.dir);
         self.adopt(catalog, providers, cx);
+    }
+
+    /// Rescans the plugin folder after a package or sidecar was changed outside the app.
+    pub fn reload_from_disk(&mut self, cx: &mut Context<Self>) {
+        self.reload_async(cx);
     }
 
     fn reload_async(&mut self, cx: &mut Context<Self>) {
@@ -124,6 +177,7 @@ impl Plugins {
         cx: &mut Context<Self>,
     ) {
         self.catalog = catalog;
+        self.stamp = dir_stamp(&self.dir);
         self.register_icons();
         cx.notify();
         cx.emit(PluginsEvent::Changed { providers });
@@ -594,7 +648,7 @@ fn install_error_key(detail: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{install_error_key, resolve_url};
+    use super::{dir_stamp, install_error_key, resolve_url};
 
     #[test]
     fn abi_errors_get_the_incompatible_copy() {
@@ -603,6 +657,21 @@ mod tests {
             "toast-plugin-incompatible"
         );
         assert_eq!(install_error_key("disk full"), "toast-plugin-failed");
+    }
+
+    #[test]
+    fn the_directory_stamp_notices_files_dropped_into_the_plugin_folder() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let before = dir_stamp(dir.path());
+        assert!(before.is_empty());
+        std::fs::write(dir.path().join("netease.current"), "netease-1.0.0.wisp\n")
+            .expect("the sidecar");
+        let after = dir_stamp(dir.path());
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].0, "netease.current");
+        assert_ne!(after, before);
+        std::fs::create_dir(dir.path().join("nested")).expect("the nested dir");
+        assert_eq!(dir_stamp(dir.path()), after);
     }
 
     #[test]

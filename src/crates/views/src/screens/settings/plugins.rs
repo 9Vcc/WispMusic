@@ -279,6 +279,18 @@ impl SettingsView {
                             }),
                     )
                     .child(
+                        Button::new("plugin-reload")
+                            .label(t!("settings-plugin-reload"))
+                            .icon("icons/refresh-cw.svg")
+                            .small()
+                            .outline()
+                            .on_click(|_, _, cx| {
+                                Wisp::global(cx).plugins.clone().update(cx, |plugins, cx| {
+                                    plugins.reload_from_disk(cx)
+                                });
+                            }),
+                    )
+                    .child(
                         div()
                             .text_size(theme.text(Text::Small))
                             .text_color(theme.muted_foreground)
