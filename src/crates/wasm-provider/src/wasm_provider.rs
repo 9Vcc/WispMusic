@@ -1097,6 +1097,7 @@ impl WasmProvider {
                 .build()
                 .unwrap_or_default();
             let host = super::runtime::SessionHost::new(http, handle, hosts);
+            host.set_slug(slug);
             host.set_storage_dir(super::plugins_dir().join(slug).join("data"));
             Arc::new(host)
         });

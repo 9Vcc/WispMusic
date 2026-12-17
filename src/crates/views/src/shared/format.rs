@@ -11,6 +11,20 @@ pub(crate) fn stamp(seconds: Option<i64>) -> SharedString {
         .unwrap_or_default()
 }
 
+/// A Unix time in milliseconds as a local clock time, `HH:MM:SS`.
+pub(crate) fn clock_ms(ms: u64) -> SharedString {
+    let seconds = (ms / 1000).min(i64::MAX as u64) as i64;
+    let nanos = ((ms % 1000) as i32) * 1_000_000;
+    let Some(stamp) = jiff::Timestamp::new(seconds, nanos).ok() else {
+        return SharedString::default();
+    };
+    stamp
+        .to_zoned(jiff::tz::TimeZone::system())
+        .strftime("%H:%M:%S")
+        .to_string()
+        .into()
+}
+
 /// How long ago a Unix time was, in minutes up to an hour, then by day and clock time.
 pub(crate) fn relative_stamp(seconds: Option<i64>) -> SharedString {
     let Some(stamp) = seconds.and_then(|seconds| jiff::Timestamp::new(seconds, 0).ok()) else {

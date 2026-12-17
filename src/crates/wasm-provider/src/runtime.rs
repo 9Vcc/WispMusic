@@ -124,6 +124,9 @@ pub struct SessionHost {
     storage_dir: Mutex<Option<PathBuf>>,
     storage_quota: Mutex<u64>,
     allowed_hosts: RwLock<Vec<String>>,
+    /// The plugin's manifest slug, used to name its log lines and route them to its viewer
+    /// partition. Empty until the provider that owns the host names it.
+    slug: RwLock<String>,
 }
 
 impl SessionHost {
@@ -141,6 +144,15 @@ impl SessionHost {
             storage_dir: Mutex::new(None),
             storage_quota: Mutex::new(16 * 1024 * 1024),
             allowed_hosts: RwLock::new(allowed_hosts),
+            slug: RwLock::new(String::new()),
+        }
+    }
+
+    /// Names the plugin whose log lines this host forwards (its manifest slug).
+    pub fn set_slug(&self, slug: &str) {
+        if let Ok(mut current) = self.slug.write() {
+            current.clear();
+            current.push_str(slug);
         }
     }
 
@@ -437,12 +449,26 @@ impl Host for SessionHost {
     }
 
     fn log(&self, level: LogLevel, message: &str) {
+        let slug = self
+            .slug
+            .read()
+            .map(|slug| slug.clone())
+            .unwrap_or_default();
+        // Redact before the line is kept for the viewer or written anywhere; plugin output can
+        // carry a token that slipped into an error message.
+        let clean = music::redact(message);
+        let message: &str = &clean;
+        crate::logs::record(&slug, level, message);
+        let source = match slug.is_empty() {
+            true => "plugin".to_owned(),
+            false => format!("{slug}-plugin"),
+        };
         match level {
-            LogLevel::Error => log::error!("netease-plugin: {message}"),
-            LogLevel::Warn => log::warn!("netease-plugin: {message}"),
-            LogLevel::Info => log::info!("netease-plugin: {message}"),
-            LogLevel::Debug => log::debug!("netease-plugin: {message}"),
-            LogLevel::Trace => log::trace!("netease-plugin: {message}"),
+            LogLevel::Error => log::error!("{source}: {message}"),
+            LogLevel::Warn => log::warn!("{source}: {message}"),
+            LogLevel::Info => log::info!("{source}: {message}"),
+            LogLevel::Debug => log::debug!("{source}: {message}"),
+            LogLevel::Trace => log::trace!("{source}: {message}"),
         }
     }
 }
@@ -1624,5 +1650,25 @@ mod tests {
         );
         reloaded.set_storage_dir(data);
         assert_eq!(reloaded.secret_get("cookie"), None);
+    }
+
+    #[tokio::test]
+    async fn a_session_host_partitions_logs_by_its_plugin_slug() {
+        rustls::crypto::ring::default_provider()
+            .install_default()
+            .ok();
+        let host = SessionHost::new(
+            reqwest::Client::new(),
+            tokio::runtime::Handle::current(),
+            Vec::new(),
+        );
+        host.set_slug("logs-test-session");
+        crate::logs::clear("logs-test-session");
+        Host::log(&host, LogLevel::Info, "hello there");
+        let lines = crate::logs::lines("logs-test-session");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].level, LogLevel::Info);
+        assert_eq!(lines[0].message, "hello there");
+        crate::logs::clear("logs-test-session");
     }
 }

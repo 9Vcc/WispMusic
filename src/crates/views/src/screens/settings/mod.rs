@@ -344,6 +344,8 @@ pub struct SettingsView {
     sign_in_password_error: Option<SharedString>,
     /// Whether the plugin install dialog is up.
     plugin_install_open: bool,
+    /// The plugin whose log dialog is up, by slug and display name.
+    plugin_log: Option<(SharedString, SharedString)>,
     /// The provider whose sign-in choice is up, by slug and name.
     sign_in_for: Option<(SharedString, SharedString)>,
     /// Holds the key focus while a dialog is up, so escape reaches the page and closes it,
@@ -543,6 +545,7 @@ impl SettingsView {
             unblock_qq_cookie,
             unblock_joox_cookie,
             plugin_install_open: false,
+            plugin_log: None,
             languages,
             typefaces,
             typeface_faced: RefCell::new(HashSet::new()),
@@ -1924,8 +1927,12 @@ impl Render for SettingsView {
         // a dialog takes the key focus, since escape only reaches the page from inside it
         let theme_delete = self.theme_delete_modal(cx);
         let plugin_install = self.plugin_install_modal(cx);
-        let dialog =
-            taken || sign_in_for.is_some() || theme_delete.is_some() || plugin_install.is_some();
+        let plugin_log = self.plugin_log_modal(cx);
+        let dialog = taken
+            || sign_in_for.is_some()
+            || theme_delete.is_some()
+            || plugin_install.is_some()
+            || plugin_log.is_some();
         match (dialog, self.grabbed) {
             (true, false) => {
                 self.focus.focus_after_frame(window, cx);
@@ -1984,6 +1991,7 @@ impl Render for SettingsView {
         })
         .when_some(theme_delete, |this, modal| this.child(modal))
         .when_some(plugin_install, |this, modal| this.child(modal))
+        .when_some(plugin_log, |this, modal| this.child(modal))
     }
 }
 

@@ -77,6 +77,17 @@ impl Plugins {
         wasm_provider::runtime::health_for(slug)
     }
 
+    /// The recent log lines kept for `slug`, oldest first.
+    pub fn logs(&self, slug: &str) -> Vec<wasm_provider::logs::PluginLogLine> {
+        wasm_provider::logs::lines(slug)
+    }
+
+    /// Forgets the kept log lines of `slug`.
+    pub fn clear_logs(&mut self, slug: &str, cx: &mut Context<Self>) {
+        wasm_provider::logs::clear(slug);
+        cx.notify();
+    }
+
     pub fn sign_in_required(&self, slug: &str) -> bool {
         wasm_provider::runtime::sign_in_required_for(slug).unwrap_or(false)
     }

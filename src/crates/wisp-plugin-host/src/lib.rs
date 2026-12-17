@@ -12,7 +12,7 @@ pub use policy::PolicyHost;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use arc_swap::ArcSwap;
@@ -30,6 +30,13 @@ const BAD_POINTER: i32 = -1;
 const MISSING: i32 = -2;
 const TOO_SMALL: i32 = -3;
 const HOST_ERROR: i32 = -4;
+
+/// Plugin log lines allowed in a burst before the rate limit starts dropping them.
+const LOG_BURST: f32 = 64.;
+/// Sustained plugin log lines allowed per second once the burst is spent.
+const LOG_RATE: f32 = 8.;
+/// Longest plugin log message kept, in bytes; longer messages are shortened.
+const LOG_MESSAGE_LIMIT: usize = 4096;
 
 /// Per-call and per-instance limits. The defaults mirror the plan's §9.3 table.
 #[derive(Clone, Copy, Debug)]
@@ -129,6 +136,7 @@ impl Runtime {
                 host,
                 limits,
                 traps: 0,
+                log_limiter: LogLimiter::new(),
             },
         );
         store.limiter(|data| &mut data.limits);
@@ -197,6 +205,59 @@ struct StoreData {
     host: Arc<dyn Host>,
     limits: StoreLimits,
     traps: u32,
+    /// Token bucket in front of the host's log channel, one per instantiated plugin.
+    log_limiter: LogLimiter,
+}
+
+/// A token bucket in front of the host's log channel. A plugin that floods `wisp_log` (an error
+/// loop, a runaway debug trace) spends its burst, then most lines are dropped; the next line
+/// that gets through carries a warning telling how many were suppressed.
+struct LogLimiter {
+    tokens: f32,
+    last: Instant,
+    suppressed: u64,
+}
+
+enum LogAdmit {
+    Line { suppressed: u64 },
+    Dropped,
+}
+
+impl LogLimiter {
+    fn new() -> Self {
+        Self {
+            tokens: LOG_BURST,
+            last: Instant::now(),
+            suppressed: 0,
+        }
+    }
+
+    fn admit(&mut self, now: Instant) -> LogAdmit {
+        let elapsed = now.saturating_duration_since(self.last).as_secs_f32();
+        self.last = now;
+        self.tokens = (self.tokens + elapsed * LOG_RATE).min(LOG_BURST);
+        if self.tokens >= 1. {
+            self.tokens -= 1.;
+            LogAdmit::Line {
+                suppressed: std::mem::take(&mut self.suppressed),
+            }
+        } else {
+            self.suppressed = self.suppressed.saturating_add(1);
+            LogAdmit::Dropped
+        }
+    }
+}
+
+/// Cuts an oversized plugin log message at a character boundary and marks the cut.
+fn shorten_log(message: &str) -> String {
+    if message.len() <= LOG_MESSAGE_LIMIT {
+        return message.to_owned();
+    }
+    let mut end = LOG_MESSAGE_LIMIT;
+    while end > 0 && !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &message[..end])
 }
 
 struct NullHost;
@@ -229,7 +290,22 @@ fn register_imports(linker: &mut Linker<StoreData>) -> Result<()> {
                         3 => LogLevel::Debug,
                         _ => LogLevel::Trace,
                     };
-                    caller.data().host.log(level, &text);
+                    let text = shorten_log(&text);
+                    let (host, admit) = {
+                        let data = caller.data_mut();
+                        (Arc::clone(&data.host), data.log_limiter.admit(Instant::now()))
+                    };
+                    if let LogAdmit::Line { suppressed } = admit {
+                        if suppressed > 0 {
+                            host.log(
+                                LogLevel::Warn,
+                                &format!(
+                                    "[log rate limit] {suppressed} message(s) suppressed before this line"
+                                ),
+                            );
+                        }
+                        host.log(level, &text);
+                    }
                 }
             },
         )
@@ -1276,5 +1352,102 @@ mod tests {
         let wasm = wat::parse_str(r#"(module (memory (export "memory") 2049))"#)
             .expect("the oversized module parses");
         assert!(Runtime::new().load(&wasm).is_err());
+    }
+
+    #[test]
+    fn the_log_limiter_allows_a_burst_then_reports_suppressed_lines() {
+        let start = Instant::now();
+        let mut limiter = LogLimiter::new();
+        for _ in 0..(LOG_BURST as usize) {
+            assert!(matches!(limiter.admit(start), LogAdmit::Line { suppressed: 0 }));
+        }
+        assert!(matches!(limiter.admit(start), LogAdmit::Dropped));
+        assert!(matches!(limiter.admit(start), LogAdmit::Dropped));
+        let later = start + Duration::from_millis(500);
+        match limiter.admit(later) {
+            LogAdmit::Line { suppressed } => assert_eq!(suppressed, 2),
+            LogAdmit::Dropped => panic!("half a second refills four tokens"),
+        }
+        for _ in 0..3 {
+            assert!(matches!(limiter.admit(later), LogAdmit::Line { suppressed: 0 }));
+        }
+        assert!(matches!(limiter.admit(later), LogAdmit::Dropped));
+    }
+
+    #[test]
+    fn oversized_plugin_messages_are_shortened_on_a_char_boundary() {
+        let short = "hello";
+        assert_eq!(shorten_log(short), short);
+        let long = format!("{}é{}", "a".repeat(LOG_MESSAGE_LIMIT - 1), "tail");
+        let cut = shorten_log(&long);
+        assert!(cut.ends_with('…'));
+        assert_eq!(cut.trim_end_matches('…').len(), LOG_MESSAGE_LIMIT - 1);
+        assert!(std::str::from_utf8(cut.as_bytes()).is_ok());
+    }
+
+    #[derive(Default)]
+    struct FloodHost {
+        logs: Mutex<Vec<(LogLevel, String)>>,
+    }
+
+    impl Host for FloodHost {
+        fn http(&self, _request: HttpRequest) -> Result<HttpResponse, PluginError> {
+            Err(PluginError::new(ErrorCode::Network, "no host"))
+        }
+
+        fn secret_get(&self, _key: &str) -> Option<String> {
+            None
+        }
+
+        fn log(&self, level: LogLevel, message: &str) {
+            self.logs
+                .lock()
+                .expect("the log lock")
+                .push((level, message.to_owned()));
+        }
+    }
+
+    const FLOOD_WAT: &str = r#"(module
+        (import "env" "wisp_log" (func $log (param i32 i32 i32)))
+        (memory (export "memory") 1)
+        (data (i32.const 64) "\02\00\00\00{}")
+        (data (i32.const 128) "flood")
+        (func (export "wisp_alloc") (param i32) (result i32) i32.const 1024)
+        (func (export "wisp_free") (param i32))
+        (func (export "wisp_describe") (result i32) i32.const 64)
+        (func (export "wisp_call") (param i32 i32 i32) (result i32)
+            (local $i i32)
+            (block $done
+                (loop $again
+                    (br_if $done (i32.ge_u (local.get $i) (i32.const 70)))
+                    (call $log (i32.const 2) (i32.const 128) (i32.const 5))
+                    (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                    (br $again)))
+            i32.const 64))"#;
+
+    #[test]
+    fn a_log_flood_is_rate_limited_and_reports_the_dropped_count() {
+        let wasm = wat::parse_str(FLOOD_WAT).expect("the flood module parses");
+        let host = Arc::new(FloodHost::default());
+        let runtime = Runtime::new();
+        let mut plugin = runtime
+            .load_with_host(&wasm, host.clone())
+            .expect("the flood plugin loads");
+        plugin.call(1, "{}").expect("the flooding call runs");
+        assert_eq!(
+            host.logs.lock().expect("the log lock").len(),
+            LOG_BURST as usize,
+            "only the burst reaches the host"
+        );
+
+        std::thread::sleep(Duration::from_millis(200));
+        plugin.call(1, "{}").expect("the second call runs");
+        let logs = host.logs.lock().expect("the log lock");
+        let lines: Vec<&str> = logs.iter().map(|(_, text)| text.as_str()).collect();
+        assert!(
+            lines.iter().any(|text| text.contains("6 message(s) suppressed")),
+            "the first admitted line reports the dropped count: {lines:?}"
+        );
+        assert_eq!(lines.iter().filter(|text| **text == "flood").count(), 65);
     }
 }

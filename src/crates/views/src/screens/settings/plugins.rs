@@ -5,10 +5,12 @@ use gpui::{AnyElement, Context, ExternalPaths, PathPromptOptions, SharedString, 
 use i18n::{localized, t};
 use state::{Outcome, Toasts, Wisp};
 use ui::{ActiveTheme as _, Button, Modal, Switch, Text};
+use wasm_provider::logs::LogLevel;
 use wasm_provider::{PluginHealth, PluginInfo};
 
 use super::SettingsView;
 use crate::shared::confirm::{Confirm, Kind};
+use crate::shared::format::clock_ms;
 use crate::shared::marks::ProviderMark;
 
 impl SettingsView {
@@ -140,6 +142,26 @@ impl SettingsView {
                         }),
                     );
                 }
+                actions = actions.child(
+                    Button::new(SharedString::from(format!("plugin-logs-{}", plugin.slug)))
+                        .ghost()
+                        .icon("icons/scroll.svg")
+                        .size(theme.metrics.control_small)
+                        .px_0()
+                        .tooltip("settings-plugin-logs")
+                        .tint(theme.muted_foreground)
+                        .on_click({
+                            let slug = plugin.slug.clone();
+                            let label = SharedString::from(name);
+                            cx.listener(move |this, _, _, cx| {
+                                this.open_plugin_log(
+                                    SharedString::from(slug.clone()),
+                                    label.clone(),
+                                    cx,
+                                )
+                            })
+                        }),
+                );
                 actions
                     .child(
                         Button::new(SharedString::from(format!(
@@ -306,6 +328,136 @@ impl SettingsView {
                     ),
             )
             .into_any_element()
+    }
+
+    /// Opens the per-plugin log dialog and refreshes it while it stays open.
+    pub(super) fn open_plugin_log(
+        &mut self,
+        slug: SharedString,
+        name: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        self.plugin_log = Some((slug.clone(), name));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(500))
+                    .await;
+                let still = match this.update(cx, |this, cx| {
+                    let still = this
+                        .plugin_log
+                        .as_ref()
+                        .is_some_and(|(open, _)| *open == slug);
+                    if still {
+                        cx.notify();
+                    }
+                    still
+                }) {
+                    Ok(still) => still,
+                    Err(_) => false,
+                };
+                if !still {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn close_plugin_log(&mut self, cx: &mut Context<Self>) {
+        self.plugin_log = None;
+        cx.notify();
+    }
+
+    /// The per-plugin log dialog: the lines the host kept for this plugin, newest at the bottom,
+    /// with their clock time and level, and buttons to clear them or close.
+    pub(super) fn plugin_log_modal(&self, cx: &mut Context<Self>) -> Option<Modal> {
+        let (slug, name) = self.plugin_log.clone()?;
+        let theme = *cx.theme();
+        let lines = Wisp::global(cx).plugins.read(cx).logs(&slug);
+        let list: AnyElement = match lines.is_empty() {
+            true => div()
+                .py_4()
+                .text_size(theme.text(Text::Small))
+                .text_color(theme.muted_foreground)
+                .child(t!("settings-plugin-logs-empty"))
+                .into_any_element(),
+            false => div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(lines.into_iter().map(|line| {
+                    let (level, tint) = match line.level {
+                        LogLevel::Error => (t!("settings-plugin-log-error"), theme.danger),
+                        LogLevel::Warn => (t!("settings-plugin-log-warn"), theme.status_warning),
+                        LogLevel::Info => (t!("settings-plugin-log-info"), theme.status_info),
+                        LogLevel::Debug => {
+                            (t!("settings-plugin-log-debug"), theme.muted_foreground)
+                        }
+                        LogLevel::Trace => {
+                            (t!("settings-plugin-log-trace"), theme.muted_foreground)
+                        }
+                    };
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .w_full()
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(theme.text(Text::Small))
+                                .text_color(theme.muted_foreground)
+                                .child(clock_ms(line.at_ms)),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(44.))
+                                .text_size(theme.text(Text::Small))
+                                .text_color(tint)
+                                .child(level),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(theme.text(Text::Small))
+                                .text_color(theme.foreground)
+                                .child(SharedString::from(line.message)),
+                        )
+                }))
+                .into_any_element(),
+        };
+        Some(
+            Modal::new(
+                "settings-plugin-logs",
+                t!("settings-plugin-logs-title", name = name.as_ref()),
+            )
+            .w(px(640.))
+            .detail(t!("settings-plugin-logs-detail", slug = slug.as_ref()))
+            .child(list)
+            .action(
+                Button::new("plugin-logs-clear")
+                    .ghost()
+                    .label(t!("settings-plugin-logs-clear"))
+                    .on_click({
+                        let slug = slug.clone();
+                        move |_, _, cx| {
+                            let plugins = Wisp::global(cx).plugins.clone();
+                            plugins.update(cx, |plugins, cx| plugins.clear_logs(&slug, cx));
+                        }
+                    }),
+            )
+            .action(
+                Button::new("plugin-logs-close")
+                    .ghost()
+                    .label(t!("common-close"))
+                    .on_click(cx.listener(|this, _, _, cx| this.close_plugin_log(cx))),
+            )
+            .on_dismiss(cx.listener(|this, _, _, cx| this.close_plugin_log(cx))),
+        )
     }
 
     /// The install dialog: a drop target for a `.wisp` package, with a plus that opens the

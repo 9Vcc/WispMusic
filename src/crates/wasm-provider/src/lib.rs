@@ -7,6 +7,7 @@
 //! provider of its own: an enabled installed plugin whose slug has a host bridge is the only way
 //! a streaming provider joins the list.
 
+pub mod logs;
 pub mod runtime;
 pub mod wasm_provider;
 
