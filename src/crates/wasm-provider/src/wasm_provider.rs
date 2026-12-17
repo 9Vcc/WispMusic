@@ -1193,6 +1193,9 @@ impl WasmProvider {
             .wrapping_add(1);
         let probe = WasmClient::new(Arc::clone(&self.plugin), self.slug);
         let mut input_text = "start".to_owned();
+        // A QR poll answers with the same code every couple of seconds; only tell the session when
+        // the code or its hint actually changed, so the login view is not rebuilt on every poll.
+        let mut last_qr: Option<(String, Option<String>)> = None;
         log::info!("provider {}: starting sign-in flow {flow}", self.slug);
         loop {
             if self.sign_in_generation.load(Ordering::SeqCst) != generation {
@@ -1208,7 +1211,13 @@ impl WasmProvider {
             match step {
                 wisp_plugin_api::SignInStep::Prompt(step) => match step {
                     wisp_plugin_api::Prompt::Qr { url, hint } => {
-                        prompt(SignInPrompt::Qr { url, hint });
+                        if last_qr.as_ref() != Some(&(url.clone(), hint.clone())) {
+                            prompt(SignInPrompt::Qr {
+                                url: url.clone(),
+                                hint: hint.clone(),
+                            });
+                            last_qr = Some((url, hint));
+                        }
                         input_text.clear();
                         tokio::time::sleep(Duration::from_secs(2)).await;
                     }

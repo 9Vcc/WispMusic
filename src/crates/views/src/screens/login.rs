@@ -50,6 +50,10 @@ const RING_SPAN: f32 = 4.2;
 const PING_SPAN: f32 = 1.8;
 /// How hard the frosted card blurs the lattice behind it.
 const FROST: Pixels = px(28.);
+/// How hard the provider column blurs what lies behind it.
+const SIDE_FROST: Pixels = px(42.);
+/// How far corners bend from circular arcs toward continuous ones.
+const CORNER_SMOOTHING: f32 = 0.7;
 /// How tall the bands are where the provider list fades out at its ends when the column is
 /// too short to show it whole.
 const FADE: Pixels = px(16.);
@@ -565,7 +569,7 @@ impl LoginView {
         }
     }
 
-    /// A provider's logo in a round brand-tinted disc, the size `size`.
+    /// A provider's logo clipped to a round disc, the size `size`.
     fn mark(slug: &str, size: Pixels, cx: &App) -> impl IntoElement {
         let mark = crate::shared::marks::ProviderMark::of(slug);
         let brand = mark.brand(cx);
@@ -576,11 +580,12 @@ impl LoginView {
             .justify_center()
             .size(size)
             .rounded_full()
+            .overflow_hidden()
             .bg(brand.opacity(0.16))
             .child(
                 svg()
                     .path(icons::path(mark.logo(cx)))
-                    .size(size * 0.62)
+                    .size(size)
                     .text_color(brand),
             )
     }
@@ -600,6 +605,7 @@ impl LoginView {
             .h(px(36.))
             .px(px(10.))
             .rounded(px(8.))
+            .corner_smoothing(CORNER_SMOOTHING)
             .cursor_pointer()
             .text_size(theme.text(Text::Small))
             .text_color(theme.muted_foreground)
@@ -652,6 +658,7 @@ impl LoginView {
                     .h(px(34.))
                     .px(px(8.))
                     .rounded(px(8.))
+                    .corner_smoothing(CORNER_SMOOTHING)
                     .cursor_pointer()
                     .border_1()
                     .border_color(match chosen {
@@ -713,7 +720,12 @@ impl LoginView {
                 .w_full()
                 .h(px(SIDE_ROW_H))
                 .rounded(px(10.))
-                .bg(theme.secondary.opacity(0.85));
+                .corner_smoothing(CORNER_SMOOTHING)
+                .bg(theme.foreground.opacity(0.07))
+                .backdrop_blur(px(12.))
+                .backdrop_saturate(1.15)
+                .border_1()
+                .border_color(theme.foreground.opacity(0.06));
             if ui::motion::animates(cx) && from != to {
                 bar.with_animation(
                     SharedString::from(format!("login-side-slide-{seq}")),
@@ -748,6 +760,7 @@ impl LoginView {
                 .h(px(SIDE_ROW_H))
                 .px(px(10.))
                 .rounded(px(10.))
+                .corner_smoothing(CORNER_SMOOTHING)
                 .cursor_pointer()
                 .on_hover({
                     let slug = slug.clone();
@@ -855,6 +868,7 @@ impl LoginView {
             .label(t!("login-guest-use"))
             .icon("icons/hat-glasses.svg")
             .secondary()
+            .corner_smoothing(CORNER_SMOOTHING)
             .disabled(pending)
             .on_click({
                 let slug = slug.clone();
@@ -978,6 +992,7 @@ impl LoginView {
             .w(px(seg_w))
             .h(px(LOGIN_METHOD_H - 2. * LOGIN_METHOD_PAD))
             .rounded(px(8.))
+            .corner_smoothing(CORNER_SMOOTHING)
             .bg(accent.opacity(0.16))
             .border_1()
             .border_color(accent.opacity(0.42));
@@ -1003,6 +1018,7 @@ impl LoginView {
             .w(px(track_w))
             .p(px(LOGIN_METHOD_PAD))
             .rounded(px(12.))
+            .corner_smoothing(CORNER_SMOOTHING)
             .bg(theme.secondary.opacity(0.9))
             .border_1()
             .border_color(theme.border.opacity(0.8))
@@ -1038,6 +1054,7 @@ impl LoginView {
             .w(px(seg_w))
             .h(px(LOGIN_METHOD_H - 2. * LOGIN_METHOD_PAD))
             .rounded(px(8.))
+            .corner_smoothing(CORNER_SMOOTHING)
             .flex()
             .items_center()
             .justify_center()
@@ -1269,21 +1286,20 @@ impl LoginView {
             }
         };
         let white_tile = matches!(scene, Scene::Code { .. });
-        let scale = match animates {
-            true => 0.94 + 0.06 * ease,
-            false => 1.,
-        };
-        let shift = match (animates, scene) {
-            (true, Scene::Code { .. }) => 10. * (1. - ease),
+        let popping = animates && scene_t < 1.;
+        let scale = 0.94 + 0.06 * ease;
+        let shift = match scene {
+            Scene::Code { .. } => 10. * (1. - ease),
             _ => 0.,
         };
-        div()
+        let tile = div()
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
             .size(px(TILE))
             .rounded(px(16.))
+            .corner_smoothing(CORNER_SMOOTHING)
             .border_1()
             .when(white_tile, |this| {
                 this.bg(gpui::white()).border_color(gpui::white())
@@ -1292,17 +1308,21 @@ impl LoginView {
                 this.bg(theme.secondary.opacity(0.45))
                     .border_color(theme.border.opacity(0.8))
             })
-            .opacity(match animates { true => ease, false => 1. })
-            .layer_scale(scale)
-            .layer_translate(point(px(-shift), px(-shift)))
-            .child(content)
-            .into_any_element()
+            .child(content);
+        match popping {
+            true => tile
+                .opacity(ease)
+                .layer_scale(scale)
+                .layer_translate(point(px(-shift), px(-shift)))
+                .into_any_element(),
+            false => tile.into_any_element(),
+        }
     }
 
     /// The rings that spread out from the tile while a QR code waits for a scan. They sit behind
     /// the card's content, centred on the tile when the card is at its resting height.
     fn rings(brand: Hsla, elapsed: f32, animates: bool) -> AnyElement {
-        let center_x = SIDE_W + BODY_PAD + TILE / 2.;
+        let center_x = BODY_PAD + TILE / 2.;
         let center_y = (CARD_MIN_H + HEADER_H) / 2.;
         let mut children: Vec<AnyElement> = Vec::new();
         let mut push = |diameter: f32, opacity: f32| {
@@ -1367,6 +1387,29 @@ impl LoginView {
                 .into_any_element(),
             false => element.opacity(1.).into_any_element(),
         }
+    }
+
+    /// The provider wash and waiting rings painted behind the content pane.
+    fn underlay(
+        selected: Option<&ProviderInfo>,
+        brand: Option<Hsla>,
+        animates: bool,
+        rings_shown: bool,
+        ring_brand: Hsla,
+        time: f32,
+    ) -> AnyElement {
+        div()
+            .absolute()
+            .left(px(0.))
+            .top(px(0.))
+            .size_full()
+            .when_some(selected.zip(brand), |this, (info, brand)| {
+                this.child(Self::tint(info.slug.as_ref(), brand, animates))
+            })
+            .when(rings_shown, |this| {
+                this.child(Self::rings(ring_brand, time, animates))
+            })
+            .into_any_element()
     }
 
     /// The step marks under a sign-in message: a connector and circle for each step, filled
@@ -1719,6 +1762,7 @@ impl Render for LoginView {
                             Button::new(SharedString::from(format!("{owner}-login-retry")))
                                 .label(t!("login-kugou-retry"))
                                 .primary()
+                                .corner_smoothing(CORNER_SMOOTHING)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.choose_row(owner.as_ref(), cx)
                                 }))
@@ -1752,6 +1796,7 @@ impl Render for LoginView {
                             .label(t!("login-kugou-refresh"))
                             .secondary()
                             .small()
+                            .corner_smoothing(CORNER_SMOOTHING)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.provider_choose(owner.as_ref(), chosen.clone(), cx)
                             }))
@@ -1776,6 +1821,7 @@ impl Render for LoginView {
                     Button::new(SharedString::from(format!("{slug}-submit-phone")))
                         .label(t!("login-phone-submit"))
                         .primary()
+                        .corner_smoothing(CORNER_SMOOTHING)
                         .disabled(!can_submit)
                         .on_click(cx.listener(|this, _, _, cx| this.submit_phone(cx)))
                         .into_any_element(),
@@ -1794,6 +1840,7 @@ impl Render for LoginView {
                         Button::new(SharedString::from(format!("{owner}-login-retry")))
                             .label(t!("login-kugou-retry"))
                             .primary()
+                            .corner_smoothing(CORNER_SMOOTHING)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.choose_row(owner.as_ref(), cx)
                             }))
@@ -1888,6 +1935,7 @@ impl Render for LoginView {
         let close = Button::new("login-close")
             .ghost()
             .small()
+            .corner_smoothing(CORNER_SMOOTHING)
             .icon("icons/x.svg")
             .tooltip("common-close")
             .on_click(cx.listener(|this, _, _, cx| {
@@ -1918,19 +1966,6 @@ impl Render for LoginView {
             )
             .child(close);
 
-        let underlay = div()
-            .absolute()
-            .left(px(0.))
-            .top(px(0.))
-            .size_full()
-            .overflow_hidden()
-            .when_some(selected.zip(brand), |this, (info, brand)| {
-                this.child(Self::tint(info.slug.as_ref(), brand, animates))
-            })
-            .when(rings_shown, |this| {
-                this.child(Self::rings(primary_brand, time, animates))
-            });
-
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         let radius = crate::chrome::window_radius(Wisp::global(cx).settings.read(cx), cx, window);
         #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
@@ -1944,15 +1979,23 @@ impl Render for LoginView {
             .min_h(px(CARD_MIN_H))
             .max_h_full()
             .rounded(ui::corners(theme.radius))
+            .corner_smoothing(CORNER_SMOOTHING)
             .border_1()
             .border_color(theme.border.opacity(0.75))
-            .bg(theme.background.opacity(0.78))
             .backdrop_blur(FROST)
             .shadow_lg()
-            .overflow_hidden()
-            .child(underlay);
+            .overflow_hidden();
         let card = match narrow {
             true => card
+                .bg(theme.background.opacity(0.76))
+                .child(Self::underlay(
+                    selected,
+                    brand,
+                    animates,
+                    false,
+                    primary_brand,
+                    time,
+                ))
                 .child(header)
                 .child(
                     div()
@@ -1986,9 +2029,11 @@ impl Render for LoginView {
                     .w(px(SIDE_W))
                     .p(px(SIDE_PAD))
                     .gap(px(6.))
-                    .bg(theme.sidebar.opacity(0.55))
+                    .bg(theme.sidebar.opacity(0.26))
+                    .backdrop_blur(SIDE_FROST)
+                    .backdrop_saturate(1.3)
                     .border_r_1()
-                    .border_color(theme.border.opacity(0.7))
+                    .border_color(theme.border.opacity(0.6))
                     .child(self.provider_rows(
                         &providers,
                         selected_slug.as_deref(),
@@ -1996,31 +2041,42 @@ impl Render for LoginView {
                         cx,
                     ))
                     .child(Self::manage_plugins(cx));
-                card.flex_row()
-                    .child(sidebar)
+                let pane = div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .self_stretch()
+                    .overflow_hidden()
+                    .bg(theme.background.opacity(0.56))
+                    .child(Self::underlay(
+                        selected,
+                        brand,
+                        animates,
+                        rings_shown,
+                        primary_brand,
+                        time,
+                    ))
+                    .child(header)
                     .child(
                         div()
                             .flex()
-                            .flex_col()
                             .flex_1()
-                            .min_w_0()
-                            .self_stretch()
-                            .child(header)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_1()
-                                    .items_center()
-                                    .gap(px(BODY_PAD))
-                                    .px(px(BODY_PAD))
-                                    .py(px(12.))
-                                    .child(tile_el)
-                                    .child(message),
-                            ),
-                    )
+                            .items_center()
+                            .gap(px(BODY_PAD))
+                            .px(px(BODY_PAD))
+                            .py(px(12.))
+                            .child(tile_el)
+                            .child(message),
+                    );
+                card.bg(theme.background.opacity(0.22))
+                    .flex_row()
+                    .child(sidebar)
+                    .child(pane)
             }
         };
-        let card = match animates {
+        let card = match animates && enter_t < 1. {
             true => {
                 let enter_ease = ui::ease_out_cubic(enter_t.clamp(0., 1.));
                 card.opacity(enter_ease)
