@@ -2146,13 +2146,15 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
             return;
         }
         self.aiming = false;
-        self.flown(goal, scroll.offset().y);
         match std::mem::take(&mut self.placing) || cx.reduce_motion() {
             true => {
+                // A put is a jump rather than a glide, so it does not feed the row lag springs.
+                self.flying = false;
                 self.put = Some((row, goal));
                 self.verse_bar.update(cx, |bar, _| bar.place(goal));
             }
             false => {
+                self.flown(goal, scroll.offset().y);
                 self.put = None;
                 self.verse_bar.update(cx, |bar, _| bar.aim(goal, window));
             }
