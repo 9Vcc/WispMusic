@@ -599,6 +599,7 @@ fn sheet_moving(&self, window: &Window, cx: &App) -> bool {
         || (self.pinned && self.aiming)
         || self.flying
         || self.placing
+        || self.reflowed
         || (animations && !self.rewritten.is_empty())
         || (animations
             && self
@@ -1052,11 +1053,11 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
             self.lyrics_wrap_size = Some(wrap_size);
             self.lyrics_wrap_font = Some(wrap_font);
             self.forget_measurements();
-            // A sheet following the sung line puts that line back in its place once the rows
-            // have their new heights. A sheet the listener scrolled is held by its top instead.
+            self.reflowed = true;
+            // The hold keeps the followed line where it stood while the rows take their new
+            // heights, so the sheet only aims again, for when the end of the sheet moved it.
             if self.pinned {
                 self.aiming = true;
-                self.placing = true;
             }
             window.request_animation_frame();
         }
@@ -1662,10 +1663,16 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
             Some(lines) => self.verse_slack(lyric_row_count(lines), window, cx),
             None => (px(REST), px(REST)),
         };
+        // A sheet following the sung line holds that line in place when it reflows, in the same
+        // frame, and a sheet the listener scrolled holds its top.
+        let kept = self.followed.filter(|_| self.pinned && lines.is_some());
+        let hold = !self.pinned || kept.is_some();
 
         let sheet = Scroller::new("lyrics", &self.verse_bar)
             .font(typeface::lyrics())
-            .hold_while(!self.pinned)
+            .hold_while(hold)
+            .keep(kept)
+            .keys(body.keys)
             .reflowed(rewrapped)
             .bottom_inset(self.bottom(cx))
             .bar_bottom(self.bar_clearance)

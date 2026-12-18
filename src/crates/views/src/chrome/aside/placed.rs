@@ -8,9 +8,11 @@ use gpui::{AnyElement, Pixels, Window, div, px};
 
 use super::verse::RowSlot;
 
-/// The scroller's children so far and where every row stands among them.
+/// The scroller's children so far, the row key each one anchors the hold by and where every row
+/// stands among them.
 pub(super) struct Placed {
     children: Vec<AnyElement>,
+    keys: Vec<usize>,
     slots: Vec<RowSlot>,
     /// The run of spacers still open, which becomes one child once a drawn row ends it.
     run: Option<Run>,
@@ -19,9 +21,10 @@ pub(super) struct Placed {
     scale: f32,
 }
 
-/// A run of rows drawn as one spacer: the child it will be and its height so far in device
-/// pixels.
+/// A run of rows drawn as one spacer: the row it starts with, the child it will be, and its
+/// height so far in device pixels.
 struct Run {
+    first: usize,
     child: usize,
     height: f32,
 }
@@ -29,6 +32,7 @@ struct Run {
 /// What a sheet's scroller is given once every row is placed.
 pub(super) struct Children {
     pub(super) children: Vec<AnyElement>,
+    pub(super) keys: Vec<usize>,
     pub(super) slots: Vec<RowSlot>,
 }
 
@@ -38,6 +42,7 @@ impl Placed {
         let scale = window.scale_factor();
         Self {
             children: Vec::new(),
+            keys: Vec::new(),
             slots: Vec::new(),
             run: None,
             gap: device_length(gap, scale),
@@ -53,11 +58,13 @@ impl Placed {
     /// Places a drawn row as a child of its own.
     pub(super) fn push(&mut self, element: impl IntoElement) {
         self.close();
+        let row = self.row();
         self.slots.push(RowSlot {
             child: self.children.len(),
             top: Pixels::ZERO,
             height: None,
         });
+        self.keys.push(row);
         self.children.push(element.into_any_element());
     }
 
@@ -65,6 +72,7 @@ impl Placed {
     /// The spacer grows by the row and the gap layout would have left between the two, so every
     /// row after it lands where it would among separate spacers.
     pub(super) fn spare(&mut self, height: Pixels) {
+        let row = self.row();
         let tall = device_length(height, self.scale);
         let (child, top) = match &mut self.run {
             Some(run) => {
@@ -75,6 +83,7 @@ impl Placed {
             None => {
                 let child = self.children.len();
                 self.run = Some(Run {
+                    first: row,
                     child,
                     height: tall,
                 });
@@ -93,6 +102,7 @@ impl Placed {
         self.close();
         Children {
             children: self.children,
+            keys: self.keys,
             slots: self.slots,
         }
     }
@@ -102,6 +112,7 @@ impl Placed {
         let Some(run) = self.run.take() else {
             return;
         };
+        self.keys.push(run.first);
         self.children.push(
             div()
                 .flex_none()

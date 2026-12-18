@@ -442,6 +442,9 @@ pub(crate) struct Aside {
     pace: Option<(usize, std::time::Duration, f32)>,
     lane_rooms: HashMap<usize, Pixels>,
     seen: Pixels,
+    /// Whether the rows took new heights last frame, when the hold moved the scroll to keep the
+    /// sheet in place. The rows do not lag behind that move, since the sheet did not slide.
+    reflowed: bool,
     flying: bool,
     flew: bool,
     slid: std::time::Instant,
@@ -630,6 +633,7 @@ impl Aside {
             pace: None,
             lane_rooms: HashMap::new(),
             seen: px(0.),
+            reflowed: false,
             flying: false,
             flew: true,
             slid: std::time::Instant::now(),
@@ -882,13 +886,13 @@ impl Aside {
         self.placing = true;
         self.unlaid = true;
         self.laid.set(false);
+        self.drifts.clear();
         self.forget_measurements();
     }
 
     fn forget_measurements(&mut self) {
         self.lyrics_wraps.clear();
         self.lane_rooms.clear();
-        self.drifts.clear();
         self.sheet_layout = None;
         self.settled.clear();
         self.was_settled.clear();
@@ -931,7 +935,10 @@ impl Aside {
 
         // follow the seen position
         let offset = scroll.offset().y + presentation;
-        let step = offset - self.seen;
+        let step = match std::mem::take(&mut self.reflowed) {
+            true => px(0.),
+            false => offset - self.seen,
+        };
         self.seen = offset;
         if nudges != self.nudges {
             self.flying = false;

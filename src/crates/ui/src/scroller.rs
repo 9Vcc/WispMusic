@@ -42,6 +42,10 @@ pub struct Scroller {
     hold: Option<bool>,
     /// Whether the held content reflowed this frame without the region changing width.
     reflowed: bool,
+    /// The child held where it stands on screen in place of what is at the top.
+    keep: Option<usize>,
+    /// The key each direct child anchors its hold by, when it is not the child's position.
+    keys: Option<Vec<usize>>,
     /// Chrome laid over the region where it stands rather than scrolled with the content.
     overlay: Option<AnyElement>,
 }
@@ -65,6 +69,8 @@ impl Scroller {
             fade_ends: Pixels::ZERO,
             hold: None,
             reflowed: false,
+            keep: None,
+            keys: None,
             overlay: None,
         }
     }
@@ -87,6 +93,22 @@ impl Scroller {
     /// text wrapped to the width measured a frame earlier does.
     pub fn reflowed(mut self, reflowed: bool) -> Self {
         self.reflowed = reflowed;
+        self
+    }
+
+    /// Holds the direct child at `place` where it stands on screen, rather than what is at the
+    /// top, when a held region reflows. Lyrics keep the line being sung in view this way.
+    pub fn keep(mut self, place: Option<usize>) -> Self {
+        self.keep = place;
+        self
+    }
+
+    /// Anchors each direct child of a held region by the key at its position rather than by the
+    /// position itself, for content that stands one child for several items, such as a spacer
+    /// for a run of rows off screen. `keep` then names a key. Keys stay the same across frames
+    /// and differ between children.
+    pub fn keys(mut self, keys: Vec<usize>) -> Self {
+        self.keys = Some(keys);
         self
     }
 
@@ -203,20 +225,20 @@ impl RenderOnce for Scroller {
             fade_ends,
             hold,
             reflowed,
+            keep,
+            keys,
             overlay,
         } = self;
         let hold = hold.filter(|_| owns_scroll);
+        let key = |place: usize| match &keys {
+            Some(keys) => keys.get(place).copied().unwrap_or(place),
+            None => place,
+        };
         let children: Vec<AnyElement> = match hold {
             Some(_) => children
                 .into_iter()
                 .enumerate()
-                .map(|(place, child)| {
-                    held(
-                        ElementId::NamedInteger("scroller-child".into(), place as u64),
-                        child,
-                    )
-                    .into_any_element()
-                })
+                .map(|(place, child)| held(child_key(key(place)), child).into_any_element())
                 .collect(),
             None => children,
         };
@@ -297,6 +319,7 @@ impl RenderOnce for Scroller {
             Some(active) => Hold::new(held_id, Axis::Vertical, &scroll, surface)
                 .active(active)
                 .reflowed(reflowed)
+                .keep(keep.map(child_key))
                 .into_any_element(),
             None => surface.into_any_element(),
         };
@@ -395,6 +418,11 @@ pub fn perched(button: Button, cx: &App) -> Div {
 
 /// The room a scrolling region has to keep under its last row for a perched control to float in
 /// without covering it.
+/// The key a held region anchors its direct child at `place` by.
+fn child_key(place: usize) -> ElementId {
+    ElementId::NamedInteger("scroller-child".into(), place as u64)
+}
+
 pub fn perch_room(cx: &App) -> Pixels {
     PERCH * 2. + cx.theme().metrics.control_small
 }
