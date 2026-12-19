@@ -49,6 +49,8 @@ const POP_REST: f32 = 1e-3;
 /// How far the drawn width may sit from the width the content asks for, borders included, and
 /// still count as the content's. Further off, something else sizes the button.
 const FIT_SLACK: f32 = 3.;
+/// How close a hover grow must come to its target to count as landed.
+const HOVER_REST: f32 = 1e-4;
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 type Hover = Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
@@ -84,6 +86,9 @@ struct Shape {
     inset: Option<Sprung>,
     /// The hover fill, which outlasts the pointer by a short fade.
     glow: Glow,
+    /// How far the button has grown under the pointer.
+    grow: Sprung,
+    grow_hovered: bool,
 }
 
 #[derive(IntoElement)]
@@ -126,6 +131,8 @@ pub struct Button {
     frosted: bool,
     /// Whether the button keeps its size when pressed.
     steady: bool,
+    /// How far the button grows under the pointer, `None` for no hover grow.
+    grow: Option<f32>,
     turn: f32,
     /// Whether a swapped icon fades into the one it replaces in place, with no pop.
     blend: bool,
@@ -175,6 +182,7 @@ impl Button {
             hoverless: false,
             frosted: false,
             steady: false,
+            grow: None,
             turn: 0.,
             blend: false,
             snap: false,
@@ -395,6 +403,13 @@ impl Button {
         self
     }
 
+    /// Grows the button slightly under the pointer, springing back on leave. Presses keep their
+    /// shrink inside the grown size.
+    pub fn grow(mut self, depth: f32) -> Self {
+        self.grow = Some(depth);
+        self
+    }
+
     /// Blurs whatever the hover and press fills float over. Only for buttons
     /// that sit on real content, like the fullscreen transport over the ambient
     /// background. Anywhere else the backdrop is flat paint and the blur buys
@@ -521,6 +536,7 @@ impl RenderOnce for Button {
             hoverless,
             frosted,
             steady,
+            grow,
             turn,
             blend,
             snap,
@@ -550,6 +566,8 @@ impl RenderOnce for Button {
                     belt: Sprung::at(0.),
                     inset: None,
                     glow: Glow::default(),
+                    grow: Sprung::at(1.),
+                    grow_hovered: false,
                 })
             },
         );
@@ -629,6 +647,7 @@ impl RenderOnce for Button {
         let glyph_size = icon_size.unwrap_or(ICON);
         let radius = theme.radius;
         let interactive = !disabled;
+        let growing = interactive && grow.is_some();
         // The white hover tint follows `frosted` whatever the setting says, since it is
         // there for a button floating over artwork; only the blur itself is optional.
         let frosting = frosted && interactive && blurring(cx);
@@ -718,7 +737,7 @@ impl RenderOnce for Button {
                 + parts.iter().flatten().copied().sum::<Pixels>()
                 + gap * (count - 1.)
         });
-        let (resizing, pop, leaving, inset, belted, glow) = {
+        let (resizing, pop, leaving, inset, belted, glow, grow_scale) = {
             let mut shape = shape.read(cx).borrow_mut();
             if !tracked {
                 shape.glow.hover(false);
@@ -788,7 +807,21 @@ impl RenderOnce for Button {
                 }
                 (side, at.fract())
             });
-            (resizing, pop, leaving, inset, belted, glow)
+            let grow_scale = match grow.filter(|_| interactive) {
+                Some(depth) => {
+                    let (target, config) = match shape.grow_hovered {
+                        true => (depth, Springs::PRESS),
+                        false => (1., Springs::RELEASE),
+                    };
+                    shape.grow.follow(target, config, HOVER_REST, window, cx)
+                }
+                None => {
+                    shape.grow_hovered = false;
+                    shape.grow.jump(1.);
+                    1.
+                }
+            };
+            (resizing, pop, leaving, inset, belted, glow, grow_scale)
         };
         // A node reaches the tree only with a role, and an icon-only button has
         // no label of its own, so its tooltip key doubles as the accessible
@@ -863,13 +896,19 @@ impl RenderOnce for Button {
             )
             .when_some(hovered, |this, style| this.hover(move |_| style))
             .when_some(pressed, |this, style| this.active(move |_| style))
-            .when(tracked || on_hover.is_some(), |this| {
+            .when(tracked || on_hover.is_some() || growing, |this| {
                 let shape = shape.clone();
                 this.hover_listener_mode(HoverListenerMode::InputModalityIndependent)
                     .on_hover(move |hovered, window, cx| {
-                        if tracked {
+                        if tracked || growing {
                             shape.update(cx, |shape, cx| {
-                                shape.get_mut().glow.hover(*hovered);
+                                let shape = shape.get_mut();
+                                if tracked {
+                                    shape.glow.hover(*hovered);
+                                }
+                                if growing {
+                                    shape.grow_hovered = *hovered;
+                                }
                                 cx.notify();
                             });
                         }
@@ -1061,8 +1100,11 @@ impl RenderOnce for Button {
             });
 
         let mut button = match interactive && !steady {
-            true => button.pressed(&id, PRESS_SCALE, window, cx),
-            false => button,
+            true => button.pressed_around(&id, PRESS_SCALE, grow_scale, window, cx),
+            false => match (grow_scale - 1.).abs() > HOVER_REST {
+                true => button.layer_scale(grow_scale),
+                false => button,
+            },
         };
         button.style().refine(&overrides);
         // The glow goes on last, over whatever fill the variant and the caller chose.

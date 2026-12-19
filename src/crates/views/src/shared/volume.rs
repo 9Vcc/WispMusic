@@ -168,6 +168,7 @@ pub(crate) fn rising_volume<V: VolumeHost>(
     volume: &RisingVolume,
     playback: &Entity<Playback>,
     frosted: bool,
+    grow: Option<f32>,
     cx: &mut Context<V>,
 ) -> impl IntoElement + use<V> {
     let theme = *cx.theme();
@@ -199,6 +200,7 @@ pub(crate) fn rising_volume<V: VolumeHost>(
                     Button::new("volume")
                         .ghost()
                         .when(frosted, Button::frosted)
+                        .when_some(grow, Button::grow)
                         .small()
                         .icon(volume_icon(level))
                         .snapping()

@@ -27,8 +27,8 @@ use crate::shared::marquee::{MarqueeState, marquee};
 use crate::shared::menus::ItemMenu;
 use crate::shared::pins::Pinned as _;
 use crate::shared::transport::{
-    COVER_FLIGHT, CoverAway, CoverRoom, ShellSwap, climax, like, play_mode, transport,
-    transport_controls,
+    CONTROL_GROW, COVER_FLIGHT, CoverAway, CoverRoom, ShellSwap, climax, like, next, play_mode,
+    previous, toggle,
 };
 use crate::shared::volume::{RisingVolume, VolumeHost, rising_volume};
 
@@ -257,7 +257,40 @@ impl PlayerBar {
 
     /// 音量控件与 Wisp 现版一致：只留一颗静音按钮，指针停在上面时升起竖向滑条。
     fn sound(&self, cx: &mut Context<Self>) -> AnyElement {
-        rising_volume(&self.rising, &self.playback, true, cx).into_any_element()
+        rising_volume(
+            &self.rising,
+            &self.playback,
+            true,
+            Some(CONTROL_GROW),
+            cx,
+        )
+        .into_any_element()
+    }
+
+    /// The transport row the bar shows, with the climax key inside it where the layout keeps
+    /// them together.
+    fn transport_row(&self, with_climax: bool, cx: &App) -> gpui::Div {
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(previous(&self.playback, false, false, cx).grow(CONTROL_GROW))
+            .child(toggle(&self.playback, false, false, cx).grow(CONTROL_GROW))
+            .child(next(&self.playback, false, false, cx).grow(CONTROL_GROW));
+        match with_climax {
+            true => row.child(self.climax_button(cx)),
+            false => row,
+        }
+    }
+
+    /// The play mode button, growing under the pointer like the rest of the bar's controls.
+    fn mode_button(&self, cx: &App) -> Button {
+        play_mode(&self.playback, false, false, cx).grow(CONTROL_GROW)
+    }
+
+    /// The jump-to-climax button, growing under the pointer like the rest of the bar's controls.
+    fn climax_button(&self, cx: &App) -> Button {
+        climax(&self.playback, false, false, cx).grow(CONTROL_GROW)
     }
 
     /// The buttons that open the right panel's queue and lyrics. Private FM is an endless
@@ -280,6 +313,7 @@ impl PlayerBar {
             Button::new(id)
                 .ghost()
                 .small()
+                .grow(CONTROL_GROW)
                 .icon(icon)
                 .tooltip_above(hint)
                 .selected(showing)
@@ -327,6 +361,7 @@ impl PlayerBar {
         let button = Button::new("toggle-fullscreen")
             .ghost()
             .small()
+            .grow(CONTROL_GROW)
             .icon("icons/maximize.svg")
             .tooltip_above("player-fullscreen")
             // 用按下而不是合成的点击：切歌瞬间的封面飞行动画会重建元素，
@@ -348,6 +383,7 @@ impl PlayerBar {
         Button::new("player-desktop-lyrics")
             .ghost()
             .small()
+            .grow(CONTROL_GROW)
             .icon("icons/monitor.svg")
             .tooltip_above("player-desktop-lyrics")
             .selected(on)
@@ -367,6 +403,7 @@ impl PlayerBar {
         Button::new("player-mini")
             .ghost()
             .small()
+            .grow(CONTROL_GROW)
             .icon("icons/picture-in-picture.svg")
             .tooltip_above("player-mini")
             .on_mouse_down(MouseButton::Left, |_, window, cx| enter_mini(window, cx))
@@ -379,6 +416,7 @@ impl PlayerBar {
         let button = Button::new("player-more")
             .ghost()
             .small()
+            .grow(CONTROL_GROW)
             .icon("icons/ellipsis.svg")
             .tooltip_above("common-more");
         let items = self.more_items(window, cx);
@@ -659,7 +697,7 @@ impl PlayerBar {
             .when(explicit, |this| {
                 this.child(div().flex_none().child(Badge::explicit()))
             })
-            .child(like(track, &self.playback, cx));
+            .child(like(track, &self.playback, cx).grow(CONTROL_GROW));
         let headline = match centered {
             true => {
                 // Equal clearance on both sides keeps the title itself centered. Actions sit
@@ -1137,7 +1175,7 @@ impl Render for PlayerBar {
                         .gap_2()
                         .w_full()
                         .child(self.now_playing(show_track, window, cx))
-                        .child(transport(&self.playback, false, cx)),
+                        .child(self.transport_row(true, cx)),
                 )
                 .child(
                     div()
@@ -1147,7 +1185,7 @@ impl Render for PlayerBar {
                         .w_full()
                         .child(div().flex_1().min_w_0().child(seek))
                         .child(buttons)
-                        .child(play_mode(&self.playback, false, false, cx))
+                        .child(self.mode_button(cx))
                         .child(self.sound(cx))
                         .when(shown_lyrics, |this| {
                             this.child(self.desktop_lyrics_button(cx))
@@ -1169,7 +1207,7 @@ impl Render for PlayerBar {
                         .items_center()
                         .gap_3()
                         .child(self.artwork(window, cx))
-                        .child(transport(&self.playback, false, cx)),
+                        .child(self.transport_row(true, cx)),
                 )
                 .child(
                     div()
@@ -1207,7 +1245,7 @@ impl Render for PlayerBar {
                         .justify_end()
                         .gap_2()
                         .child(buttons)
-                        .child(play_mode(&self.playback, false, false, cx))
+                        .child(self.mode_button(cx))
                         .child(self.sound(cx))
                         .when(shown_lyrics, |this| {
                             this.child(self.desktop_lyrics_button(cx))
@@ -1226,7 +1264,7 @@ impl Render for PlayerBar {
                     .child(
                         div()
                             .flex_none()
-                            .child(transport(&self.playback, false, cx)),
+                            .child(self.transport_row(true, cx)),
                     )
                     .child(
                         // The seek bar runs under the cover and the title both. Opening it
@@ -1268,7 +1306,7 @@ impl Render for PlayerBar {
                             .items_center()
                             .gap_2()
                             .child(buttons)
-                            .child(play_mode(&self.playback, false, false, cx))
+                            .child(self.mode_button(cx))
                             .child(self.sound(cx))
                             .when(shown_lyrics, |this| {
                                 this.child(self.desktop_lyrics_button(cx))
@@ -1285,10 +1323,10 @@ impl Render for PlayerBar {
                     self.now_playing(show_track, window, cx)
                         .max_w(theme.metrics.cover * 1.6),
                 )
-                .child(transport(&self.playback, false, cx))
+                .child(self.transport_row(true, cx))
                 .child(div().flex_1().min_w_0().child(seek))
                 .child(buttons)
-                .child(play_mode(&self.playback, false, false, cx))
+                .child(self.mode_button(cx))
                 .child(self.sound(cx))
                 .when(shown_lyrics, |this| {
                     this.child(self.desktop_lyrics_button(cx))
@@ -1311,7 +1349,7 @@ impl Render for PlayerBar {
                     .flex()
                     .justify_center()
                     .when(floating, |this| this.flex_1().items_center())
-                    .child(transport_controls(&self.playback, cx))
+                    .child(self.transport_row(false, cx))
                     .child(
                         div()
                             .absolute()
@@ -1321,7 +1359,7 @@ impl Render for PlayerBar {
                             .bottom_0()
                             .flex()
                             .items_center()
-                            .child(climax(&self.playback, false, false, cx)),
+                            .child(self.climax_button(cx)),
                     );
                 let column = div().flex().flex_col().items_center();
                 let column = match floating {
@@ -1356,7 +1394,7 @@ impl Render for PlayerBar {
                             .justify_end()
                             .gap_2()
                             .child(buttons)
-                            .child(play_mode(&self.playback, false, false, cx))
+                            .child(self.mode_button(cx))
                             .child(self.sound(cx))
                             .when(shown_lyrics, |this| {
                                 this.child(self.desktop_lyrics_button(cx))

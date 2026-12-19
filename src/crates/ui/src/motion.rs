@@ -1013,6 +1013,19 @@ struct GrowState {
 pub trait Pressing: InteractiveElement + Styled + ParentElement + Sized {
     /// Scales the element down while it is held, springing back on release.
     fn pressed(self, id: &ElementId, depth: f32, window: &mut Window, cx: &mut App) -> Self {
+        self.pressed_around(id, depth, 1., window, cx)
+    }
+
+    /// [`pressed`](Self::pressed) keeps `around` of a hover scale in the layer, so a control
+    /// that has grown under the pointer still shrinks while held.
+    fn pressed_around(
+        self,
+        id: &ElementId,
+        depth: f32,
+        around: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
     let key = ElementId::NamedChild(Arc::new(id.clone()), "press".into());
     let held = window.use_keyed_state(key, cx, |window, cx| {
         let activation = cx.observe_window_activation(window, |held: &mut Held, window, cx| {
@@ -1063,8 +1076,9 @@ pub trait Pressing: InteractiveElement + Styled + ParentElement + Sized {
     let (down, up, out, moved, exited) =
         (held.clone(), held.clone(), held.clone(), held.clone(), held);
 
-    let this = match (scale - 1.).abs() > SCALE_REST {
-        true => self.layer_scale(scale),
+    let drawn = scale * around;
+    let this = match (drawn - 1.).abs() > SCALE_REST {
+        true => self.layer_scale(drawn),
         false => self,
     };
     this

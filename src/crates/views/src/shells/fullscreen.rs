@@ -1321,7 +1321,7 @@ impl FullscreenView {
     }
 
     fn sound(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        rising_volume(&self.volume, &self.playback, ambient::shown(cx), cx)
+        rising_volume(&self.volume, &self.playback, ambient::shown(cx), None, cx)
     }
 
     /// The desk lyric strip toggle, placed where the player bar has its own in the narrow bar.
@@ -2511,7 +2511,7 @@ impl FullscreenView {
             hide,
         );
         let sound = dozing(
-            rising_volume(&self.volume, &self.playback, true, cx).into_any_element(),
+            rising_volume(&self.volume, &self.playback, true, None, cx).into_any_element(),
             hide,
         );
         let speed = dozing(self.speed.clone().into_any_element(), hide);

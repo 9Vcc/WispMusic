@@ -32,6 +32,8 @@ pub struct Picker {
     status: Option<Hsla>,
     selected: bool,
     small: bool,
+    /// How far the trigger grows under the pointer, `None` for no hover grow.
+    grow: Option<f32>,
     /// Draws a labelled trigger without its outline, like the icon buttons around it.
     ghost: bool,
     width: Pixels,
@@ -67,6 +69,7 @@ impl Picker {
             status: None,
             selected: false,
             small: true,
+            grow: None,
             ghost: false,
             width: Self::REGULAR,
             fit: false,
@@ -135,6 +138,13 @@ impl Picker {
 
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// Grows the trigger slightly under the pointer, springing back on leave. The menu keeps its
+    /// size.
+    pub fn grow(mut self, depth: f32) -> Self {
+        self.grow = Some(depth);
         self
     }
 
@@ -233,6 +243,7 @@ impl RenderOnce for Picker {
             status,
             selected,
             small,
+            grow,
             ghost,
             width,
             fit,
@@ -266,6 +277,7 @@ impl RenderOnce for Picker {
         };
         let button = button
             .steady()
+            .when_some(grow, Button::grow)
             .when(small, Button::small)
             .when(ghost, Button::ghost)
             .when_some(name.clone(), Button::name)

@@ -10,6 +10,8 @@ use ui::{ActiveTheme as _, Button, Side};
 use crate::shared::ambient;
 
 pub(crate) const NOTCH: f32 = state::VOLUME_STEP;
+/// How far a bar control grows under the pointer.
+pub(crate) const CONTROL_GROW: f32 = 1.06;
 /// The name the playing cover is seen under, so the fullscreen player's cover flies in from the
 /// player bar's.
 pub(crate) const COVER_FLIGHT: &str = "playing-cover";
@@ -111,11 +113,6 @@ pub(crate) fn transport(playback: &Entity<Playback>, big: bool, cx: &App) -> imp
     let frosted = big && ambient::shown(cx);
 
     controls(playback, big, frosted, cx).child(climax(playback, big, frosted, cx))
-}
-
-/// The transport without the climax button, for a bar whose climax key sits elsewhere.
-pub(crate) fn transport_controls(playback: &Entity<Playback>, cx: &App) -> impl IntoElement {
-    controls(playback, false, false, cx)
 }
 
 fn controls(playback: &Entity<Playback>, big: bool, frosted: bool, cx: &App) -> gpui::Div {

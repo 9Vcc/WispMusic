@@ -6,6 +6,8 @@ use i18n::t;
 use state::{Playback, Wisp};
 use ui::{ActiveTheme as _, MenuItem, Picker, Popovers};
 
+use crate::shared::transport::CONTROL_GROW;
+
 /// The speeds the picker offers.
 const PRESETS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
@@ -65,6 +67,7 @@ impl gpui::Render for SpeedButton {
         Picker::icon(self.key, &self.popovers, "icons/gauge.svg")
             .name(t!("speed-control"))
             .tooltip("speed-control")
+            .grow(CONTROL_GROW)
             .tint(if (speed - 1.0).abs() < 0.001 {
                 theme.muted_foreground
             } else {
