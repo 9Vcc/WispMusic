@@ -494,7 +494,7 @@ impl TitleBar {
                 Picker::icon("account", &self.popovers, "icons/circle-user-round.svg")
                     .tooltip("tool-account")
                     .name(t!("tool-account"))
-                    .width(Picker::REGULAR)
+                    .fit()
                     .items(services)
                     .hold_items(quick)
                     .item(MenuItem::separator("account-services"))

@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Div, Entity, Pixels, StyleRefinement, Window, div, point};
 use state::Wisp;
@@ -189,6 +191,11 @@ pub(crate) struct Fold {
 }
 
 impl Fold {
+    /// The scroll offsets across which a hero that `at` describes folds, from at rest to compact.
+    pub(crate) fn span(start: Pixels, expanded: Pixels, compact: Pixels) -> Range<Pixels> {
+        start..start + (expanded - compact).max(Pixels::ZERO)
+    }
+
     /// The fold with the page scrolled `scroll` down, for a hero that stands `start` below the
     /// top of the page's content and `expanded` tall at rest, and folds down to `compact`.
     /// `snap` keeps the hero at rest, scrolling with the page, until it would stand compact,

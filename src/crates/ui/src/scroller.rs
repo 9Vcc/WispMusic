@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Axis, Div, ElementId, Entity, Interactivity, MouseButton, MouseMoveEvent,
@@ -48,6 +50,8 @@ pub struct Scroller {
     keys: Option<Vec<usize>>,
     /// Chrome laid over the region where it stands rather than scrolled with the content.
     overlay: Option<AnyElement>,
+    /// The offsets the reader's scroll glides through rather than lands in.
+    snap_past: Option<Range<Pixels>>,
 }
 
 impl Scroller {
@@ -72,6 +76,7 @@ impl Scroller {
             keep: None,
             keys: None,
             overlay: None,
+            snap_past: None,
         }
     }
 
@@ -187,6 +192,14 @@ impl Scroller {
         self.fade_ends = height.max(Pixels::ZERO);
         self
     }
+
+    /// Keeps the region from standing inside the offsets of `band`, in the positive pixels
+    /// `Scrollbar::offset` reports. A scroll that would land inside it, by whatever input, glides
+    /// on through to the end it was heading for, in the same motion.
+    pub fn snap_past(mut self, band: Range<Pixels>) -> Self {
+        self.snap_past = Some(band);
+        self
+    }
 }
 
 impl Styled for Scroller {
@@ -228,6 +241,7 @@ impl RenderOnce for Scroller {
             keep,
             keys,
             overlay,
+            snap_past,
         } = self;
         let hold = hold.filter(|_| owns_scroll);
         let key = |place: usize| match &keys {
@@ -249,6 +263,7 @@ impl RenderOnce for Scroller {
             if let Some(top) = top_inset {
                 bar.set_track_top(top, cx);
             }
+            bar.snap_past(snap_past);
         });
         let scroll = bar.read(cx).scroll().clone();
         // The offset runs negative as the content moves up, so it sits between minus the furthest
@@ -285,12 +300,9 @@ impl RenderOnce for Scroller {
                     .restrict_scroll_to_axis()
                     .track_scroll(&scroll)
             })
-            .on_scroll(
-                move |event: &ScrollEvent, window, cx| match event.delta.precise() {
-                    true => gliding.update(cx, |bar, _| bar.stirred()),
-                    false => gliding.update(cx, |bar, _| bar.nudge(window)),
-                },
-            )
+            .on_scroll(move |event: &ScrollEvent, window, cx| {
+                gliding.update(cx, |bar, _| bar.heard(event, window));
+            })
             .children(children);
 
         surface.style().refine(&overrides);

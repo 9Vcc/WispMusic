@@ -30,7 +30,7 @@ use bytes::Bytes;
 use reqwest::StatusCode;
 use reqwest::header::{ACCEPT_RANGES, HeaderMap, RANGE};
 
-use crate::aac::Aac;
+use crate::decode::{self, Media};
 use crate::stream::{self, Body, Plain, Reader, Spool, Stream};
 
 /// How long one thing keeps being asked for, with the wait between asks doubling from
@@ -785,13 +785,12 @@ pub fn ahead<B: Body>(main: &Stream<B>, at: Duration) -> bool {
 /// A decoder over `data` that only reads forward and is not told the length, so opening it part
 /// way into a file reads no further than the first frame. `name` and `id` name the track in the
 /// warning a file that will not decode leaves.
-pub fn forward<R>(name: &str, id: &str, data: R) -> Option<rodio::Decoder<'static, R>>
+pub fn forward<R>(name: &str, id: &str, data: R) -> Option<rodio::Decoder<'static, Media>>
 where
     R: Read + Seek + Send + Sync + 'static,
 {
-    rodio::Decoder::builder()
-        .with_symphonia_decoder::<Aac>()
-        .with_data(data)
+    decode::builder()
+        .with_data(Media::new(data))
         .with_seekable(false)
         .build()
         .inspect_err(|error| log::warn!("playback: cannot decode the {name} track {id}: {error}"))

@@ -18,6 +18,7 @@ rodio = { workspace = true, features = [
     "symphonia-aiff",
     "symphonia-alac",
     "symphonia-isomp4",
+    "symphonia-libopus",
     "symphonia-mkv",
     "flac",
     "mp3",
@@ -31,6 +32,7 @@ serde.workspace = true
 serde_json.workspace = true
 soundtouch-rs.workspace = true
 symphonia.workspace = true
+symphonia-adapter-libopus.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 

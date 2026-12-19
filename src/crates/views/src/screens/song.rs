@@ -614,11 +614,12 @@ impl SongView {
     fn artist_profile(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let detail = self.detail.read(cx);
         let artist = detail.artist()?;
+        let biography = artist.biography.clone().filter(|bio| !bio.trim().is_empty())?;
 
         Some(
             AboutArtist::new("song-artist-profile", artist.name.clone())
                 .cover(artist.cover_large.clone())
-                .biography(artist.biography.clone())
+                .biography(Some(biography))
                 .on_open(cx.listener(|this, _, _, cx| {
                     this.about_open = true;
                     cx.notify();

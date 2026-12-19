@@ -4,9 +4,12 @@ use std::io::{self, IoSliceMut, Read, Seek, SeekFrom};
 use std::time::Duration;
 
 use rodio::Source;
+use rodio::decoder::DecoderBuilder;
 use rodio::source::SeekError;
 
+use crate::aac::Aac;
 use crate::audio::Trimmed;
+use crate::opus::Opus;
 
 /// A provider reader behind one type, so every decoder is compiled in this crate.
 pub struct Media(Box<dyn Readable>);
@@ -40,6 +43,14 @@ impl Read for Media {
     fn read_exact(&mut self, buf: &mut [u8]) -> io::Result<()> {
         self.0.read_exact(buf)
     }
+}
+
+/// A rodio decoder builder with Wisp's own AAC and Opus decoders in place of the ones rodio
+/// brings. Every track a provider decodes is opened through it.
+pub fn builder() -> DecoderBuilder<Media> {
+    rodio::Decoder::builder()
+        .with_symphonia_decoder::<Aac>()
+        .with_symphonia_decoder::<Opus>()
 }
 
 impl Seek for Media {

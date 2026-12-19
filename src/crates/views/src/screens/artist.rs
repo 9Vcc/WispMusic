@@ -1174,9 +1174,10 @@ impl ArtistView {
 
     fn about(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let artist = self.detail.read(cx).artist()?;
+        let biography = artist.biography.clone().filter(|bio| !bio.trim().is_empty())?;
         let card = AboutArtist::new("artist-about", artist.name.clone())
             .cover(artist.cover_large.clone())
-            .biography(artist.biography.clone())
+            .biography(Some(biography))
             .on_open(cx.listener(|this, _, _, cx| {
                 this.about_open = true;
                 cx.notify();

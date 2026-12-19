@@ -24,7 +24,7 @@ use music::{
     Shape, SignIn, SignInPrompt, SmartPlaylist, SmartPlaylistUpdate, SmartRules, Track,
     UserProfile, at_once,
 };
-use sound::decode::{Decoded, Media};
+use sound::decode::{self, Decoded, Media};
 use sound::ranged::{self, Address, Reach};
 use sound::speed::{SpeedControl, SpeedSource};
 use sound::stream::{Plain, Stream};
@@ -1677,7 +1677,7 @@ impl Fetch for WasmPlayback {
     }
 
     fn open(&self, _id: &str, loaded: &Loaded, at: Duration) -> Option<Decoded> {
-        let mut builder = rodio::Decoder::builder()
+        let mut builder = decode::builder()
             .with_data(Media::new(loaded.stream.reader()))
             .with_seekable(true);
         if let Some(total) = loaded.stream.total() {
@@ -1701,7 +1701,7 @@ impl Fetch for WasmPlayback {
         let length = self.length(loaded);
         let entered = loaded.leap.as_ref().zip(length).and_then(|(file, length)| {
             file.enter(&loaded.stream, length, at, |reader| {
-                let decoder = ranged::forward(self.slug, id, Media::new(reader))?;
+                let decoder = ranged::forward(self.slug, id, reader)?;
                 Some(Decoded::wrapped(SpeedSource::new(
                     decoder,
                     self.speed,

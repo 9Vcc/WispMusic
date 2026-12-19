@@ -7,6 +7,7 @@ pub mod decode;
 pub mod deck;
 pub mod dns;
 pub mod equalizer;
+pub mod opus;
 pub mod output;
 pub mod pitch;
 pub mod ranged;

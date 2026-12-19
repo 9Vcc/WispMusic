@@ -15,8 +15,7 @@ use rodio::Source as _;
 use super::{tags, wire};
 use engine::{self, Fetch, Loudness};
 use music::{Encoding, PlaybackConfig, PlaybackEvents, PlaybackFactory, Player};
-use sound::aac::Aac;
-use sound::decode::{Decoded, Media};
+use sound::decode::{self, Decoded, Media};
 
 /// A file that opened and decodes, how long the decoder says it is, and the ReplayGain its tags
 /// carry.
@@ -131,8 +130,7 @@ fn decode(id: &str) -> Result<rodio::Decoder<'static, Media>> {
     let gapless = !wire::has_lying_xing_frame_count(path, skip);
     let reader = Media::new(BufReader::new(Audio { file, skip }));
 
-    let mut builder = rodio::Decoder::builder()
-        .with_symphonia_decoder::<Aac>()
+    let mut builder = decode::builder()
         .with_data(reader)
         .with_seekable(true)
         .with_gapless(gapless);
