@@ -34,6 +34,8 @@ pub struct Picker {
     small: bool,
     /// How far the trigger grows under the pointer, `None` for no hover grow.
     grow: Option<f32>,
+    /// The colour the trigger takes under the pointer, `None` to keep its own.
+    hover_tint: Option<Hsla>,
     /// Draws a labelled trigger without its outline, like the icon buttons around it.
     ghost: bool,
     width: Pixels,
@@ -70,6 +72,7 @@ impl Picker {
             selected: false,
             small: true,
             grow: None,
+            hover_tint: None,
             ghost: false,
             width: Self::REGULAR,
             fit: false,
@@ -141,10 +144,15 @@ impl Picker {
         self
     }
 
-    /// Grows the trigger slightly under the pointer, springing back on leave. The menu keeps its
-    /// size.
+    /// Grows the trigger under the pointer and shrinks it while held. The menu keeps its size.
     pub fn grow(mut self, depth: f32) -> Self {
         self.grow = Some(depth);
+        self
+    }
+
+    /// Eases the trigger to `tint` under the pointer and back on leave.
+    pub fn hover_tint(mut self, tint: Hsla) -> Self {
+        self.hover_tint = Some(tint);
         self
     }
 
@@ -244,6 +252,7 @@ impl RenderOnce for Picker {
             selected,
             small,
             grow,
+            hover_tint,
             ghost,
             width,
             fit,
@@ -276,8 +285,9 @@ impl RenderOnce for Picker {
                 .ghost(),
         };
         let button = button
-            .steady()
+            .when(grow.is_none(), |button| button.steady())
             .when_some(grow, Button::grow)
+            .when_some(hover_tint, Button::hover_tint)
             .when(small, Button::small)
             .when(ghost, Button::ghost)
             .when_some(name.clone(), Button::name)

@@ -57,6 +57,8 @@ impl Springs {
     pub const SETTLE: SpringConfig = SpringConfig::new(160., 17., 1.);
     /// A press going down: barely a spring, so the shrink follows the hand without lagging it.
     pub const PRESS: SpringConfig = spring(0.1, 0.);
+    /// A control growing or shrinking under the pointer: about 120ms and no bounce.
+    pub const HOVER: SpringConfig = spring(0.12, 0.);
     /// A release with a little life in it, for a pressed control springing back and a swapped
     /// icon popping in. Keep it to presses and confirmations.
     pub const RELEASE: SpringConfig = spring(0.25, 0.15);
@@ -1013,16 +1015,17 @@ struct GrowState {
 pub trait Pressing: InteractiveElement + Styled + ParentElement + Sized {
     /// Scales the element down while it is held, springing back on release.
     fn pressed(self, id: &ElementId, depth: f32, window: &mut Window, cx: &mut App) -> Self {
-        self.pressed_around(id, depth, 1., window, cx)
+        self.pressed_around(id, depth, 1., None, window, cx)
     }
 
-    /// [`pressed`](Self::pressed) keeps `around` of a hover scale in the layer, so a control
-    /// that has grown under the pointer still shrinks while held.
+    /// [`pressed`](Self::pressed) starting from the hover scale `around` and ending at the
+    /// absolute `active` while held, on the hover spring so the press follows the hover grow.
     fn pressed_around(
         self,
         id: &ElementId,
         depth: f32,
         around: f32,
+        active: Option<f32>,
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
@@ -1050,9 +1053,13 @@ pub trait Pressing: InteractiveElement + Styled + ParentElement + Sized {
             held.down = false;
             held.landing = false;
         }
+        let (down_config, up_config) = match active {
+            Some(_) => (Springs::HOVER, Springs::HOVER),
+            None => (Springs::PRESS, Springs::RELEASE),
+        };
         let (target, config) = match held.down || held.landing {
-            true => (depth, Springs::PRESS),
-            false => (1., Springs::RELEASE),
+            true => (depth, down_config),
+            false => (1., up_config),
         };
         let scale = held.scale.follow(target, config, SCALE_REST, window, cx);
         if held.landing && 1. - scale >= (1. - depth) * PRESS_LANDED {
@@ -1076,7 +1083,17 @@ pub trait Pressing: InteractiveElement + Styled + ParentElement + Sized {
     let (down, up, out, moved, exited) =
         (held.clone(), held.clone(), held.clone(), held.clone(), held);
 
-    let drawn = scale * around;
+    let drawn = match active {
+        Some(active) => {
+            let travel = 1. - depth;
+            let progress = match travel > 1e-4 {
+                true => ((1. - scale) / travel).clamp(0., 1.),
+                false => 0.,
+            };
+            around + (active - around) * progress
+        }
+        None => scale * around,
+    };
     let this = match (drawn - 1.).abs() > SCALE_REST {
         true => self.layer_scale(drawn),
         false => self,

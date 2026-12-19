@@ -11,7 +11,7 @@ use crate::shared::ambient;
 
 pub(crate) const NOTCH: f32 = state::VOLUME_STEP;
 /// How far a bar control grows under the pointer.
-pub(crate) const CONTROL_GROW: f32 = 1.06;
+pub(crate) const CONTROL_GROW: f32 = 1.1;
 /// The name the playing cover is seen under, so the fullscreen player's cover flies in from the
 /// player bar's.
 pub(crate) const COVER_FLIGHT: &str = "playing-cover";

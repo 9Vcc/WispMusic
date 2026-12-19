@@ -51,6 +51,8 @@ const POP_REST: f32 = 1e-3;
 const FIT_SLACK: f32 = 3.;
 /// How close a hover grow must come to its target to count as landed.
 const HOVER_REST: f32 = 1e-4;
+/// How far a grown button shrinks while held, unless the caller gives its own.
+const GROWN_PRESS: f32 = 0.9;
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 type Hover = Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
@@ -133,6 +135,10 @@ pub struct Button {
     steady: bool,
     /// How far the button grows under the pointer, `None` for no hover grow.
     grow: Option<f32>,
+    /// How far a growing button shrinks while held, `None` for `GROWN_PRESS`.
+    press_scale: Option<f32>,
+    /// The colour the icon and label take under the pointer, fading back on leave.
+    hover_tint: Option<Hsla>,
     turn: f32,
     /// Whether a swapped icon fades into the one it replaces in place, with no pop.
     blend: bool,
@@ -183,6 +189,8 @@ impl Button {
             frosted: false,
             steady: false,
             grow: None,
+            press_scale: None,
+            hover_tint: None,
             turn: 0.,
             blend: false,
             snap: false,
@@ -403,10 +411,21 @@ impl Button {
         self
     }
 
-    /// Grows the button slightly under the pointer, springing back on leave. Presses keep their
-    /// shrink inside the grown size.
+    /// Grows the button under the pointer and shrinks it deeper while held.
     pub fn grow(mut self, depth: f32) -> Self {
         self.grow = Some(depth);
+        self
+    }
+
+    /// Sets how far a growing button shrinks while held, overriding `GROWN_PRESS`.
+    pub fn press_scale(mut self, scale: f32) -> Self {
+        self.press_scale = Some(scale);
+        self
+    }
+
+    /// Eases the icon and label to `tint` under the pointer and back on leave.
+    pub fn hover_tint(mut self, tint: Hsla) -> Self {
+        self.hover_tint = Some(tint);
         self
     }
 
@@ -537,6 +556,8 @@ impl RenderOnce for Button {
             frosted,
             steady,
             grow,
+            press_scale,
+            hover_tint,
             turn,
             blend,
             snap,
@@ -711,6 +732,8 @@ impl RenderOnce for Button {
             None => hover_fill,
         };
         let tracked = interactive && !hoverless && glow_color.is_some();
+        let hover_tint = hover_tint.filter(|_| interactive);
+        let hover_fade = tracked || hover_tint.is_some();
         let pressed = state_style(active, pressed, frosting);
         let overrides = std::mem::take(base.style());
         let natural = label.as_ref().filter(|_| fits).map(|label| {
@@ -739,7 +762,7 @@ impl RenderOnce for Button {
         });
         let (resizing, pop, leaving, inset, belted, glow, grow_scale) = {
             let mut shape = shape.read(cx).borrow_mut();
-            if !tracked {
+            if !hover_fade {
                 shape.glow.hover(false);
             }
             let glow = shape
@@ -809,11 +832,13 @@ impl RenderOnce for Button {
             });
             let grow_scale = match grow.filter(|_| interactive) {
                 Some(depth) => {
-                    let (target, config) = match shape.grow_hovered {
-                        true => (depth, Springs::PRESS),
-                        false => (1., Springs::RELEASE),
+                    let target = match shape.grow_hovered {
+                        true => depth,
+                        false => 1.,
                     };
-                    shape.grow.follow(target, config, HOVER_REST, window, cx)
+                    shape
+                        .grow
+                        .follow(target, Springs::HOVER, HOVER_REST, window, cx)
                 }
                 None => {
                     shape.grow_hovered = false;
@@ -822,6 +847,20 @@ impl RenderOnce for Button {
                 }
             };
             (resizing, pop, leaving, inset, belted, glow, grow_scale)
+        };
+        // Hover tint follows the grow spring when the button grows, so colour and scale move
+        // together; otherwise it follows the glow fade.
+        let hover_level = match grow.filter(|_| interactive) {
+            Some(depth) if (depth - 1.).abs() > f32::EPSILON => {
+                ((grow_scale - 1.) / (depth - 1.)).clamp(0., 1.)
+            }
+            _ => glow,
+        };
+        let foreground = match (disabled, hover_tint) {
+            (false, Some(tint)) => {
+                glow_fill(Some(foreground), tint, hover_level).unwrap_or(foreground)
+            }
+            _ => foreground,
         };
         // A node reaches the tree only with a role, and an icon-only button has
         // no label of its own, so its tooltip key doubles as the accessible
@@ -896,14 +935,14 @@ impl RenderOnce for Button {
             )
             .when_some(hovered, |this, style| this.hover(move |_| style))
             .when_some(pressed, |this, style| this.active(move |_| style))
-            .when(tracked || on_hover.is_some() || growing, |this| {
+            .when(tracked || hover_tint.is_some() || on_hover.is_some() || growing, |this| {
                 let shape = shape.clone();
                 this.hover_listener_mode(HoverListenerMode::InputModalityIndependent)
                     .on_hover(move |hovered, window, cx| {
-                        if tracked || growing {
+                        if tracked || growing || hover_tint.is_some() {
                             shape.update(cx, |shape, cx| {
                                 let shape = shape.get_mut();
-                                if tracked {
+                                if hover_fade {
                                     shape.glow.hover(*hovered);
                                 }
                                 if growing {
@@ -1099,8 +1138,18 @@ impl RenderOnce for Button {
                 })
             });
 
+        let grown_active = grow
+            .filter(|_| interactive)
+            .map(|_| press_scale.unwrap_or(GROWN_PRESS));
         let mut button = match interactive && !steady {
-            true => button.pressed_around(&id, PRESS_SCALE, grow_scale, window, cx),
+            true => button.pressed_around(
+                &id,
+                PRESS_SCALE,
+                grow_scale,
+                grown_active,
+                window,
+                cx,
+            ),
             false => match (grow_scale - 1.).abs() > HOVER_REST {
                 true => button.layer_scale(grow_scale),
                 false => button,

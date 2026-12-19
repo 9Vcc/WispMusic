@@ -68,6 +68,7 @@ impl gpui::Render for SpeedButton {
             .name(t!("speed-control"))
             .tooltip("speed-control")
             .grow(CONTROL_GROW)
+            .hover_tint(theme.primary)
             .tint(if (speed - 1.0).abs() < 0.001 {
                 theme.muted_foreground
             } else {

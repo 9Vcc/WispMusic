@@ -200,7 +200,9 @@ pub(crate) fn rising_volume<V: VolumeHost>(
                     Button::new("volume")
                         .ghost()
                         .when(frosted, Button::frosted)
-                        .when_some(grow, Button::grow)
+                        .when_some(grow, |button, depth| {
+                            button.grow(depth).hover_tint(theme.primary)
+                        })
                         .small()
                         .icon(volume_icon(level))
                         .snapping()

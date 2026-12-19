@@ -86,6 +86,12 @@ const SEEK_SPRING: Duration = Duration::from_millis(420);
 const SEEK_BOUNCE: f32 = 0.2;
 /// How close to open or shut the seek line's spring has to come to count as landed.
 const SEEK_REST: f32 = 1e-3;
+/// How far the playing cover grows under the pointer.
+const COVER_GROW: f32 = 1.1;
+/// How long the cover takes to grow or settle back, as EchoMusic's bar cover does.
+const COVER_SPRING: Duration = Duration::from_millis(500);
+/// How close the cover has to come to its target to count as landed.
+const COVER_REST: f32 = 1e-3;
 
 pub(crate) struct PlayerBar {
     playback: Entity<Playback>,
@@ -110,6 +116,9 @@ pub(crate) struct PlayerBar {
     span: Option<Pixels>,
     /// Whether the pointer rests on the bar, which holds a floating island where it stands.
     held: bool,
+    /// Whether the pointer rests on the playing cover, which grows it a little.
+    cover_hovered: bool,
+    cover_scale: Sprung,
     /// The menu that holds the controls a narrow bar cannot show.
     more: Popovers,
 }
@@ -171,6 +180,8 @@ impl PlayerBar {
             dwell: None,
             span: None,
             held: false,
+            cover_hovered: false,
+            cover_scale: Sprung::at(1.),
             more: Popovers::default(),
         }
     }
@@ -270,13 +281,27 @@ impl PlayerBar {
     /// The transport row the bar shows, with the climax key inside it where the layout keeps
     /// them together.
     fn transport_row(&self, with_climax: bool, cx: &App) -> gpui::Div {
+        let theme = *cx.theme();
         let row = div()
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(previous(&self.playback, false, false, cx).grow(CONTROL_GROW))
-            .child(toggle(&self.playback, false, false, cx).grow(CONTROL_GROW))
-            .child(next(&self.playback, false, false, cx).grow(CONTROL_GROW));
+            .child(
+                previous(&self.playback, false, false, cx)
+                    .grow(CONTROL_GROW)
+                    .hover_tint(theme.primary),
+            )
+            .child(
+                toggle(&self.playback, false, false, cx)
+                    .grow(CONTROL_GROW)
+                    .press_scale(0.95)
+                    .hover_tint(theme.primary),
+            )
+            .child(
+                next(&self.playback, false, false, cx)
+                    .grow(CONTROL_GROW)
+                    .hover_tint(theme.primary),
+            );
         match with_climax {
             true => row.child(self.climax_button(cx)),
             false => row,
@@ -285,12 +310,18 @@ impl PlayerBar {
 
     /// The play mode button, growing under the pointer like the rest of the bar's controls.
     fn mode_button(&self, cx: &App) -> Button {
-        play_mode(&self.playback, false, false, cx).grow(CONTROL_GROW)
+        let theme = *cx.theme();
+        play_mode(&self.playback, false, false, cx)
+            .grow(CONTROL_GROW)
+            .hover_tint(theme.primary)
     }
 
     /// The jump-to-climax button, growing under the pointer like the rest of the bar's controls.
     fn climax_button(&self, cx: &App) -> Button {
-        climax(&self.playback, false, false, cx).grow(CONTROL_GROW)
+        let theme = *cx.theme();
+        climax(&self.playback, false, false, cx)
+            .grow(CONTROL_GROW)
+            .hover_tint(theme.primary)
     }
 
     /// The buttons that open the right panel's queue and lyrics. Private FM is an endless
@@ -314,6 +345,7 @@ impl PlayerBar {
                 .ghost()
                 .small()
                 .grow(CONTROL_GROW)
+                .hover_tint(theme.primary)
                 .icon(icon)
                 .tooltip_above(hint)
                 .selected(showing)
@@ -358,10 +390,12 @@ impl PlayerBar {
     /// button the moment the player starts closing and paints above its fade, and it paints
     /// nothing while the player opens over it.
     fn fullscreen_button(&self, cx: &gpui::App) -> AnyElement {
+        let theme = *cx.theme();
         let button = Button::new("toggle-fullscreen")
             .ghost()
             .small()
             .grow(CONTROL_GROW)
+            .hover_tint(theme.primary)
             .icon("icons/maximize.svg")
             .tooltip_above("player-fullscreen")
             // 用按下而不是合成的点击：切歌瞬间的封面飞行动画会重建元素，
@@ -384,6 +418,7 @@ impl PlayerBar {
             .ghost()
             .small()
             .grow(CONTROL_GROW)
+            .hover_tint(theme.primary)
             .icon("icons/monitor.svg")
             .tooltip_above("player-desktop-lyrics")
             .selected(on)
@@ -399,11 +434,13 @@ impl PlayerBar {
             .into_any_element()
     }
 
-    fn mini_button(&self) -> AnyElement {
+    fn mini_button(&self, cx: &App) -> AnyElement {
+        let theme = *cx.theme();
         Button::new("player-mini")
             .ghost()
             .small()
             .grow(CONTROL_GROW)
+            .hover_tint(theme.primary)
             .icon("icons/picture-in-picture.svg")
             .tooltip_above("player-mini")
             .on_mouse_down(MouseButton::Left, |_, window, cx| enter_mini(window, cx))
@@ -413,10 +450,12 @@ impl PlayerBar {
     /// The button that opens the controls a narrow bar leaves out. The menu is rebuilt each
     /// frame, so it follows the side panels and the current track.
     fn more_button(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = *cx.theme();
         let button = Button::new("player-more")
             .ghost()
             .small()
             .grow(CONTROL_GROW)
+            .hover_tint(theme.primary)
             .icon("icons/ellipsis.svg")
             .tooltip_above("common-more");
         let items = self.more_items(window, cx);
@@ -488,9 +527,9 @@ impl PlayerBar {
     }
 
     fn now_playing(
-        &self,
+        &mut self,
         room: bool,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let label = match self.playback.read(cx).shown_track(cx) {
@@ -554,16 +593,28 @@ impl PlayerBar {
     }
 
     /// The playing cover keeps its album link and context menu in every layout.
-    fn artwork(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn artwork(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let artwork = Self::cover_side(window, cx);
         let away = cx.try_global::<CoverAway>().is_some_and(|away| away.0);
         let shown = self.playback.read(cx).shown_track(cx);
+        let hovered = self.cover_hovered && shown.is_some() && !away;
+        let scale = self.cover_scale.follow(
+            match hovered {
+                true => COVER_GROW,
+                false => 1.,
+            },
+            ui::spring(COVER_SPRING.as_secs_f32(), 0.),
+            COVER_REST,
+            window,
+            cx,
+        );
         let track = shown.as_ref();
         let cover = track.and_then(|track| track.cover.clone());
         let album = track.map(|track| match track.album.is_empty() {
             true => t!("song-view-album"),
             false => SharedString::from(track.album.clone()),
         });
+        let radius = Artwork::rounding(cx);
         div()
             .id("now-playing-artwork")
             .when_some(track.and_then(|track| track.pin()), Pinnable::pin)
@@ -584,6 +635,12 @@ impl PlayerBar {
                     }),
                 )
             })
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if this.cover_hovered != *hovered {
+                    this.cover_hovered = *hovered;
+                    cx.notify();
+                }
+            }))
             .child(
                 // The fullscreen player's cover flies to and from this one, which stays undrawn
                 // while that one is in the air.
@@ -591,7 +648,18 @@ impl PlayerBar {
                     "now-playing-cover",
                     div()
                         .when(away, |this| this.invisible())
-                        .child(Artwork::new(cover).size(artwork)),
+                        .size(artwork)
+                        .rounded(radius)
+                        .overflow_hidden()
+                        .clip_corners()
+                        .child(
+                            div()
+                                .size(artwork)
+                                .when((scale - 1.).abs() > COVER_REST, |this| {
+                                    this.layer_scale(scale)
+                                })
+                                .child(Artwork::new(cover).size(artwork)),
+                        ),
                 )
                 .seen_as(COVER_FLIGHT)
                 // The island rides along with the sheet as a sidebar slides, and a cover that
@@ -697,7 +765,11 @@ impl PlayerBar {
             .when(explicit, |this| {
                 this.child(div().flex_none().child(Badge::explicit()))
             })
-            .child(like(track, &self.playback, cx).grow(CONTROL_GROW));
+            .child(
+                like(track, &self.playback, cx)
+                    .grow(CONTROL_GROW)
+                    .hover_tint(theme.primary),
+            );
         let headline = match centered {
             true => {
                 // Equal clearance on both sides keeps the title itself centered. Actions sit
@@ -1190,7 +1262,7 @@ impl Render for PlayerBar {
                         .when(shown_lyrics, |this| {
                             this.child(self.desktop_lyrics_button(cx))
                         })
-                        .when(!overflowing, |this| this.child(self.mini_button()))
+                        .when(!overflowing, |this| this.child(self.mini_button(cx)))
                         .when(overflowing, |this| this.child(self.more_button(window, cx)))
                         .child(self.fullscreen_button(cx)),
                 ),
@@ -1250,7 +1322,7 @@ impl Render for PlayerBar {
                         .when(shown_lyrics, |this| {
                             this.child(self.desktop_lyrics_button(cx))
                         })
-                        .when(!overflowing, |this| this.child(self.mini_button()))
+                        .when(!overflowing, |this| this.child(self.mini_button(cx)))
                         .when(overflowing, |this| this.child(self.more_button(window, cx)))
                         .child(self.fullscreen_button(cx)),
                 ),
@@ -1311,7 +1383,7 @@ impl Render for PlayerBar {
                             .when(shown_lyrics, |this| {
                                 this.child(self.desktop_lyrics_button(cx))
                             })
-                            .when(!overflowing, |this| this.child(self.mini_button()))
+                            .when(!overflowing, |this| this.child(self.mini_button(cx)))
                             .when(overflowing, |this| this.child(self.more_button(window, cx)))
                             .child(self.fullscreen_button(cx)),
                     )
@@ -1331,7 +1403,7 @@ impl Render for PlayerBar {
                 .when(shown_lyrics, |this| {
                     this.child(self.desktop_lyrics_button(cx))
                 })
-                .when(!overflowing, |this| this.child(self.mini_button()))
+                .when(!overflowing, |this| this.child(self.mini_button(cx)))
                 .when(overflowing, |this| this.child(self.more_button(window, cx)))
                 .child(self.fullscreen_button(cx)),
             // The two sides share what the middle leaves them evenly, so the transport and the
@@ -1399,7 +1471,7 @@ impl Render for PlayerBar {
                             .when(shown_lyrics, |this| {
                                 this.child(self.desktop_lyrics_button(cx))
                             })
-                            .when(!overflowing, |this| this.child(self.mini_button()))
+                            .when(!overflowing, |this| this.child(self.mini_button(cx)))
                             .when(overflowing, |this| this.child(self.more_button(window, cx)))
                             .child(self.fullscreen_button(cx)),
                     )
