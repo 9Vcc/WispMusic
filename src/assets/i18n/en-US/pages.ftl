@@ -148,6 +148,16 @@ search-saved =
     }
 # song page
 song-eyebrow = Song
+song-view-album = View album
+song-on-album = On { $album }
+song-yours = Yours
+song-yours-plays = { $count ->
+    [one] Played once
+   *[other] Played { $count } times
+}
+song-yours-liked = Liked on { $date }
+song-credits-more = Show all credits
+song-credits-less = Show fewer
 song-show-in-folder = Show in folder
 song-about = About this song
 song-album = Album

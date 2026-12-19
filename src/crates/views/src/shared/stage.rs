@@ -44,6 +44,13 @@ enum Behind {
 }
 
 impl Stage {
+    /// A stage for `hero` at the top of a page, with the cover washed down behind it.
+    pub(crate) fn new(hero: impl IntoElement, bar: &Entity<Scrollbar>) -> Self {
+        let mut stage = Self::backdrop(bar);
+        stage.hero = Some(hero.into_any_element());
+        stage
+    }
+
     /// A stage for a hero the page pins over it, see `Page::sticky_header`.
     pub(crate) fn backdrop(bar: &Entity<Scrollbar>) -> Self {
         Self {

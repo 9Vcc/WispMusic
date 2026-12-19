@@ -115,6 +115,16 @@ search-saved =
     }
 # song page
 song-eyebrow = 歌曲
+song-view-album = 查看专辑
+song-on-album = 收录于 { $album }
+song-yours = 与你有关
+song-yours-plays = { $count ->
+    [one] 播放过 1 次
+   *[other] 播放过 { $count } 次
+}
+song-yours-liked = 收藏于 { $date }
+song-credits-more = 显示全部制作人员
+song-credits-less = 收起
 song-show-in-folder = 在文件夹中显示
 song-about = 关于这首歌
 song-album = 专辑

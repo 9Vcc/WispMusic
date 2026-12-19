@@ -2006,6 +2006,16 @@ impl Library {
             })
     }
 
+    /// When the listener favorited the track `id`, on whichever kind of shelf it is kept.
+    /// `None` for a track that is no favorite and for one whose day the provider does not tell.
+    pub fn track_saved_at(&self, id: &str) -> Option<i64> {
+        self.favorites(id)?
+            .tracks
+            .iter()
+            .find(|track| track.id.as_deref() == Some(id))?
+            .added_at
+    }
+
     pub fn saved(&self, track_id: &str) -> bool {
         self.favorites(track_id).is_some_and(|favorites| {
             favorites
