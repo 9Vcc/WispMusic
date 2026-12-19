@@ -2236,7 +2236,14 @@ impl Playback {
     }
 
     pub fn toggle_radio(&mut self, cx: &mut Context<Self>) {
-        self.radio = !self.radio;
+        let press = radio_press(self.radio, self.repeat);
+        if press.drop_repeat_all {
+            self.repeat = Repeat::Off;
+            self.unline();
+            self.settings
+                .update(cx, |settings, cx| settings.set_repeat(Repeat::Off, cx));
+        }
+        self.radio = press.on;
         let radio = self.radio;
         self.settings
             .update(cx, |settings, cx| settings.set_radio(radio, cx));
@@ -2249,6 +2256,7 @@ impl Playback {
                 self.forget_similar(cx);
             }
         }
+        cx.notify();
     }
 
     fn forget_similar(&mut self, cx: &mut Context<Self>) {
@@ -4468,6 +4476,22 @@ fn retire(engine: Option<Box<dyn Player>>) {
         log::warn!("playback: cannot retire the old engine off the main thread: {error}");
     }
 }
+/// What a press of the queue's autoplay-similar control does: it wins on unless suggestions
+/// are already running, and repeat-all yields rather than leaving the press with no effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RadioPress {
+    on: bool,
+    drop_repeat_all: bool,
+}
+
+fn radio_press(radio: bool, repeat: Repeat) -> RadioPress {
+    let allowed = matches!(repeat, Repeat::Off | Repeat::One);
+    RadioPress {
+        on: !(radio && allowed),
+        drop_repeat_all: !allowed,
+    }
+}
+
 /// The level `steps` notches of `VOLUME_STEP` from `level`, kept between silence and full volume.
 fn volume_after(level: f32, steps: i8) -> f32 {
     (level + f32::from(steps) * VOLUME_STEP).clamp(0., 1.)
@@ -4513,9 +4537,50 @@ async fn read_songs(songs: Vec<(Arc<dyn MusicApi>, String)>) -> Result<Vec<Track
 mod tests {
     use std::time::{Duration, Instant};
 
+    use music::Repeat;
+
     use super::{
-        DEFAULT_UNMUTE_VOLUME, LiveClock, MuteMemory, VOLUME_STEP, gain, seek_target, volume_after,
+        DEFAULT_UNMUTE_VOLUME, LiveClock, MuteMemory, RadioPress, VOLUME_STEP, gain, radio_press,
+        seek_target, volume_after,
     };
+
+    #[test]
+    fn pressing_autoplay_similar_switches_it_on_unless_it_is_already_running() {
+        assert_eq!(
+            radio_press(false, Repeat::Off),
+            RadioPress {
+                on: true,
+                drop_repeat_all: false,
+            }
+        );
+        assert_eq!(
+            radio_press(true, Repeat::Off),
+            RadioPress {
+                on: false,
+                drop_repeat_all: false,
+            }
+        );
+        assert_eq!(
+            radio_press(true, Repeat::One),
+            RadioPress {
+                on: false,
+                drop_repeat_all: false,
+            }
+        );
+    }
+
+    #[test]
+    fn pressing_autoplay_similar_under_repeat_all_drops_the_repeat_and_turns_it_on() {
+        for radio in [false, true] {
+            assert_eq!(
+                radio_press(radio, Repeat::All),
+                RadioPress {
+                    on: true,
+                    drop_repeat_all: true,
+                }
+            );
+        }
+    }
 
     #[test]
     fn never_amplifies_past_unity() {
