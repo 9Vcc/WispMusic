@@ -430,6 +430,9 @@ struct Values {
     /// How many gigabytes the cache of played tracks may take.
     cache_gb: u32,
     equalizer: bool,
+    /// Whether the output is limited under full scale while the equalizer is on, so a boost can
+    /// play without a preamp turning everything down.
+    equalizer_limiter: bool,
     /// The ten band gains an older Wisp saved. Read once to seed the profiles when there are
     /// none, never written back, and read leniently like the keys that replaced it.
     #[serde(skip_serializing, deserialize_with = "equalizer::read_gains")]
@@ -843,6 +846,7 @@ impl Default for Values {
             keep_tracks: true,
             cache_gb: crate::vault::CACHE_GB,
             equalizer: false,
+            equalizer_limiter: false,
             equalizer_bands: Vec::new(),
             equalizer_profiles: Vec::new(),
             equalizer_profile: 0,

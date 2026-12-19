@@ -39,6 +39,9 @@ pub(crate) struct FilterStage {
     frame: u32,
     /// Set for a stream with more channels than there is state for, which passes through.
     bypass: bool,
+    /// Whether the latest snapshot asks for the output to be limited, which it only does while
+    /// the equalizer is on.
+    limiting: bool,
 }
 
 /// One filter's place in the chain and the transition it is in.
@@ -103,6 +106,7 @@ impl FilterStage {
             active: false,
             frame: 0,
             bypass: false,
+            limiting: false,
         };
         loop {
             if let Some((seq, snapshot)) = engine.reader.poll(engine.seen) {
@@ -162,6 +166,11 @@ impl FilterStage {
         }
     }
 
+    /// Whether the output after the volume is to be limited under full scale.
+    pub(crate) fn limiting(&self) -> bool {
+        self.limiting
+    }
+
     #[inline]
     pub(crate) fn process(&mut self, channel: usize, sample: f32) -> f32 {
         if !self.active || self.bypass {
@@ -187,6 +196,7 @@ impl FilterStage {
     fn take(&mut self, snapshot: &Snapshot) {
         let force = snapshot.replaces != self.replaces;
         self.replaces = snapshot.replaces;
+        self.limiting = snapshot.enabled && snapshot.limiter;
         let target = |index: usize| {
             let filter = &snapshot.filters[index];
             (snapshot.enabled && filter.enabled).then(|| Shape::of(filter))
@@ -579,7 +589,7 @@ mod tests {
     }
 
     fn build(enabled: bool, curve: Curve, channels: u16) -> (EqualizerWriter, FilterStage) {
-        let writer = EqualizerWriter::new(enabled, curve);
+        let writer = EqualizerWriter::new(enabled, false, curve);
         let mut engine = FilterStage::new(writer.reader());
         engine.set_format(RATE, channels);
         engine.begin();
@@ -1080,7 +1090,7 @@ mod tests {
     #[test]
     fn a_decayed_filter_is_flushed_to_exact_zero() {
         let shelf = one(Kind::LowShelf, 10., 24., 0.05);
-        let writer = EqualizerWriter::new(true, shelf);
+        let writer = EqualizerWriter::new(true, false, shelf);
         let mut engine = FilterStage::new(writer.reader());
         engine.set_format(44_100, 1);
         engine.begin();
