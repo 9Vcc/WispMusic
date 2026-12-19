@@ -120,6 +120,7 @@ equalizer-status-separator = {", "}
 equalizer-status-more = +{ $count }
 equalizer-status-equalized = EQ
 equalizer-status-volume = Volume
+equalizer-status-limiter = Limiter
 equalizer-status-normalized = Normalized
 equalizer-status-rate = { $from } → { $to } kHz
 equalizer-status-bits = { $from } → { $to } bit

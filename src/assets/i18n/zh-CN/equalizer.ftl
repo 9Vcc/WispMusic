@@ -105,6 +105,7 @@ equalizer-status-separator = {", "}
 equalizer-status-more = +{ $count }
 equalizer-status-equalized = EQ
 equalizer-status-volume = 音量
+equalizer-status-limiter = 限制器
 equalizer-status-normalized = 响度标准化
 equalizer-status-rate = { $from } → { $to } kHz
 equalizer-status-bits = { $from } → { $to } 位

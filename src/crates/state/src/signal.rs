@@ -64,6 +64,8 @@ pub struct Equalizing {
     pub preamp_db: f64,
     /// Whether its filters leave every sample untouched at the rate that plays.
     pub passes_through: bool,
+    /// Whether its limiter holds peaks under full scale after the volume.
+    pub limiter: bool,
 }
 
 /// Something Wisp does that changes the samples it decoded.
@@ -85,6 +87,8 @@ pub enum Change {
     Equalized,
     /// The volume's gain as a factor.
     Volume(f32),
+    /// The equalizer's limiter, which turns peaks over full scale down.
+    Limiter,
     Remixed {
         from: u16,
         to: u16,
@@ -125,6 +129,9 @@ impl SignalPath {
         }
         if self.volume != 1. {
             changes.push(Change::Volume(self.volume));
+        }
+        if self.equalizer.is_some_and(|eq| eq.limiter) {
+            changes.push(Change::Limiter);
         }
         if let (Some(track), Some(stream)) = (&self.track, &self.stream) {
             if track.channels != stream.format.channels {
@@ -261,6 +268,7 @@ impl Signal {
                 passes_through: stream
                     .as_ref()
                     .is_some_and(|stream| eq.played().passes_through(stream.format.rate)),
+                limiter: eq.limiter(),
             });
             SignalPath {
                 track: track.cloned(),
@@ -287,5 +295,39 @@ impl Signal {
             self.levels = levels;
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn path(limiter: bool) -> SignalPath {
+        SignalPath {
+            track: Some(TrackSignal {
+                encoding: None,
+                rate: 48_000,
+                channels: 2,
+                normalisation: Normalisation::Off,
+            }),
+            equalizer: Some(Equalizing {
+                preamp_db: 0.,
+                passes_through: true,
+                limiter,
+            }),
+            level: 1.,
+            volume: 1.,
+            stream: None,
+        }
+    }
+
+    #[test]
+    fn the_limiter_marks_the_path_altered_while_the_curve_passes_through() {
+        assert_eq!(path(true).changes(), vec![Change::Limiter]);
+    }
+
+    #[test]
+    fn the_path_stays_perfect_with_the_limiter_off() {
+        assert!(path(false).changes().is_empty());
     }
 }
