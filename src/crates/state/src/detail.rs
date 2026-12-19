@@ -62,6 +62,50 @@ impl Reorder {
     }
 }
 
+/// The rows a playlist page leaves out while their removal waits for its toast to go, each
+/// with the place it had among the rows still shown when it left.
+#[derive(Default)]
+struct Withheld(Vec<(usize, Track)>);
+
+impl Withheld {
+    /// Appends `rows` to `shown`, keeping back the ones whose track `hidden` names.
+    fn keep_back(
+        &mut self,
+        shown: &mut Vec<Track>,
+        rows: impl IntoIterator<Item = Track>,
+        hidden: &HashSet<String>,
+    ) {
+        for row in rows {
+            match row.id.as_ref().is_some_and(|id| hidden.contains(id)) {
+                true => self.0.push((shown.len(), row)),
+                false => shown.push(row),
+            }
+        }
+    }
+
+    /// Puts the kept-back rows of `tracks` into `shown` where they were. Every row goes back,
+    /// the last one kept back first so each place counts the rows it was counted with, and the
+    /// rows of other tracks are then kept back again from the whole list. A place past the end
+    /// of `shown`, left by rows that went since, lands at the end.
+    fn restore(&mut self, shown: &mut Vec<Track>, tracks: &HashSet<String>) {
+        let mut still = HashSet::new();
+        for (place, row) in self.0.drain(..).rev() {
+            if let Some(id) = row.id.as_ref().filter(|id| !tracks.contains(*id)) {
+                still.insert(id.clone());
+            }
+            shown.insert(place.min(shown.len()), row);
+        }
+        let rows = std::mem::take(shown);
+        self.keep_back(shown, rows, &still);
+    }
+
+    /// Lets go of the rows of `tracks`, which the provider has dropped.
+    fn forget(&mut self, tracks: &HashSet<String>) {
+        self.0
+            .retain(|(_, row)| !row.id.as_ref().is_some_and(|id| tracks.contains(id)));
+    }
+}
+
 pub struct Header {
     pub kind: Collection,
     /// What kind of release an album is, `None` for a playlist.
@@ -91,6 +135,8 @@ pub struct Detail {
     album: Option<Album>,
     playlist: Option<Playlist>,
     tracks: Vec<Track>,
+    /// Rows of the playlist left out of `tracks` while an Undo can still bring them back.
+    withheld: Withheld,
     continuation: Option<String>,
     also_like: Vec<Album>,
     more_by: bool,
@@ -198,11 +244,29 @@ impl Detail {
             {
                 this.load(Collection::Playlist, playlist.clone(), false, cx);
             }
-            LibraryEvent::TrackDropped { playlist, track }
+            LibraryEvent::TracksHeld { playlist, tracks }
                 if this.id.as_deref() == Some(playlist.as_str()) =>
             {
+                let held: HashSet<String> = tracks.iter().cloned().collect();
+                let rows = std::mem::take(&mut this.tracks);
+                this.withheld.keep_back(&mut this.tracks, rows, &held);
+                cx.notify();
+            }
+            LibraryEvent::TracksRestored { playlist, tracks }
+                if this.id.as_deref() == Some(playlist.as_str()) =>
+            {
+                let restored: HashSet<String> = tracks.iter().cloned().collect();
+                this.withheld.restore(&mut this.tracks, &restored);
+                this.keep_page(cx);
+                cx.notify();
+            }
+            LibraryEvent::TracksDropped { playlist, tracks }
+                if this.id.as_deref() == Some(playlist.as_str()) =>
+            {
+                let dropped: HashSet<String> = tracks.iter().cloned().collect();
+                this.withheld.forget(&dropped);
                 this.tracks
-                    .retain(|shown| shown.id.as_deref() != Some(track.as_str()));
+                    .retain(|shown| !shown.id.as_ref().is_some_and(|id| dropped.contains(id)));
                 this.keep_page(cx);
                 cx.notify();
             }
@@ -244,6 +308,7 @@ impl Detail {
             album: None,
             playlist: None,
             tracks: Vec::new(),
+            withheld: Withheld::default(),
             continuation: None,
             also_like: Vec::new(),
             more_by: false,
@@ -351,12 +416,15 @@ impl Detail {
                 match loaded {
                     Ok((tracks, continuation)) => {
                         let offset = this.tracks.len() as u32;
-                        this.tracks.extend(tracks.into_iter().enumerate().map(
-                            |(index, mut track)| {
+                        let rows = tracks
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, mut track)| {
                                 track.track_number = offset + index as u32 + 1;
                                 track
-                            },
-                        ));
+                            })
+                            .collect::<Vec<_>>();
+                        this.take_rows(rows, cx);
                         this.continuation = continuation;
                         if this.continuation.is_none() {
                             this.keep_page(cx);
@@ -803,6 +871,16 @@ impl Detail {
         }));
     }
 
+    /// Appends rows the provider listed for the playlist on the page, leaving out the ones
+    /// whose removal waits for its toast to go.
+    fn take_rows(&mut self, rows: impl IntoIterator<Item = Track>, cx: &App) {
+        let hidden = match self.id.as_deref() {
+            Some(id) => self.library.read(cx).withheld(id),
+            None => HashSet::new(),
+        };
+        self.withheld.keep_back(&mut self.tracks, rows, &hidden);
+    }
+
     fn shows(&self, kind: Collection, id: &str) -> bool {
         let same = self.kind == Some(kind) && self.id.as_deref() == Some(id);
         same && (self.loading || self.loaded)
@@ -837,7 +915,9 @@ impl Detail {
                 }
                 self.header = Some(playlist_header(&playlist));
                 self.playlist = Some(playlist);
-                self.tracks = detail.tracks.clone();
+                self.tracks.clear();
+                self.withheld = Withheld::default();
+                self.take_rows(detail.tracks.iter().cloned(), cx);
                 self.continuation = detail.continuation.clone();
             }
         }
@@ -862,6 +942,7 @@ impl Detail {
         self.album = None;
         self.playlist = None;
         self.tracks.clear();
+        self.withheld = Withheld::default();
         self.continuation = None;
         self.also_like.clear();
         self.more_by = false;
@@ -1001,6 +1082,7 @@ mod tests {
             blend: false,
             public: false,
             cover: None,
+            cover_origin: music::CoverOrigin::Unknown,
             track_count: 3,
             modified_at: None,
             read_only: false,

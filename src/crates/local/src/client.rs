@@ -194,9 +194,14 @@ impl LocalClient {
 }
 
 fn playlist_from(stored: Stored, tracks: &[Track]) -> Playlist {
-    let own = stored
-        .cover
-        .map(|path| format!("file://{}", path.display()));
+    let fallback = tracks.iter().find_map(|track| track.cover.clone());
+    let (cover, cover_origin) = match stored.cover {
+        Some(path) => (
+            Some(format!("file://{}", path.display())),
+            music::CoverOrigin::Own { fallback },
+        ),
+        None => (fallback, music::CoverOrigin::Provider),
+    };
     Playlist {
         id: stored.id,
         name: stored.name,
@@ -206,7 +211,8 @@ fn playlist_from(stored: Stored, tracks: &[Track]) -> Playlist {
         collaborative: false,
         blend: false,
         public: false,
-        cover: own.or_else(|| tracks.iter().find_map(|track| track.cover.clone())),
+        cover,
+        cover_origin,
         track_count: tracks.len() as u32,
         modified_at: Some(stored.modified_at / 1_000),
         read_only: false,

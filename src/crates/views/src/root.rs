@@ -1166,6 +1166,7 @@ impl Root {
                             blend: false,
                             public: false,
                             cover,
+                            cover_origin: music::CoverOrigin::Unknown,
                             track_count: tracks.len() as u32,
                             modified_at: None,
                             read_only: true,
@@ -1570,11 +1571,12 @@ impl Render for Root {
             RootView::Workspace => self.shells.workspace.clone().into_any_element(),
             RootView::Fullscreen => self.shells.fullscreen.clone().into_any_element(),
         };
-        // How far above the bottom of the window the toasts hang.
-        let floor = match self.view {
-            RootView::Workspace => PlayerBar::height(window, cx),
-            RootView::Fullscreen => FullscreenView::dock_height(cx),
+        let footing = match self.view {
+            RootView::Workspace => self.shells.workspace.read(cx).footing(window, cx),
+            RootView::Fullscreen => self.shells.fullscreen.read(cx).footing(window, cx),
         };
+        self.toasts
+            .update(cx, |toasts, cx| toasts.stand(footing, cx));
         // The shell on its way out keeps the theme it wore, so a light workspace stays light
         // under the dark fullscreen coming in and the dark player stays dark over the workspace.
         let parted = self.parted.unwrap_or(theme);
@@ -1641,7 +1643,7 @@ impl Render for Root {
                         .top_0()
                         // Keep the player bar at full strength while the shell entrance hands
                         // the fullscreen button back to it.
-                        .bottom(floor)
+                        .bottom(PlayerBar::height(window, cx))
                         .bg(theme.background)
                         .opacity(hidden),
                 )
@@ -1680,7 +1682,6 @@ impl Render for Root {
                     .left_0()
                     .right_0()
                     .bottom_0()
-                    .h(floor)
                     .child(deferred(self.toasts.clone()).with_priority(TOAST_LAYER)),
             )
             // Mounted over both shells, so a menu left open while they swap draws once.

@@ -102,6 +102,7 @@ impl From<wisp_plugin_api::PlaylistDto> for crate::Playlist {
             blend: dto.blend,
             public: dto.public,
             cover: dto.cover,
+            cover_origin: crate::CoverOrigin::Unknown,
             track_count: dto.track_count,
             modified_at: dto.modified_at,
             read_only: dto.read_only,

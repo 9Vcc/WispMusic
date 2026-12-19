@@ -37,6 +37,7 @@ pub(crate) use timeline::Timeline;
 pub use title_bar::traffic_lights;
 pub(crate) use title_bar::{Busy, TitleBar, TitleBarEvent, TitleBarOptions};
 pub(crate) use wallpaper::Wallpaper;
+pub(crate) use toasts::Footing;
 pub use toasts::ToastStack;
 pub(crate) use toolbar::{Searchable, Toolbar, Tooled};
 

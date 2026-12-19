@@ -713,6 +713,7 @@ impl Render for SongView {
             viewer.close_if_stale(owner.as_deref(), cover.as_deref(), window, cx)
         });
         if let Some(failure) = self.failure(cx) {
+            CoverViewer::unseen(&self.cover_viewer, cx);
             return div()
                 .id("song-failure")
                 .role(Role::Alert)

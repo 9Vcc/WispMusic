@@ -11,7 +11,7 @@ use std::time::Instant;
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-App, ClipboardItem, Context, DispatchPhase, FocusHandle, Hsla, MouseButton, MouseDownEvent,
+App, ClipboardItem, Context, DispatchPhase, Entity, FocusHandle, Hsla, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Rems, Render, ScrollEvent, SharedString, Size,
     WeakEntity, Window, anchored, canvas, deferred, div, point, px, rems, size,
 };
@@ -24,7 +24,7 @@ use ui::{
 use music::is_local_id;
 use state::{Outcome, SessionEvent, Toasts, Wisp};
 
-use crate::chrome::Timeline;
+use crate::chrome::{Footing, Timeline};
 use crate::shared::hero::{COVER_FLIGHT, PageHero};
 
 /// How dark the window goes behind the artwork.
@@ -206,6 +206,15 @@ impl CoverViewer {
             }
         })
         .detach();
+        // A page left with the viewer open keeps it, unseen, so the toasts go back to the shell
+        // until the viewer renders open again.
+        cx.subscribe(
+            &router::trail(cx),
+            |_, _, _: &router::NavigationEvent, cx| Footing::lower(cx.entity_id(), cx),
+        )
+        .detach();
+        let me = cx.entity_id();
+        cx.on_release(move |_, cx| Footing::lower(me, cx)).detach();
         Self {
             open: None,
             shown: Sprung::at(0.),
@@ -264,6 +273,12 @@ impl CoverViewer {
         cx.notify();
     }
 
+    /// Hands the toasts back to the shell for a frame the page draws without `viewer`, such as
+    /// one that shows a failure in its place. The viewer raises them again once it draws open.
+    pub(crate) fn unseen(viewer: &Entity<Self>, cx: &mut App) {
+        Footing::lower(viewer.entity_id(), cx);
+    }
+
     /// Whether the viewer shows a cover, including while it flies back onto the page.
     pub(crate) fn is_open(&self) -> bool {
         self.open.is_some()
@@ -294,6 +309,8 @@ impl CoverViewer {
         }
         self.open = None;
         self.grab = false;
+        // The page under the viewer may not draw it again, as when it shows a failure instead.
+        Footing::lower(cx.entity_id(), cx);
         if let (Some(window), Some(focus)) = (window, self.restore.take()) {
             focus.focus_after_frame(window, cx);
         }
@@ -441,6 +458,7 @@ impl Render for CoverViewer {
             self.grab = false;
         }
         let Some(closing) = self.open.as_ref().map(|open| open.closing) else {
+            Footing::lower(cx.entity_id(), cx);
             return div().into_any_element();
         };
         let target = match closing {
@@ -455,6 +473,13 @@ impl Render for CoverViewer {
         };
         let shown = self.shown.follow(target, spring, FADE_REST, window, cx);
         let stage = Stage::measure(window, cx);
+        // The toasts stand over the controls while the viewer is open, and go back to the
+        // player bar as it closes.
+        match closing {
+            false => Footing::open(window.viewport_size().height - stage.top - stage.controls)
+                .raise(cx.entity_id(), cx),
+            true => Footing::lower(cx.entity_id(), cx),
+        }
         if let Some(open) = self.open.as_mut().filter(|open| open.fresh) {
             // The flight reports its scale only once it has drawn, so the first frame starts
             // the corners from the hero cover's size, where the cover takes off.
