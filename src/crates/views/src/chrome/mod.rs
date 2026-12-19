@@ -182,10 +182,21 @@ fn page_fit(content: Pixels, page: Pixels, width: PageWidth) -> Pixels {
     }
 }
 
+/// Where a page is coming from, where it stands and where it lands while a sidebar slides.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PageSlide {
+    pub(crate) from: Pixels,
+    pub(crate) current: Pixels,
+    pub(crate) to: Pixels,
+}
+
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct Chrome {
     sidebar_left: Pixels,
     sidebar_right: Pixels,
+    /// How wide each sidebar beside the page was when its slide began.
+    from_left: Pixels,
+    from_right: Pixels,
     /// How wide each sidebar beside the page will be once its slide lands.
     rest_left: Pixels,
     rest_right: Pixels,
@@ -221,15 +232,23 @@ impl Chrome {
         reserved_right: Pixels,
         cx: &mut App,
     ) {
+        let old = Self::get(cx);
+        let (from_left, from_right) =
+            match rest_left != old.rest_left || rest_right != old.rest_right {
+                true => (old.rest_left, old.rest_right),
+                false => (old.from_left, old.from_right),
+            };
         let next = Self {
             sidebar_left: left,
             sidebar_right: right,
+            from_left,
+            from_right,
             rest_left,
             rest_right,
             reserved_right,
-            player_bottom: Self::get(cx).player_bottom,
-            island_clear: Self::get(cx).island_clear,
-            sheet_corners: Self::get(cx).sheet_corners,
+            player_bottom: old.player_bottom,
+            island_clear: old.island_clear,
+            sheet_corners: old.sheet_corners,
         };
         let chrome = Self::entity(cx);
         chrome.update(cx, |chrome, cx| {
@@ -356,6 +375,19 @@ impl Chrome {
         let chrome = Self::get(cx);
         let landed = content_beside(chrome.rest_left, chrome.rest_right, window);
         page_of(landed, cx) - Self::page(window, cx)
+    }
+
+    /// The page width when the current slide began, the width it shows now and the width it
+    /// will land on. A layout that resizes with the page reads all three to ease between its
+    /// resting layouts instead of stretching one of them across the slide.
+    pub(crate) fn page_slide(window: &Window, cx: &App) -> PageSlide {
+        let chrome = Self::get(cx);
+        let at = |left, right| page_of(content_beside(left, right, window), cx);
+        PageSlide {
+            from: at(chrome.from_left, chrome.from_right),
+            current: Self::page(window, cx),
+            to: at(chrome.rest_left, chrome.rest_right),
+        }
     }
 
     pub fn room(window: &Window, cx: &App) -> Room {

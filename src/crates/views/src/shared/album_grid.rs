@@ -20,7 +20,7 @@ const CARD_GAP: Pixels = px(32.);
 /// How a row of cards fills its width. Every length is a whole number of device pixels, since
 /// gpui rounds authored lengths to them before layout and a row cut finer would round past its
 /// width.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct CardLayout {
     pub(crate) columns: usize,
     pub(crate) card: Pixels,
@@ -57,6 +57,25 @@ impl CardLayout {
             gap: px(gap / scale),
             wide,
             pixel: px(1. / scale),
+        }
+    }
+
+    /// Eases from this packing to `to` by `progress`, keeping the fewer columns of either so a
+    /// row never grows past the page while it moves. Cards and gaps take fractional lengths so
+    /// gpui glides them instead of snapping a pixel at a time.
+    fn between(self, to: Self, progress: f32) -> Self {
+        let progress = progress.clamp(0., 1.);
+        let mix = |from: Pixels, to: Pixels| {
+            let from = from / px(1.);
+            let to = to / px(1.);
+            px(from + (to - from) * progress)
+        };
+        Self {
+            columns: self.columns.min(to.columns),
+            card: mix(self.card, to.card),
+            gap: mix(self.gap, to.gap),
+            wide: 0,
+            pixel: to.pixel,
         }
     }
 
@@ -103,15 +122,22 @@ impl CardGrid {
     }
 
     /// How cards fill `available` on the window's device pixels. While a sidebar slides, the
-    /// grid packs the width it lands on and stretches that across the page, so its columns
-    /// change once as the slide starts rather than at every step the page crosses.
+    /// grid eases between the packing it started from and the one it lands on, so covers never
+    /// overshoot or step columns frame by frame.
     pub(crate) fn layout(available: Pixels, window: &Window, cx: &App) -> CardLayout {
-        let landing = available + Chrome::landing(window, cx);
-        let landed = CardLayout::new(landing, window.scale_factor());
-        match landing == available {
-            true => landed,
-            false => landed.stretched(available, landing),
+        let scale = window.scale_factor();
+        let slide = Chrome::page_slide(window, cx);
+        let landing = available + (slide.to - slide.current);
+        let landed = CardLayout::new(landing, scale);
+        if slide.current == slide.to {
+            return landed;
         }
+        if slide.from == slide.to {
+            return landed.stretched(available, landing);
+        }
+        let origin = CardLayout::new(available + (slide.from - slide.current), scale);
+        let progress = (slide.current - slide.from) / (slide.to - slide.from);
+        origin.between(landed, progress)
     }
 
     pub(crate) fn children(mut self, cards: impl IntoIterator<Item = AnyElement>) -> Self {
@@ -399,6 +425,21 @@ mod tests {
         let layout = CardLayout::new(CARD_MIN, 1.);
         assert_eq!(layout.gap, Pixels::ZERO);
     }
+    #[test]
+    fn a_slide_eases_card_sizes_without_overshooting() {
+        let from = CardLayout::new(px(792.), 1.);
+        let to = CardLayout::new(px(552.), 1.);
+        let mut last = from.card;
+        for step in 0..=10 {
+            let at = from.between(to, step as f32 / 10.);
+            assert!(at.card >= last, "{at:?} shrank at {step}");
+            assert!(at.card >= CARD_MIN && at.card <= CARD_MAX);
+            assert_eq!(at.columns, from.columns.min(to.columns));
+            last = at.card;
+        }
+        assert_eq!(last, to.card);
+    }
+
     #[test]
     fn a_stretched_row_keeps_its_columns_and_spans_the_page() {
         for (landing, scale, landed) in layouts() {

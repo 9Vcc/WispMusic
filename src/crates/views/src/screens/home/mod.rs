@@ -47,6 +47,8 @@ pub(crate) struct HomeView {
 /// How much of the theme's accent the card's play button keeps over the glass, as the cover
 /// cards' hover play button does.
 const PLAY_FILL: f32 = 0.55;
+/// The page's side padding, shared by the page and the width its cards are packed for.
+const SIDE: Pixels = px(32.);
 /// How far the play button grows under the pointer.
 const PLAY_GROW: f32 = 1.08;
 
@@ -528,7 +530,9 @@ impl HomeView {
         };
 
         // 窄窗口下两张卡并排会把文字挤扁、右侧溢出：内容区不够宽就上下堆叠。
-        let stacked = self.width.get() < px(560.);
+        // 侧栏滑动时按落点宽度判断，避免滑到一半才突然换行把下面的封面顶下去。
+        let layout_width = self.width.get() + Chrome::landing(window, cx);
+        let stacked = layout_width < px(560.);
         div()
             .flex()
             .flex_col()
@@ -539,7 +543,7 @@ impl HomeView {
                     .justify_between()
                     .items_end()
                     .gap(px(16.))
-                    .when(self.width.get() < px(640.), |this| this.flex_col().items_start())
+                    .when(layout_width < px(640.), |this| this.flex_col().items_start())
                     .child(
                         div()
                             .flex()
@@ -611,8 +615,7 @@ impl Render for HomeView {
                 .into_any_element();
         }
 
-        let theme = *cx.theme();
-        let available = cells::content_width(window, theme.metrics.inset * 2., cx);
+        let available = cells::content_width(window, SIDE * 2., cx);
         self.width.follow(available);
         let context_menu = self.context_menu.clone().map(|(item, position)| {
             let menu = item.menu(&self.menus, self.playback.clone(), false, cx);
@@ -640,7 +643,7 @@ impl Render for HomeView {
             .hold()
             // [wisp] 对齐原版主页的横向 px-8 留白；纵向收紧，小窗下更紧凑
             .py(px(20.))
-            .side(px(32.))
+            .side(SIDE)
             .snapped()
             .child(
                 div()
