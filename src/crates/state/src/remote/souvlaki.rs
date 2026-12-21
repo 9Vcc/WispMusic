@@ -16,7 +16,7 @@ use crate::{PlaybackState, Repeat};
 const SEEK_STEP: Duration = Duration::from_secs(5);
 
 /// The macOS Now Playing center or the Windows transport controls, through `souvlaki`, which
-/// has no shuffle, repeat or volume there.
+/// has no shuffle, repeat or volume there. On Windows this sets shuffle and repeat itself.
 pub struct Controls {
     #[cfg(target_os = "windows")]
     sender: std::sync::mpsc::Sender<PlatformCommand>,
@@ -37,6 +37,8 @@ enum PlatformCommand {
         state: PlaybackState,
         at: Duration,
     },
+    Shuffle(bool),
+    Repeat(Repeat),
 }
 
 impl Controls {
@@ -69,15 +71,14 @@ impl Controls {
                             return;
                         }
                     };
-                    let display = hwnd.and_then(|handle| match display(handle as *mut c_void) {
-                        Ok(display) => Some(display),
-                        Err(error) => {
-                            log::warn!(
-                                "remote: cannot reach the transport controls display: {error}"
-                            );
-                            None
-                        }
-                    });
+                    let transport =
+                        hwnd.and_then(|handle| match transport(handle as *mut c_void, &commands) {
+                            Ok(transport) => Some(transport),
+                            Err(error) => {
+                                log::warn!("remote: cannot reach the transport controls: {error}");
+                                None
+                            }
+                        });
                     if let Err(error) = controls.attach(move |event| {
                         if let Some(command) = command(event) {
                             commands.send(command).ok();
@@ -103,8 +104,10 @@ impl Controls {
                                     cover_url: cover.as_deref(),
                                 };
                                 if metadata.cover_url.is_none()
-                                    && let Some(display) = &display
-                                    && let Err(error) = display.SetThumbnail(None)
+                                    && let Some(transport) = &transport
+                                    && let Err(error) = transport
+                                        .DisplayUpdater()
+                                        .and_then(|display| display.SetThumbnail(None))
                                 {
                                     log::warn!("remote: cannot clear the cover: {error}");
                                 }
@@ -127,6 +130,21 @@ impl Controls {
                                 };
                                 if let Err(error) = controls.set_playback(playback) {
                                     log::warn!("remote: cannot publish playback state: {error:?}");
+                                }
+                            }
+                            PlatformCommand::Shuffle(on) => {
+                                if let Some(transport) = &transport
+                                    && let Err(error) = transport.SetShuffleEnabled(on)
+                                {
+                                    log::warn!("remote: cannot publish shuffle: {error}");
+                                }
+                            }
+                            PlatformCommand::Repeat(repeat) => {
+                                if let Some(transport) = &transport
+                                    && let Err(error) =
+                                        transport.SetAutoRepeatMode(auto_repeat(repeat))
+                                {
+                                    log::warn!("remote: cannot publish repeat: {error}");
                                 }
                             }
                         }
@@ -220,17 +238,32 @@ impl Controls {
 
     pub fn set_volume(&mut self, _level: f64) {}
 
-    pub fn set_shuffle(&mut self, _on: bool) {}
+    pub fn set_shuffle(&mut self, on: bool) {
+        #[cfg(target_os = "windows")]
+        if self.sender.send(PlatformCommand::Shuffle(on)).is_err() {
+            log::warn!("remote: media controls thread stopped");
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = on;
+    }
 
-    pub fn set_repeat(&mut self, _repeat: Repeat) {}
+    pub fn set_repeat(&mut self, repeat: Repeat) {
+        #[cfg(target_os = "windows")]
+        if self.sender.send(PlatformCommand::Repeat(repeat)).is_err() {
+            log::warn!("remote: media controls thread stopped");
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = repeat;
+    }
 }
 
-/// The display updater of the transport controls that belong to the window `hwnd`. Windows
-/// hands out one set per window, so this is the one `souvlaki` updates.
+/// The transport controls that belong to the window `hwnd`, listening for shuffle and repeat
+/// requests. Windows hands out one set per window, so this is the one `souvlaki` updates.
 #[cfg(target_os = "windows")]
-fn display(
+fn transport(
     hwnd: *mut c_void,
-) -> windows::core::Result<windows::Media::SystemMediaTransportControlsDisplayUpdater> {
+    commands: &mpsc::UnboundedSender<Command>,
+) -> windows::core::Result<windows::Media::SystemMediaTransportControls> {
     use windows::Media::SystemMediaTransportControls;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::WinRT::ISystemMediaTransportControlsInterop;
@@ -240,7 +273,57 @@ fn display(
         ISystemMediaTransportControlsInterop,
     >()?;
     let controls: SystemMediaTransportControls = unsafe { interop.GetForWindow(HWND(hwnd)) }?;
-    controls.DisplayUpdater()
+    if let Err(error) = listen(&controls, commands) {
+        log::warn!("remote: cannot listen for shuffle and repeat: {error}");
+    }
+    Ok(controls)
+}
+
+/// Sends the shuffle and repeat that a media widget asks `controls` for to `commands`.
+#[cfg(target_os = "windows")]
+fn listen(
+    controls: &windows::Media::SystemMediaTransportControls,
+    commands: &mpsc::UnboundedSender<Command>,
+) -> windows::core::Result<()> {
+    use windows::Foundation::TypedEventHandler;
+    use windows::Media::{
+        AutoRepeatModeChangeRequestedEventArgs, MediaPlaybackAutoRepeatMode,
+        ShuffleEnabledChangeRequestedEventArgs,
+    };
+    use windows::core::Ref;
+
+    let sender = commands.clone();
+    controls.ShuffleEnabledChangeRequested(&TypedEventHandler::new(
+        move |_, args: Ref<'_, ShuffleEnabledChangeRequestedEventArgs>| {
+            let on = args.ok()?.RequestedShuffleEnabled()?;
+            sender.send(Command::Shuffle(on)).ok();
+            Ok(())
+        },
+    ))?;
+    let sender = commands.clone();
+    controls.AutoRepeatModeChangeRequested(&TypedEventHandler::new(
+        move |_, args: Ref<'_, AutoRepeatModeChangeRequestedEventArgs>| {
+            let repeat = match args.ok()?.RequestedAutoRepeatMode()? {
+                MediaPlaybackAutoRepeatMode::Track => Repeat::One,
+                MediaPlaybackAutoRepeatMode::List => Repeat::All,
+                _ => Repeat::Off,
+            };
+            sender.send(Command::Repeat(repeat)).ok();
+            Ok(())
+        },
+    ))?;
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn auto_repeat(repeat: Repeat) -> windows::Media::MediaPlaybackAutoRepeatMode {
+    use windows::Media::MediaPlaybackAutoRepeatMode;
+
+    match repeat {
+        Repeat::Off => MediaPlaybackAutoRepeatMode::None,
+        Repeat::All => MediaPlaybackAutoRepeatMode::List,
+        Repeat::One => MediaPlaybackAutoRepeatMode::Track,
+    }
 }
 
 fn command(event: MediaControlEvent) -> Option<Command> {

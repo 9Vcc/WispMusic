@@ -125,9 +125,6 @@ const AWAY: std::time::Duration = std::time::Duration::from_secs(1);
 const PUT_REST: f32 = 0.5;
 /// How long before the song ends a plain sheet scrolling along with it reaches its end.
 const PLAIN_TAIL: std::time::Duration = std::time::Duration::from_secs(10);
-/// How far a scrolling plain sheet may move between frames, in pixels, and still count as its
-/// own step rather than the reader's scroll.
-const PLAIN_REST: f32 = 0.5;
 /// The longest step, in pixels, a plain sheet following the song takes at once. A longer one,
 /// after a seek or a return to the song, glides there.
 const PLAIN_STEP: f32 = 2.;
@@ -387,12 +384,9 @@ pub(crate) struct Aside {
     put: Option<(usize, Pixels)>,
     /// When the verses were last followed, which tells a sheet that was off screen for a while.
     drawn: std::time::Instant,
-    /// How far the reader scrolled a plain sheet away from where the song puts it, which it
-    /// keeps while it goes on scrolling at the song's pace.
-    plain_shift: Pixels,
-    /// Where a plain sheet scrolling with the song stood last frame, so a move between frames
-    /// tells the reader's scroll apart from the sheet's own.
-    plain_at: Option<Pixels>,
+    /// Whether a plain sheet scrolling with the song has been laid out since it last started
+    /// following, since its reach is only known once it has.
+    plain_laid: bool,
     context_menu: Option<ContextMenuState>,
     /// [wisp] 歌词版本菜单打开的位置。
     version_menu: Option<Point<Pixels>>,
@@ -595,8 +589,7 @@ impl Aside {
             sheet_lines: None,
             put: None,
             drawn: std::time::Instant::now(),
-            plain_shift: Pixels::ZERO,
-            plain_at: None,
+            plain_laid: false,
             context_menu: None,
             version_menu: None,
             track_menu: ItemMenu::new(playlist_scrollbar, cx),

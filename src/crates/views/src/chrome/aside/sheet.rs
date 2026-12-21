@@ -608,7 +608,6 @@ fn sheet_moving(&self, window: &Window, cx: &App) -> bool {
         || (animations && self.break_cut.is_some())
         || self.unlaid
         || parallax
-        || self.plain_at.is_some()
 }
 
 }
@@ -647,8 +646,6 @@ pub(super) struct StillKey {
     nudges: u64,
     bottom: (Pixels, Pixels),
     parallax: (f32, f32),
-    plain_at: Option<Pixels>,
-    plain_shift: Pixels,
 }
 
 impl Aside {
@@ -757,8 +754,6 @@ impl Aside {
             nudges: self.nudges,
             bottom: (self.bottom(cx), self.bar_clearance),
             parallax: (self.parallax_x.position, self.parallax_y.position),
-            plain_at: self.plain_at,
-            plain_shift: self.plain_shift,
         }
     }
 }
@@ -1977,13 +1972,12 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
         self.rested = None;
         self.followed = None;
         self.nudged = None;
-        self.plain_shift = Pixels::ZERO;
-        self.plain_at = None;
+        self.plain_laid = false;
     }
 
     /// Scrolls a plain sheet along with the song, so its end comes into view `PLAIN_TAIL` before
-    /// the song ends. A reader who scrolls it moves it off that place, and it goes on at the same
-    /// pace from where they left it until the follow button brings it back.
+    /// the song ends. A reader who scrolls it stops it where they left it until the follow button
+    /// brings it back.
     pub(super) fn scroll_plain(
         &mut self,
         position: std::time::Duration,
@@ -1992,18 +1986,29 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
         cx: &mut Context<Self>,
     ) {
         let (_, total) = self.playback.read(cx).shown_time(cx);
-        let (nudges, gliding, scroll) = {
+        let (nudges, gliding, scroll, presentation) = {
             let bar = self.verse_bar.read(cx);
-            (bar.nudges(), bar.gliding(), bar.scroll().clone())
+            (
+                bar.nudges(),
+                bar.gliding(),
+                bar.scroll().clone(),
+                bar.presentation().y,
+            )
         };
+        let at = -(scroll.offset().y + presentation);
+        let stirred = std::mem::replace(&mut self.nudges, nudges) != nudges;
+        if stirred {
+            self.pinned = false;
+        }
+        if !self.pinned {
+            return;
+        }
         // A new sheet is laid out only after this frame, so its reach is read again on the next.
-        if self.plain_at.is_none() {
+        if !std::mem::replace(&mut self.plain_laid, true) {
             window.request_animation_frame();
         }
         let reach = scroll.max_offset().y;
         if reach <= Pixels::ZERO || total.is_zero() {
-            self.nudges = nudges;
-            self.plain_at = Some(Pixels::ZERO);
             return;
         }
         let span = total.saturating_sub(PLAIN_TAIL);
@@ -2014,34 +2019,17 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
         if singing && along < 1. {
             self.keep_moving(window, cx);
         }
-        let at = -scroll.offset().y;
-        let due = reach * along;
-        let stirred = self.nudges != nudges;
-        self.nudges = nudges;
-        // A wheel glide goes on moving the sheet for a while after the last nudge.
-        let moved = !self.pinned
-            && (gliding
-                || self
-                    .plain_at
-                    .is_some_and(|was| f32::from(at - was).abs() > PLAIN_REST));
-        if stirred || moved {
-            self.pinned = false;
-            self.plain_shift = at - due;
-            self.plain_at = Some(at);
-            return;
-        }
-        let goal = snapped((due + self.plain_shift).clamp(Pixels::ZERO, reach), window);
+        let goal = (reach * along).clamp(Pixels::ZERO, reach);
         let gap = f32::from(goal - at).abs();
-        let glide = self.pinned
-            && gap > PLAIN_STEP
+        // A glide under way keeps chasing the moving goal rather than being cut short by a step.
+        let glide = (gliding || gap > PLAIN_STEP)
             && px(gap) < scroll.bounds().size.height
             && !cx.reduce_motion();
         self.verse_bar.update(cx, |bar, _| match glide {
             true => bar.aim(-goal, window),
-            false if gap > 0. => bar.place(-goal),
+            false if gap > 0. => bar.place_fine(-goal, window),
             false => {}
         });
-        self.plain_at = Some(goal);
     }
 
     /// Seeks to a verse and holds the panel on the row it was asked for. The
