@@ -10,7 +10,7 @@ name: Release
 # 发布链路：cargo build-installer（xtask：release 构建 --locked + makensis）
 #          → node scripts/publish-cnb.mjs（安装包传 CNB Release 附件，带 sha256 + minisign 签名的
 #            update-gpui.json 推到更新仓库 main）。
-# 同一条流水线还会在本仓库建 GitHub Release（安装包；本仓库是私有的，只有仓库成员能下载）。
+# 同一条流水线还会在本仓库建 GitHub Release（安装包）。
 # 保留策略：GitHub 保留全部历史 Release 与 tag，不再清理旧版本；
 # CNB 更新仓库由 scripts/publish-cnb.mjs 只保留最新一版 Release 和 tag。
 #
@@ -177,7 +177,7 @@ jobs:
       - name: Build release notes
         run: node scripts/release-notes.mjs "$GITHUB_REF_NAME" release-notes.md
 
-      # GitHub Release（私有仓库）：安装包。更新说明取 .github/workflows/CHANGELOG.md 的版本段落；
+      # GitHub Release：安装包。更新说明取 .github/workflows/CHANGELOG.md 的版本段落；
       # tag 重推/重跑时覆盖附件。
       - name: Publish GitHub release
         env:
