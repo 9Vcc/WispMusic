@@ -9,8 +9,8 @@ use gpui::{
 use i18n::t;
 use state::{Outcome, PageWidth, SYSTEM_FONT, Toasts};
 use ui::{
-    ActiveTheme as _, Button, Look, MAX_FONT, MAX_TRANSPARENCY, MIN_FONT, MenuItem, OptionCard,
-    Picker, Rounding, RowSize, Scrubber, Theme, ThemeKind,
+    ActiveTheme as _, Button, Look, MAX_FONT, MAX_SCALE, MAX_TRANSPARENCY, MIN_FONT, MIN_SCALE,
+    MenuItem, OptionCard, Picker, Rounding, RowSize, SCALE_STEP, Scrubber, Theme, ThemeKind,
 };
 
 use super::rows::{Announced as _, chip, grid, segmented};
@@ -40,6 +40,7 @@ impl SettingsView {
             Group::new("settings-corners", "icons/maximize.svg").cards(Slot::Corners),
             Group::new("settings-page-width", "icons/columns-3.svg").cards(Slot::PageWidth),
             Group::new("settings-group-text", "icons/text-select.svg").rows([
+                Slot::Scale,
                 Slot::Typeface,
                 Slot::Font,
                 Slot::RowSize,
@@ -279,6 +280,40 @@ impl SettingsView {
         }));
 
         self.row(title, control.into_any_element())
+    }
+
+    /// How large the whole interface draws, stepped by a tenth of the display's own scale.
+    pub(super) fn scale_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let scale = self.settings.read(cx).interface_scale();
+        let step = move |id: &'static str, label: &'static str, name: &'static str, delta: f32| {
+            let wanted = (scale + delta).clamp(MIN_SCALE, MAX_SCALE);
+
+            Button::new(id)
+                .label(label)
+                .name(i18n::lookup(name, None))
+                .small()
+                .outline()
+                .disabled(wanted == scale)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.settings
+                        .update(cx, |settings, cx| settings.set_interface_scale(wanted, cx));
+                    window.set_zoom(this.settings.read(cx).interface_scale(), cx);
+                    cx.notify();
+                }))
+        };
+
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(step("scale-smaller", "−", "settings-scale-smaller", -SCALE_STEP))
+            .child(ui::spoken(
+                "settings-scale-value",
+                t!("settings-scale-value", value = (scale * 100.).round() as i64),
+            ))
+            .child(step("scale-larger", "+", "settings-scale-larger", SCALE_STEP));
+
+        self.row(t!("settings-scale"), actions.into_any_element())
     }
 
     pub(super) fn font_row(&self, cx: &mut Context<Self>) -> AnyElement {

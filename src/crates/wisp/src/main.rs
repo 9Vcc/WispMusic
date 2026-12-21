@@ -376,6 +376,13 @@ fn open_window(cx: &mut App, splash: bool) {
     let settings = Wisp::global(cx).settings.read(cx);
     let saver = settings.saver();
     let frame_cap = settings.frame_cap();
+    #[cfg(target_os = "macos")]
+    let traffic_lights = {
+        // AppKit places the buttons in screen points before the window takes its zoom.
+        let zoom = settings.interface_scale();
+        views::traffic_lights(settings, cx.theme().metrics.title_bar, zoom).map(|side| side * zoom)
+    };
+    #[cfg(not(target_os = "macos"))]
     let traffic_lights = gpui::point(px(9.), px(9.));
     let look = settings.look();
     // A background image covers the window, so it opens opaque to the desktop.
@@ -406,6 +413,7 @@ fn open_window(cx: &mut App, splash: bool) {
         },
         move |window, cx| {
             window.set_rem_size(cx.theme().font_size);
+            window.set_zoom(Wisp::global(cx).settings.read(cx).interface_scale(), cx);
             #[cfg(target_os = "windows")]
             set_corner_preference(
                 window,
