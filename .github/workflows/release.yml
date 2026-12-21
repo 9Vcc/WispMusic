@@ -1,11 +1,15 @@
 name: Release
 
-# 推 v* 标签触发：在 GitHub runner 上构建 Windows 安装包，再发到 CNB 更新仓库。
-# 发布链路：cargo build-installer（xtask：release 构建 + makensis）
-#          → node scripts/publish-cnb.mjs（安装包传 CNB Release 附件，带 sha256 + minisign 签名的
-#            update-gpui.json 推到更新仓库 main）。
+# 推 v*.*.*（可带 -预发布后缀）标签触发，或在 Actions 页面手动运行并填写 release_tag，
+# 把已有标签派发到它自己的 tag 上下文里重跑整条发布流水线；release_tag 留空时只构建所选
+# ref（不发布），供验证流水线。流水线分三段：
+#   build（校验标签与版本、Cargo.lock，release 构建 + NSIS 安装包，上传 artifact）
+#   → publish（GitHub Release + CNB 更新仓库 update-gpui.json / update.json）。
 # 本机也能用同一条脚本发布（CNB_TOKEN=xxx node scripts/publish-cnb.mjs）。
 #
+# 发布链路：cargo build-installer（xtask：release 构建 --locked + makensis）
+#          → node scripts/publish-cnb.mjs（安装包传 CNB Release 附件，带 sha256 + minisign 签名的
+#            update-gpui.json 推到更新仓库 main）。
 # 同一条流水线还会在本仓库建 GitHub Release（安装包；本仓库是私有的，只有仓库成员能下载）。
 # 保留策略：GitHub 保留全部历史 Release 与 tag，不再清理旧版本；
 # CNB 更新仓库由 scripts/publish-cnb.mjs 只保留最新一版 Release 和 tag。
@@ -16,59 +20,183 @@ name: Release
 #   secrets.TAURI_PASSWORD    Tauri 更新私钥密码
 #   secrets.WISP_ED25519_PRIVATE_KEY  自有 Ed25519 更新私钥（0.2.10 起签名主力，PKCS8 DER base64）
 #   vars.CNB_REPO            更新仓库（group/repo，须与客户端端点一致）
+# 发布密钥只在 publish job 中注入；该 job 位于名为 release 的 environment（deployment: false，
+# 不写部署历史），可在该 environment 上再加必需审批。
 on:
   push:
     tags:
-      - "v*"
+      - "v*.*.*"
+      - "v*.*.*-*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "已有 tag 名（如 v0.2.21）；留空则只构建所选 ref，不发布"
+        type: string
+        default: ""
 
-# 同一个 tag 只允许一条流水线在跑：tag 被反复重推时避免并发抢建 Release / 并发推清单。
+permissions:
+  contents: read
+
+# 同一个 tag 只允许一条流水线在跑，且不取消进行中的发布：tag 重推时排队，
+# 避免取消掉已经更新了 CNB 清单或 GitHub Release 的半截发布。
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: true
+  group: release-${{ inputs.release_tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
-  release:
-    runs-on: windows-latest
-
-    # gh release create/upload 需要写权限（用内置 GITHUB_TOKEN）。
+  dispatch:
+    name: Dispatch release on its tag
+    if: inputs.release_tag != '' && github.ref_type != 'tag'
+    runs-on: ubuntu-24.04
     permissions:
-      contents: write
-
+      actions: write
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@1.100.0
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-
-      - name: Ensure NSIS
-        shell: pwsh
+      - name: Dispatch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
-            choco install nsis -y --no-progress
+          gh workflow run release.yml --ref "refs/tags/$RELEASE_TAG"
+          echo "Release $RELEASE_TAG dispatched in its tag context." >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build installer
+    # 手动填了 release_tag 时只跑 dispatch job；其余情况（tag 触发或留空手动构建）都构建。
+    if: inputs.release_tag == '' || github.ref_type == 'tag'
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+
+      # tag 必须与根 Cargo.toml 版本一致：错标签在安装工具链之前就失败，不浪费一次完整构建。
+      - name: Check release tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          [[ -n "$version" ]] || { echo "::error::Cargo.toml has no version"; exit 1; }
+          [[ "$GITHUB_REF_NAME" == "v$version" ]] || {
+            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version v$version"
+            exit 1
           }
+
+      # 发布编译器取 rust-toolchain.toml 声明的版本，版本号只维护一处。
+      - name: Read the toolchain version
+        id: toolchain
+        shell: bash
+        run: |
+          version="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+          [[ -n "$version" ]] || { echo "::error::rust-toolchain.toml names no channel"; exit 1; }
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+        id: rust
+        with:
+          toolchain: ${{ steps.toolchain.outputs.version }}
+      - name: Use the release toolchain for later steps
+        shell: bash
+        env:
+          TOOLCHAIN: ${{ steps.rust.outputs.name }}
+        run: echo "RUSTUP_TOOLCHAIN=${TOOLCHAIN}" >> "$GITHUB_ENV"
+
+      # 构建带 --locked：锁文件与 Cargo.toml 不一致时在这里先失败，而不是 CI 临时改写 Cargo.lock。
+      - name: Check Cargo.lock
+        shell: bash
+        run: cargo metadata --locked --format-version 1 > /dev/null
+
+      - name: Install NSIS
+        shell: pwsh
+        run: choco install nsis --version=3.11 --allow-downgrade --yes --no-progress
 
       # 客户端把更新清单地址编译进 exe：这里必须与 vars.CNB_REPO 指向同一个更新仓库。
       - name: Pin the update endpoint
         shell: pwsh
+        env:
+          CNB_REPO: ${{ vars.CNB_REPO }}
         run: |
           if (-not $env:CNB_REPO) { throw "缺少 vars.CNB_REPO，无法确定更新仓库" }
           "WISP_UPDATE_ENDPOINT=https://cnb.cool/$env:CNB_REPO/-/git/raw/main/update-gpui.json" |
             Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-        env:
-          CNB_REPO: ${{ vars.CNB_REPO }}
 
       - name: Build installer
         run: cargo build-installer
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: installer
+          path: target/installer/*-setup.exe
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    name: Publish release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: release
+      deployment: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Setup node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.1"
+          package-manager-cache: false
+
+      # 发布前再核对一次标签与版本：GitHub Release 先于 CNB 发布，错标签不能先建 Release。
+      - name: Check release tag
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          [[ -n "$version" ]] || { echo "::error::Cargo.toml has no version"; exit 1; }
+          [[ "$GITHUB_REF_NAME" == "v$version" ]] || {
+            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version v$version"
+            exit 1
+          }
+
+      - name: Download installer
+        uses: actions/download-artifact@v8
+        with:
+          name: installer
+          path: target/installer
+
+      - name: Build release notes
+        run: node scripts/release-notes.mjs "$GITHUB_REF_NAME" release-notes.md
+
+      # GitHub Release（私有仓库）：安装包。更新说明取 .github/workflows/CHANGELOG.md 的版本段落；
+      # tag 重推/重跑时覆盖附件。
+      - name: Publish GitHub release
         env:
-          WISP_UPDATE_ENDPOINT: https://cnb.cool/${{ vars.CNB_REPO }}/-/git/raw/main/update-gpui.json
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          assets=(target/installer/*-setup.exe)
+          if [[ ${#assets[@]} -eq 0 || ! -f "${assets[0]}" ]]; then
+            echo "::error::缺少发布产物：target/installer/*-setup.exe"
+            exit 1
+          fi
+          asset="${assets[0]}"
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release edit "$TAG_NAME" --notes-file release-notes.md
+            gh release upload "$TAG_NAME" "$asset" --clobber
+          else
+            gh release create "$TAG_NAME" --title "WispMusic $TAG_NAME" --notes-file release-notes.md "$asset"
+          fi
 
       - name: Publish updater to CNB
         run: node scripts/publish-cnb.mjs
@@ -79,29 +207,3 @@ jobs:
           TAURI_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY || secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_PASSWORD: ${{ secrets.TAURI_PASSWORD || secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           WISP_ED25519_PRIVATE_KEY: ${{ secrets.WISP_ED25519_PRIVATE_KEY }}
-
-      # GitHub Release（私有仓库）：安装包。
-      # 更新说明取 .github/workflows/CHANGELOG.md 的版本段落；tag 重推时覆盖附件。
-      - name: Publish GitHub release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.ref_name }}
-        run: |
-          node --input-type=module -e "const m = await import('./scripts/changelog-notes.mjs'); const fs = await import('node:fs/promises'); const notes = await m.readChangelogNotes('.github/workflows/CHANGELOG.md', process.env.TAG_NAME); await fs.writeFile('release-notes.md', notes || '（未提供更新说明，见 .github/workflows/CHANGELOG.md）', 'utf8');"
-
-          $asset = Get-Item target/installer/*-setup.exe | Select-Object -First 1
-          if (-not $asset) { throw "缺少发布产物：target/installer/*-setup.exe" }
-          $assets = @("target/installer/$($asset.Name)")
-          foreach ($f in $assets) {
-            if (-not (Test-Path $f)) { throw "缺少发布产物：$f" }
-          }
-
-          gh release view $env:TAG_NAME *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release edit $env:TAG_NAME --notes-file release-notes.md
-            gh release upload $env:TAG_NAME @assets --clobber
-          } else {
-            gh release create $env:TAG_NAME --title "WispMusic $env:TAG_NAME" --notes-file release-notes.md @assets
-          }
-          if ($LASTEXITCODE -ne 0) { throw "GitHub Release 发布失败" }

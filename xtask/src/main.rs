@@ -27,8 +27,8 @@ fn package() {
     let version = read_version(&root.join("Cargo.toml"));
     let version4 = version4(&version);
 
-    println!("[1/4] cargo build --release");
-    run(&root, &cargo(), &["build", "--release"]);
+    println!("[1/4] cargo build --release --locked");
+    run(&root, &cargo(), &["build", "--release", "--locked"]);
 
     let exe = root.join("target").join("release").join(APP_EXE);
     assert!(exe.is_file(), "missing release binary: {}", exe.display());

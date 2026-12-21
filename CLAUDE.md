@@ -151,7 +151,7 @@ cargo build-installer
 - `.github/workflows/CHANGELOG.md` 是用户可见发布说明的来源。
 - 发布前把 `## 未发布` 改成 `## vX.Y.Z`；每条一句话，只写用户可感知行为。已发布段落保持冻结。
 - 版本号以根 `Cargo.toml` 为准；`Cargo.lock`、NSIS 兜底版本与更新日志必须一致。
-- 推送 `v*` tag 触发 `.github/workflows/release.yml`：构建安装包、发布 CNB updater、创建 GitHub Release 并清理旧版本。
+- 推送 `v*.*.*`（可带 `-` 预发布后缀）tag 触发 `.github/workflows/release.yml`：预检标签与 `Cargo.lock` → 构建安装包 → 发布 GitHub Release 与 CNB updater 并清理旧版本。也可在 Actions 页面手动运行并填 `release_tag` 重跑已有 tag；留空则只构建所选 ref、不发布。发布密钥只注入 `release` environment 的 publish job。
 - CI 不运行 check/test/clippy/fmt，打 tag 前必须本地完成必要检查。
 - 不得移动已发布 tag。移动本地 tag、推送、发布与破坏性清理都需要用户明确授权。
 
