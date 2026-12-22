@@ -53,6 +53,9 @@ use crate::{
 const SHELL_ZOOM: f32 = 0.03;
 /// How close the opening zoom comes to its end before it counts as landed.
 const SHELL_ZOOM_REST: f32 = 1e-3;
+/// The most a fading layer shows of itself. It still lands every pixel whole yet keeps the layer
+/// a backdrop root, which a layer at full opacity is not.
+const NEARLY_WHOLE: f32 = 0.9999;
 /// The paint layer toasts take. Dialogs paint at 0 and menus at 1, so a toast shows over an
 /// open dialog and a menu opened after it still shows over the toast.
 const TOAST_LAYER: usize = 1;
@@ -1634,7 +1637,9 @@ impl Render for Root {
                     .when(hidden > 0. && dissolving, |this| {
                         this.opacity(stacked(hidden, parted.background.a))
                     })
-                    .when(zooming > 0., |this| this.opacity(1. - zooming).occlude())
+                    .when(zooming > 0., |this| {
+                        this.layer_opacity(1. - zooming).occlude()
+                    })
                     .when_some(zoom, |this, zoom| this.layer_scale(zoom))
                     .child(shell),
             )
@@ -1652,7 +1657,10 @@ impl Render for Root {
                         .opacity(hidden),
                 )
             })
-            // The fullscreen player fades out over the workspace it gives way to.
+            // The fullscreen player fades out over the workspace it gives way to, as one layer
+            // that keeps the visualizer's band blurring at full strength until it is gone. The
+            // layer stays just short of whole from its first frame, so the band never blurs the
+            // workspace under it.
             // Its cover draws above the fade and flies down onto the player bar's.
             .when_some(left, |this, left| {
                 this.child(
@@ -1662,10 +1670,13 @@ impl Render for Root {
                         .right_0()
                         .bottom_0()
                         .top(-bar)
-                        .opacity(match grounded {
-                            true => hidden,
-                            false => left * left,
-                        })
+                        .layer_opacity(
+                            match grounded {
+                                true => hidden,
+                                false => left * left,
+                            }
+                            .min(NEARLY_WHOLE),
+                        )
                         .child(parting(
                             &parted,
                             bar,
