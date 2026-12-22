@@ -11,7 +11,9 @@ use gpui::{
     MouseUpEvent, Pixels, Point, Render, ScrollEvent, SharedString, SpringConfig, SpringState,
     Subscription, Task, TextShadow, AnimationExt as _,
 };
-use gpui::{Div, ElementId, Window, anchored, canvas, deferred, div, phi, point, px, svg};
+use gpui::{
+    Div, ElementId, EntityId, Window, anchored, canvas, deferred, div, phi, point, px, svg,
+};
 use i18n::t;
 use input::{ToggleLyrics, ToggleQueue, ToggleWindowFullscreen, WORKSPACE_CONTEXT};
 use router::{Destination, back, navigate};
@@ -71,6 +73,10 @@ const DECK_FLIGHT: &str = "fullscreen-deck";
 /// The space between the pill and the leave button in the corner, and between the transport and
 /// the volume where the volume follows it.
 const CORNER_GAP: f32 = 8.;
+/// The share of the idle spring over which the corner's leave button fades while the pill stays
+/// up. The room it stands in closes over the rest, so the pill only glides into the corner once
+/// the button is gone.
+const LEAVE_FADE: f32 = 0.5;
 /// A closed panel fading out, a little quicker than one comes in.
 const PANEL_LEAVE: SpringConfig = ui::spring(0.24, 0.);
 /// How far the page's foot lifts the row along the bottom, which puts it level with the
@@ -196,6 +202,10 @@ pub struct FullscreenView {
     /// How wide the corner drew with everything in it, measured a frame ago. Below `Room::Wide`
     /// the seek bar shares the corner's row and ends this far from it.
     corner_width: Rc<Cell<Pixels>>,
+    /// How wide the corner's leave button stands with whatever shares its row, measured as it
+    /// last drew. The room the corner keeps for it opens and closes from there as it wakes and
+    /// sleeps, so the pill glides into the corner after it instead of jumping there.
+    leave_width: Rc<Cell<Pixels>>,
     /// The speaker button that moves playback between output devices.
     output: Entity<OutputPicker>,
 }
@@ -343,6 +353,7 @@ impl FullscreenView {
             meta_bounds: Rc::new(Cell::new(Bounds::default())),
             dock_natural: Rc::new(Cell::new(Pixels::ZERO)),
             corner_width: Rc::new(Cell::new(Pixels::ZERO)),
+            leave_width: Rc::default(),
             output,
         }
     }
@@ -2678,6 +2689,7 @@ impl FullscreenView {
     fn corner(
         &self,
         hide: f32,
+        idle: f32,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -2687,7 +2699,6 @@ impl FullscreenView {
         let drop = PlayerBar::fullscreen_drop(window, cx);
         let narrow = !Room::of(window.viewport_size().width).fits(Room::Wide);
         let width = self.corner_width.clone();
-        let swap = cx.try_global::<ShellSwap>().copied().unwrap_or_default();
 
         div()
             .id("fullscreen-corner")
@@ -2698,7 +2709,6 @@ impl FullscreenView {
             .h(snapped(theme.metrics.player_bar, window))
             .flex()
             .items_center()
-            .gap(px(CORNER_GAP))
             .on_hover(cx.listener(|this, hovering: &bool, _, cx| {
                 this.over_leave = *hovering;
                 cx.notify();
@@ -2718,33 +2728,90 @@ impl FullscreenView {
             // Below `Room::Wide` the transport row has no end to hold the volume, so it
             // stands here with the pill.
             .when(narrow && hide < 1., |this| {
-                this.child(sunk(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(play_mode(&self.playback, false, frosted, cx))
-                        .child(self.sound(cx)),
-                    hide,
-                ))
+                this.child(
+                    sunk(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(play_mode(&self.playback, false, frosted, cx))
+                            .child(self.sound(cx)),
+                        hide,
+                    )
+                    .mr(px(CORNER_GAP)),
+                )
             })
             .when(hide < 1., |this| {
                 this.child(sunk(div().child(self.pill(cx)), hide))
             })
-            .when(hide < 1., |this| {
-                let leave = Button::new("leave-fullscreen")
-                    .ghost()
-                    .when(frosted, Button::frosted)
-                    .small()
-                    .icon("icons/minimize.svg")
-                    .tooltip_above("player-fullscreen-leave")
-                    .on_click(|_, _, cx| back(cx));
-                let leave = match swap {
-                    ShellSwap::Opening => deferred(leave).into_any_element(),
-                    ShellSwap::Closing => leave.invisible().into_any_element(),
-                    ShellSwap::Settled => leave.into_any_element(),
-                };
-                this.child(sunk(div().child(leave), hide))
+            .child(self.corner_leave(hide, idle, cx))
+    }
+
+    /// The corner's leave button inside the room the corner keeps for it. A pill that sinks
+    /// with the controls (`hide` above 0) keeps the room open, so the pill and the button only
+    /// slide down and back up where they stand. A pill that stays up glides into the corner
+    /// once the button is gone instead of jumping there: the button fades out first and the
+    /// room closes after it, and waking runs the other way. The button hangs off the right edge
+    /// of that room, which never moves, and keeps its own size whatever the room does: its row
+    /// is measured as it draws and the room follows it a frame later. Until it has been
+    /// measured once the room is simply what the row asks for.
+    fn corner_leave(&self, hide: f32, idle: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let measured = self.leave_width.get();
+        let known = measured > Pixels::ZERO;
+        let width = self.leave_width.clone();
+        let me = cx.entity_id();
+        let frosted = ambient::shown(cx);
+        let swap = cx.try_global::<ShellSwap>().copied().unwrap_or_default();
+        let (fade, open) = match hide > 0. {
+            true => (idle, 1.),
+            false => (
+                (idle / LEAVE_FADE).clamp(0., 1.),
+                ((1. - idle) / (1. - LEAVE_FADE)).clamp(0., 1.),
+            ),
+        };
+        let leave = Button::new("leave-fullscreen")
+            .ghost()
+            .when(frosted, Button::frosted)
+            .small()
+            .icon("icons/minimize.svg")
+            .tooltip_above("player-fullscreen-leave")
+            .on_click(|_, _, cx| back(cx));
+        let leave = match swap {
+            ShellSwap::Opening => deferred(leave).into_any_element(),
+            ShellSwap::Closing => leave.invisible().into_any_element(),
+            ShellSwap::Settled => leave.into_any_element(),
+        };
+        let leave = div()
+            .relative()
+            .top(px(SINK) * fade)
+            .opacity(1. - fade)
+            .child(leave);
+
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_end()
+            .relative()
+            .h_full()
+            .ml(px(CORNER_GAP) * open)
+            .when(known, |this| this.w(measured * open))
+            .when(fade < 1., |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .when(known, |this| this.absolute().top_0().bottom_0().right_0())
+                        .child(
+                            canvas(
+                                move |at, window, _| keep(&width, at.size.width, me, window),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .child(leave),
+                )
             })
     }
 }
@@ -3336,7 +3403,7 @@ impl Render for FullscreenView {
                 ))
             })
             .when(!narrow && hide < 1., |this| {
-                this.child(self.corner(hide, window, cx))
+                this.child(self.corner(hide, idle, window, cx))
             })
             .when(!narrow, |this| {
                 this.child(self.output_corner(hide, window, cx))
@@ -3408,6 +3475,19 @@ fn glide<E: Styled>(element: E, offset: Pixels, bleed: Pixels, window: &Window) 
     match offset == grid {
         true => element,
         false => element.layer_translate(point(px(0.), offset - grid)),
+    }
+}
+
+/// Keeps `value` in `cell` and renders `owner` next frame when it moved. The player reads these
+/// cells as it renders, a frame after they were measured, and nothing else would render it again.
+fn keep<T: Copy + PartialEq + 'static>(
+    cell: &Cell<T>,
+    value: T,
+    owner: EntityId,
+    window: &mut Window,
+) {
+    if cell.replace(value) != value {
+        window.on_next_frame(move |_, cx| cx.notify(owner));
     }
 }
 
