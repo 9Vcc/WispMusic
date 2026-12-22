@@ -8,6 +8,10 @@ use crate::snapped;
 const STRIPS: usize = 64;
 /// How steeply the haze rises from the clear edge, as the exponent in `1 - (1 - t)^RISE`.
 const RISE: f32 = 2.5;
+/// How many times lighter the blur under the band's own is, and how many times sooner it reaches
+/// full strength. Mixing only the frame with one wide blur leaves its hard edges showing at partial
+/// strength halfway up the band, so a light blur takes them off first.
+const LIGHT: f32 = 3.;
 
 /// Which side of a veil holds the full blur. The other one is clear.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,11 +31,13 @@ pub fn effects() -> bool {
 /// across `height`, so chrome floating over content stays readable without a hard line where
 /// the treatment stops. It fills its parent, which has to be `height` tall and `relative`.
 ///
-/// The renderer blurs a run of consecutive backdrops once, by the widest radius among them, and
-/// honours each one's opacity, so the strips cost one blur pass a frame. Interleaving anything
-/// between them splits that into a pass each, which lags. With effects off there is no blur to
-/// fade and the band is the plain colour instead. The Blur UI setting never reaches it: a band is
-/// there to keep what floats over it readable, not for the look of it.
+/// The haze is two columns of strips: a light blur that reaches full strength early, and the
+/// band's own blur over it, so what passes under softens before it fades rather than showing its
+/// hard edges through a partial mix. The renderer blurs a run of consecutive backdrops once and
+/// honours each one's opacity, so each column costs one blur pass a frame. Interleaving anything
+/// between the strips of a column splits it into a pass each, which lags. With effects off there
+/// is no blur to fade and the band is the plain colour instead. The Blur UI setting never reaches
+/// it: a band is there to keep what floats over it readable, not for the look of it.
 ///
 /// The two corners along `edge` round the band so it stops at a window or sheet curve.
 pub fn veil(
@@ -74,35 +80,46 @@ pub fn veil(
         VeilEdge::Top => 0,
         VeilEdge::Bottom => edges.len() - 2,
     };
-    let strips = edges
-        .windows(2)
-        .enumerate()
-        .filter_map(move |(slice, span)| {
-            let cut = span[1] - span[0];
-            let across = (span[0] + cut / 2.) / height;
-            let held = match edge {
-                VeilEdge::Top => 1. - across,
-                VeilEdge::Bottom => across,
-            };
-            (cut > Pixels::ZERO).then(|| {
-                div()
-                    .flex_none()
-                    .w_full()
-                    .h(cut)
-                    .when(slice == rounded, round)
-                    .opacity(1. - (1. - held).powf(RISE))
-                    .backdrop_blur(blur)
+    let strength = |held: f32| {
+        let held = held.clamp(0., 1.);
+        1. - (1. - held).powf(RISE)
+    };
+    let column = |blur: Pixels, strength: &dyn Fn(f32) -> f32| {
+        let strips = edges
+            .windows(2)
+            .enumerate()
+            .filter_map(|(slice, span)| {
+                let cut = span[1] - span[0];
+                let across = (span[0] + cut / 2.) / height;
+                let held = match edge {
+                    VeilEdge::Top => 1. - across,
+                    VeilEdge::Bottom => across,
+                };
+                (cut > Pixels::ZERO).then(|| {
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .h(cut)
+                        .when(slice == rounded, round)
+                        .opacity(strength(held))
+                        .backdrop_blur(blur)
+                })
             })
-        })
-        .collect::<Vec<_>>();
+            .collect::<Vec<_>>();
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .children(strips)
+    };
 
     match effects() {
         true => div()
             .absolute()
             .inset_0()
-            .flex()
-            .flex_col()
-            .children(strips),
+            .child(column(blur / LIGHT, &|held| strength(held * LIGHT)))
+            .child(column(blur, &strength)),
         false => div().absolute().inset_0().map(round).bg(background),
     }
 }
