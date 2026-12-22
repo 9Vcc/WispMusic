@@ -29,6 +29,7 @@ mod menu;
 mod metrics;
 mod modal;
 pub mod motion;
+mod notch;
 mod notice;
 mod option_card;
 mod otp;
@@ -124,6 +125,7 @@ pub use motion::{
     smoothstep,
     Pressing, Veiled, entrance_span, glow_fill, glowing, growing, growing_with, mix, paced, spring,
 };
+pub use notch::{Notches, notch_travel};
 pub use notice::Notice;
 pub use option_card::OptionCard;
 pub use otp::{OtpInput, OtpSlots};
