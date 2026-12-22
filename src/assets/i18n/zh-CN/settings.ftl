@@ -393,6 +393,7 @@ settings-lyrics-providers-selected = { $count ->
 settings-lyrics-provider-local = 本地文件
 settings-lyrics-provider-kugou = 酷狗音乐
 settings-lyrics-provider-netease = 网易云音乐
+settings-lyrics-provider-genius = Genius
 settings-romanization-japanese = 日语
 settings-romanization-chinese = 中文
 settings-romanization-korean = 韩语

@@ -118,6 +118,15 @@ pub fn untagged(text: &str) -> String {
         .to_owned()
 }
 
+/// Whether unsynced lyrics say nothing but that the song is instrumental, as an `[Instrumental]`
+/// label alone under an optional LRC header.
+pub fn only_instrumental(text: &str) -> bool {
+    untagged(text)
+        .trim_matches(['[', ']', '(', ')'])
+        .trim()
+        .eq_ignore_ascii_case("instrumental")
+}
+
 /// Whether a line is one ID tag of an LRC header, such as `[ar: Artist]`.
 fn header(line: &str) -> bool {
     let Some(tag) = line

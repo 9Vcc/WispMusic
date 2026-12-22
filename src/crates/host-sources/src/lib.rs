@@ -3,6 +3,7 @@
 //! The modules keep their service-specific endpoints private; the app only depends on the
 //! neutral registry and the unblock configuration.
 
+mod genius;
 mod lyrics_a;
 mod lyrics_b;
 mod unblock;
@@ -18,6 +19,7 @@ pub fn lyrics_sources() -> Vec<Arc<dyn LyricsProvider>> {
     vec![
         Arc::new(lyrics_a::SourceA::new()),
         Arc::new(lyrics_b::SourceB::new()),
+        Arc::new(genius::Genius::new()),
     ]
 }
 

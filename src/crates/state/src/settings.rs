@@ -363,10 +363,10 @@ pub const FAN_BLUR_MAX: f32 = 4.;
 pub const FAN_SCROLL_MS_MIN: f32 = 200.;
 pub const FAN_SCROLL_MS_MAX: f32 = 900.;
 /// Every lyrics source Wisp knows by the name its provider reports, in the order a fresh
-/// install prefers them. Only the three Wisp ships remain: the vendored sources for the
-/// services Wisp no longer streams cannot answer, and a source that is offered but never
+/// install prefers them. Only the sources Wisp actually ships remain: the vendored sources for
+/// the services Wisp no longer streams cannot answer, and a source that is offered but never
 /// answers only slows every lookup down.
-pub const LYRICS_SOURCES: [&str; 3] = [LOCAL, "Kugou", "NetEase"];
+pub const LYRICS_SOURCES: [&str; 4] = [LOCAL, "Kugou", "NetEase", "Genius"];
 
 /// [wisp] 唯一流媒体 provider 的 slug。
 const NETEASE: &str = "netease";
@@ -866,7 +866,8 @@ impl Default for Values {
             playback_speed: 1.0,
             lyrics_enabled: true,
             lyrics_provider_priority: lyrics_priority(&[]),
-            // [wisp] 三个源全部默认开启：本地补自有文件，酷狗补中文曲库，网易云给 YRC 逐字。
+            // [wisp] 四个源全部默认开启：本地补自有文件，酷狗补中文曲库，网易云给 YRC 逐字，
+            // Genius 补英文无时间轴歌词。
             lyrics_providers: LYRICS_SOURCES
                 .iter()
                 .map(|name| (*name).to_owned())
@@ -4314,7 +4315,7 @@ mod tests {
         let mut values: Values = serde_json::from_str("{}").unwrap();
         assert_eq!(
             values.lyrics_provider_priority,
-            [LOCAL, "Kugou", "NetEase"].map(str::to_owned)
+            [LOCAL, "Kugou", "NetEase", "Genius"].map(str::to_owned)
         );
         assert_eq!(
             lyrics_priority(&values.lyrics_provider_priority),
@@ -4335,7 +4336,7 @@ mod tests {
     fn lyrics_priority_ignores_unknown_and_duplicate_sources_and_appends_missing_ones() {
         let order = lyrics_priority(&["Kugou".into(), "unknown".into(), "Kugou".into()]);
         assert_eq!(order[0], "Kugou");
-        assert_eq!(order.len(), 3);
+        assert_eq!(order.len(), 4);
         assert!(!order.iter().any(|name| name == "unknown"));
         assert_eq!(order.iter().filter(|name| *name == "Kugou").count(), 1);
     }
