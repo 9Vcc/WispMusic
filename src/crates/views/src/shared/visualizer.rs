@@ -257,7 +257,8 @@ pub struct SpectrumLook {
 }
 
 /// The spectrum as a view of its own, so the levels moving redraw it alone. It reads the levels
-/// and how far the spectrum shows from its drive, and the rest from the look its owner sets.
+/// and how far the spectrum shows from its drive, and the rest from the look its owner sets. It
+/// stands on the window's bottom edge, so its bars run on past it.
 pub struct SpectrumView {
     drive: VisualizerDrive,
     look: Option<SpectrumLook>,
@@ -284,6 +285,7 @@ impl Render for SpectrumView {
         };
         div().size_full().child(
             Visualizer::new(self.drive.levels(), look.max)
+                .on_window_edge()
                 .opacity(self.drive.presence())
                 .style_kind(look.style)
                 .colored(look.colored)
