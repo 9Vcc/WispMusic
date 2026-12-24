@@ -4354,11 +4354,13 @@ impl Playback {
         self.refused = Some(Refusal::SignIn);
         self.track = None;
         self.blocked_until = None;
-        let provider = self
-            .session
-            .read(cx)
-            .provider_name()
-            .unwrap_or("this provider");
+        let (provider, authenticated) = {
+            let session = self.session.read(cx);
+            (
+                session.provider_name().unwrap_or("this provider"),
+                session.authenticated(),
+            )
+        };
         self.state = PlaybackState::Failed(format!(
             "{provider} only streams to a signed-in listener; nothing will play until you sign in"
         ));
@@ -4368,12 +4370,15 @@ impl Playback {
                  until you sign in"
             );
         }
-        Toasts::about(
-            Outcome::Failed,
-            "toast-sign-in-to-play",
-            provider.to_owned(),
-            cx,
-        );
+        // An expired signed-in session gets the session-invalidated toast from Session.
+        if !authenticated {
+            Toasts::about(
+                Outcome::Failed,
+                "toast-sign-in-to-play",
+                provider.to_owned(),
+                cx,
+            );
+        }
         cx.notify();
     }
 

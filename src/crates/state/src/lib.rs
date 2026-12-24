@@ -306,11 +306,20 @@ pub fn init(
     let settings_for_plugins = settings.clone();
     let event_session = session.clone();
     cx.subscribe(&plugins, move |_, event: &PluginsEvent, cx| {
-        let PluginsEvent::Changed { providers } = event;
-        let providers = providers.clone();
-        event_session.update(cx, |session, cx| {
-            session.reload_providers(providers, cx);
-        });
+        match event {
+            PluginsEvent::Changed { providers } => {
+                let providers = providers.clone();
+                event_session.update(cx, |session, cx| {
+                    session.reload_providers(providers, cx);
+                });
+            }
+            PluginsEvent::AuthRequired { slug } => {
+                let slug = slug.clone();
+                event_session.update(cx, |session, cx| {
+                    session.auth_required(&slug, cx);
+                });
+            }
+        }
         let enabled = event_session.read(cx).provider_slug() == Some("netease");
         settings_for_plugins.update(cx, |settings, cx| settings.set_unblock_enabled(enabled, cx));
     })

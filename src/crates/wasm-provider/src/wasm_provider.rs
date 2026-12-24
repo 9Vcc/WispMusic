@@ -246,35 +246,56 @@ impl WasmClient {
     }
 
     async fn call(&self, op: u32, arg: &str) -> Result<String> {
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        self.worker.submit(
-            false,
-            Work::Call {
-                op,
-                arg: arg.to_owned(),
-                high: false,
-                reply: Box::new(move |result| {
-                    let _ = sender.send(result);
-                }),
-            },
-        )?;
-        receiver.await.context("the provider wasm worker stopped")?
+        self.call_inner(op, arg, false, true).await
     }
 
     async fn call_high(&self, op: u32, arg: &str) -> Result<String> {
+        self.call_inner(op, arg, true, true).await
+    }
+
+    /// `watch` is false for the profile check `restore` makes, which has its own invalid-session
+    /// fallback and must not race the runtime auth watcher.
+    async fn call_inner(&self, op: u32, arg: &str, high: bool, watch: bool) -> Result<String> {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         self.worker.submit(
-            true,
+            high,
             Work::Call {
                 op,
                 arg: arg.to_owned(),
-                high: true,
+                high,
                 reply: Box::new(move |result| {
                     let _ = sender.send(result);
                 }),
             },
         )?;
-        receiver.await.context("the provider wasm worker stopped")?
+        let reply = receiver.await.context("the provider wasm worker stopped")?;
+        if watch {
+            self.note_reply(&reply);
+        }
+        reply
+    }
+
+    async fn profile_for_restore(&self) -> Result<UserProfile> {
+        let reply = self
+            .call_inner(wisp_plugin_api::ops::music_api::PROFILE, "{}", false, false)
+            .await?;
+        Ok(parse_reply::<wisp_plugin_api::ProfileReply>(&reply)?
+            .profile
+            .into())
+    }
+
+    /// Marks the plugin's stored sign-in as stale when a normal call answers with Auth, so
+    /// `alive` and the plugin settings page both see it without parsing every large reply.
+    fn note_reply(&self, reply: &Result<String>) {
+        let Ok(reply) = reply else { return };
+        if reply.len() > 2048 || !reply.contains("\"code\"") {
+            return;
+        }
+        let auth = serde_json::from_str::<wisp_plugin_api::PluginError>(reply)
+            .is_ok_and(|error| error.code == wisp_plugin_api::ErrorCode::Auth);
+        if auth {
+            self.plugin.mark_auth_lost();
+        }
     }
 
     async fn sign_in_step(&self, flow: u32, input: &str) -> Result<wisp_plugin_api::SignInStep> {
@@ -318,9 +339,28 @@ fn parse_reply<T: serde::de::DeserializeOwned>(reply: &str) -> Result<T> {
     if value.get("code").is_some() {
         let error: wisp_plugin_api::PluginError =
             serde_json::from_value(value).context("invalid wasm error")?;
-        anyhow::bail!("{}", error.message);
+        return Err(PluginFailure(error).into());
     }
     serde_json::from_value(value).context("invalid wasm payload")
+}
+
+#[derive(Debug)]
+struct PluginFailure(wisp_plugin_api::PluginError);
+
+impl std::fmt::Display for PluginFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.message)
+    }
+}
+
+impl std::error::Error for PluginFailure {}
+
+fn is_auth_failure(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.downcast_ref::<PluginFailure>().is_some_and(|failure| {
+            failure.0.code == wisp_plugin_api::ErrorCode::Auth
+        })
+    })
 }
 
 impl std::fmt::Debug for WasmClient {
@@ -333,6 +373,10 @@ impl std::fmt::Debug for WasmClient {
 
 #[async_trait]
 impl MusicApi for WasmClient {
+    fn alive(&self) -> bool {
+        !self.plugin.needs_sign_in()
+    }
+
     fn share_url(&self, kind: MediaKind, id: &str) -> Option<String> {
         let kind = match kind {
             MediaKind::Track => wisp_plugin_api::MediaKindDto::Track,
@@ -1335,7 +1379,7 @@ impl MusicProvider for WasmProvider {
             return Ok(None);
         };
         self.client.set_cookie(session.trim());
-        let profile = match self.client.profile().await {
+        let profile = match self.client.profile_for_restore().await {
             Ok(profile) => {
                 self.plugin.set_sign_in_required(false);
                 profile
@@ -1552,6 +1596,10 @@ impl Fetch for WasmPlayback {
         music::trouble::blocked(&format!("{error:#}"))
     }
 
+    fn gated(&self, error: &anyhow::Error) -> bool {
+        is_auth_failure(error)
+    }
+
     async fn load(&self, id: &str) -> Result<Loaded> {
         let requested = self.quality.id();
         if let Some(shelf) = &self.shelf
@@ -1575,7 +1623,7 @@ impl Fetch for WasmPlayback {
         let (mut url, mut headers, mut variant) = match self.client.stream_plan(id, requested).await
         {
             Ok(plan) => (plan.url, plan.headers, plan.variant),
-            Err(error) if self.slug == "netease" => {
+            Err(error) if self.slug == "netease" && !is_auth_failure(&error) => {
                 log::info!(
                     "playback: {id} has no plugin stream; trying the built-in unblock chain"
                 );
@@ -1733,6 +1781,26 @@ pub fn health(slug: &str) -> Option<PluginHealth> {
 mod tests {
     use crate::Catalog;
     use std::fs;
+
+    #[test]
+    fn auth_errors_keep_their_code_through_parse_reply() {
+        let error = super::parse_reply::<serde_json::Value>(
+            r#"{"code":"auth","message":"the stored login expired"}"#,
+        )
+        .expect_err("an auth error");
+        assert!(super::is_auth_failure(&error));
+        assert_eq!(error.to_string(), "the stored login expired");
+
+        let error = super::parse_reply::<serde_json::Value>(
+            r#"{"code":"not_found","message":"missing"}"#,
+        )
+        .expect_err("a non-auth error");
+        assert!(!super::is_auth_failure(&error));
+
+        let value: serde_json::Value =
+            super::parse_reply(r#"{"ok":true}"#).expect("a normal payload");
+        assert_eq!(value["ok"], true);
+    }
 
     #[tokio::test]
     async fn a_loaded_stream_survives_a_plugin_swap_and_the_next_track_loads() {

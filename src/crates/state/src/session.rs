@@ -982,6 +982,20 @@ impl Session {
             match error {
                 Some(error) => self.failed(error, cx),
                 None => {
+                    if provider.stored() {
+                        log::warn!("session: {} refused its stored sign-in", provider.name());
+                        let toast = Toast::new(Outcome::Failed, "toast-session-invalidated")
+                            .name(provider.name())
+                            .open("toast-sign-in", Target::ProviderSettings)
+                            .lasting();
+                        Toasts::post(toast, cx);
+                    } else {
+                        log::debug!("session: {} has nothing stored", provider.name());
+                    }
+                    self.client = None;
+                    self.catalog = None;
+                    self.playback = None;
+                    self.login_page = true;
                     self.state = SessionState::SignedOut;
                     cx.notify();
                     cx.emit(SessionEvent::SignedOut);
@@ -1295,6 +1309,65 @@ impl Session {
     fn stored_active(&self) -> bool {
         self.active
             .is_some_and(|index| self.providers[index].stored())
+    }
+
+    /// Drops a stored sign-in the provider has declared invalid. An active account ends on the
+    /// sign-in page with a toast naming the provider; another stored provider keeps the app
+    /// usable in the meantime. A stale cache entry for any other provider is simply forgotten.
+    pub fn auth_required(&mut self, slug: &str, cx: &mut Context<Self>) {
+        let Some(index) = self
+            .providers
+            .iter()
+            .position(|provider| provider.slug() == slug)
+        else {
+            return;
+        };
+        self.sessions.remove(slug);
+        let active = self.active == Some(index)
+            && matches!(self.state, SessionState::SignedIn(_));
+        if !active {
+            if self.providers[index].stored() {
+                log::warn!(
+                    "session: dropping stored sign-in for {} rejected by the provider",
+                    self.providers[index].name()
+                );
+            }
+            self.providers[index].sign_out();
+            cx.notify();
+            return;
+        }
+        if !self.authenticated {
+            // A guest that answers Auth for a signed-in-only op has not lost an account.
+            self.providers[index].sign_out();
+            cx.notify();
+            return;
+        }
+        if !self.providers[index].stored() {
+            // A stale reply from a session already cleared must not raise a second prompt.
+            self.providers[index].sign_out();
+            cx.notify();
+            return;
+        }
+        let name = self.providers[index].name().to_owned();
+        log::warn!("session: the {name} session was invalidated by the provider");
+        // Remove the dead sign-in so it cannot be restored or saved again.
+        self.providers[index].sign_out();
+        self.release(cx);
+        let toast = Toast::new(Outcome::Failed, "toast-session-invalidated")
+            .name(name)
+            .open("toast-sign-in", Target::ProviderSettings)
+            .lasting();
+        Toasts::post(toast, cx);
+        match self.remaining() {
+            Some(next) => {
+                self.active = Some(next);
+                self.restore(cx);
+            }
+            None => {
+                self.login_page = true;
+                cx.notify();
+            }
+        }
     }
 
     /// Tries the stored account again once the network is back, for a run that started without

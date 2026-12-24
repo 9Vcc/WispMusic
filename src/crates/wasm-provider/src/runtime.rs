@@ -507,8 +507,7 @@ pub fn health_for(slug: &str) -> Option<PluginHealth> {
     slots.get(slug)?.upgrade().map(|plugin| plugin.health())
 }
 
-/// Whether the provider's stored account needs the user to sign in again. A runtime failure
-/// does not set this; only a stored session the provider refused does.
+/// Whether the provider's stored account needs the user to sign in again.
 pub fn sign_in_required_for(slug: &str) -> Option<bool> {
     let slots = SHARED.get()?;
     let slots = slots.lock().ok()?;
@@ -516,6 +515,17 @@ pub fn sign_in_required_for(slug: &str) -> Option<bool> {
         .get(slug)?
         .upgrade()
         .map(|plugin| plugin.needs_sign_in())
+}
+
+/// Takes the pending runtime auth-loss flag for `slug`. Restore failures that are not Auth do
+/// not set it, so callers only consume real rejections of a stored sign-in.
+pub fn take_auth_lost_for(slug: &str) -> Option<bool> {
+    let slots = SHARED.get()?;
+    let slots = slots.lock().ok()?;
+    slots
+        .get(slug)?
+        .upgrade()
+        .map(|plugin| plugin.take_auth_lost())
 }
 
 /// The same package slot for every provider incarnation of a slug. A later catalog scan swaps
@@ -607,6 +617,8 @@ pub struct WasmPlugin {
     /// Account-level state: a stored cookie that no longer opens should ask for a sign-in
     /// without touching the package or rolling it back.
     sign_in_required: AtomicBool,
+    /// Set only when a provider call rejects the stored sign-in as expired.
+    auth_lost: AtomicBool,
     /// Interactive calls wait in front of queued background reads, so opening a page does not
     /// sit behind the library's startup sweep.
     high_waiting: AtomicUsize,
@@ -737,6 +749,7 @@ impl WasmPlugin {
             pending: Mutex::new(None),
             reported: Mutex::new(PluginHealth::Active),
             sign_in_required: AtomicBool::new(false),
+            auth_lost: AtomicBool::new(false),
             high_waiting: AtomicUsize::new(0),
         })
     }
@@ -970,10 +983,26 @@ impl WasmPlugin {
 
     pub fn set_sign_in_required(&self, required: bool) {
         self.sign_in_required.store(required, Ordering::Relaxed);
+        if !required {
+            self.auth_lost.store(false, Ordering::Relaxed);
+        }
+    }
+
+    pub fn mark_auth_lost(&self) {
+        self.sign_in_required.store(true, Ordering::Relaxed);
+        self.auth_lost.store(true, Ordering::Relaxed);
     }
 
     pub fn needs_sign_in(&self) -> bool {
         self.sign_in_required.load(Ordering::Relaxed)
+    }
+
+    pub fn take_auth_lost(&self) -> bool {
+        self.auth_lost.swap(false, Ordering::Relaxed)
+    }
+
+    pub fn auth_lost(&self) -> bool {
+        self.auth_lost.load(Ordering::Relaxed)
     }
 
     pub fn manifest(&self) -> &Manifest {
@@ -1440,9 +1469,13 @@ mod tests {
         assert!(!plugin.needs_sign_in());
         plugin.set_sign_in_required(true);
         assert!(plugin.needs_sign_in());
+        assert!(!plugin.auth_lost());
+        plugin.mark_auth_lost();
+        assert!(plugin.auth_lost());
         assert_eq!(plugin.health(), PluginHealth::Active);
         plugin.set_sign_in_required(false);
         assert!(!plugin.needs_sign_in());
+        assert!(!plugin.auth_lost());
     }
 
     #[test]

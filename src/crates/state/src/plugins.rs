@@ -17,6 +17,9 @@ pub enum PluginsEvent {
     Changed {
         providers: Vec<Arc<dyn MusicProvider>>,
     },
+    AuthRequired {
+        slug: String,
+    },
 }
 
 /// The names, sizes and modification times of the files in the plugin folder, so a package or
@@ -92,6 +95,10 @@ impl Plugins {
         wasm_provider::runtime::sign_in_required_for(slug).unwrap_or(false)
     }
 
+    fn take_auth_lost(&self, slug: &str) -> bool {
+        wasm_provider::runtime::take_auth_lost_for(slug).unwrap_or(false)
+    }
+
     /// Watches the runtime health of installed slots and surfaces the automatic transitions
     /// once, in the window, instead of only in the settings row.
     pub fn watch(&mut self, cx: &mut Context<Self>) {
@@ -108,7 +115,11 @@ impl Plugins {
                 let alive = this
                     .update(cx, |this, cx| {
                         let mut alerts = Vec::new();
+                        let mut expired = Vec::new();
                         for plugin in this.catalog.installed() {
+                            if this.take_auth_lost(&plugin.slug) {
+                                expired.push(plugin.slug.clone());
+                            }
                             let Some(health) = this.health(&plugin.slug) else {
                                 continue;
                             };
@@ -125,6 +136,11 @@ impl Plugins {
                                     PluginHealth::Active => {}
                                 }
                             }
+                        }
+                        expired.sort();
+                        for slug in expired {
+                            log::warn!("plugins: {slug} rejected its saved sign-in");
+                            cx.emit(PluginsEvent::AuthRequired { slug });
                         }
                         for key in alerts {
                             Toasts::show(Outcome::Warning, key, cx);
