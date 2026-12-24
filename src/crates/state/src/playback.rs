@@ -2916,8 +2916,12 @@ impl Playback {
         true
     }
 
-    /// Drops everything queued after the current track, the same as the queue's Clear button.
+    /// Drops everything queued after the current track and stops the station that would fill it
+    /// again. The current track keeps playing.
     pub fn clear_queued(&mut self, cx: &mut Context<Self>) {
+        self.unline();
+        self.fm_session = false;
+        self.leave_station(cx);
         self.queue.update(cx, |queue, cx| queue.clear_upcoming(cx));
     }
 
