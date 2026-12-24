@@ -21,6 +21,8 @@ impl Notches for ScrollEvent {
         let notches = match self.delta {
             ScrollDelta::Lines(delta) => delta.y / LINES_PER_NOTCH,
             ScrollDelta::Pixels(delta) => delta.y / travel,
+            // Windows set to scroll a screen at a time turns one page for every notch.
+            ScrollDelta::Pages(delta) => delta.y,
         };
         match self.inverted {
             true => -notches,
@@ -55,6 +57,14 @@ mod tests {
         assert_eq!(notch.notches(px(60.)), 1.);
         let fingers = scroll(ScrollDelta::Pixels(point(px(0.), px(15.))), false);
         assert_eq!(fingers.notches(px(60.)), 0.25);
+    }
+
+    #[test]
+    fn a_page_scroll_turns_one_notch_for_each_page() {
+        let page = scroll(ScrollDelta::Pages(point(0., 1.)), false);
+        assert_eq!(page.notches(px(60.)), 1.);
+        let natural = scroll(ScrollDelta::Pages(point(0., -1.)), true);
+        assert_eq!(natural.notches(px(60.)), 1.);
     }
 
     #[test]

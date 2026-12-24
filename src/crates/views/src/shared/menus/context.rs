@@ -1453,7 +1453,10 @@ fn copy_link_item(id: &'static str, kind: MediaKind, target: Option<&str>, cx: &
                 .flatten();
             cx.update(|cx| match link {
                 Some(url) => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+                    cx.write_clipboard(
+                        gpui::ClipboardKind::Standard,
+                        ClipboardItem::new_string(url),
+                    );
                     Toasts::show(Outcome::Done, "toast-link-copied", cx);
                 }
                 None => Toasts::show(Outcome::Failed, "menu-copy-link-none", cx),

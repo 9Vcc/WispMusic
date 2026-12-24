@@ -9,7 +9,7 @@ use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ClipboardItem, Context, Entity, FontWeight, Hsla,
     IntoElement, Pixels, Point, Render, SharedString, Task, Transformation, Window, div, hsla,
-    percentage, point, px, relative, rgb, svg,
+    point, px, relative, rgb, svg, turns,
 };
 use i18n::t;
 use music::{AccountChoices, SignIn, SignInPrompt};
@@ -852,7 +852,10 @@ impl LoginView {
             .outline()
             .small()
             .on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                cx.write_clipboard(
+                    gpui::ClipboardKind::Standard,
+                    ClipboardItem::new_string(url.clone()),
+                );
             })
     }
 
@@ -1350,7 +1353,7 @@ impl LoginView {
                         "login-reading-arc",
                         Animation::new(Duration::from_millis(1200)).repeat_synced(),
                         |arc, turned| {
-                            arc.with_transformation(Transformation::rotate(percentage(turned)))
+                            arc.with_transformation(Transformation::rotate(turns(turned)))
                         },
                     )
                     .into_any_element(),

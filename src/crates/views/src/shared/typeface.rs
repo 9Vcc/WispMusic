@@ -192,7 +192,9 @@ mod tests {
                 ..Default::default()
             });
             (
-                text.em_width(id, px(100.)).ok(),
+                text.typographic_bounds(id, px(100.), 'm')
+                    .ok()
+                    .map(|bounds| bounds.size.width),
                 text.ascent(id, px(100.)),
                 text.descent(id, px(100.)),
             )

@@ -141,7 +141,7 @@ impl RenderOnce for Rail {
                 crate::swipe::Swipe::hold(event, &wheeled, cx);
                 match event.delta.precise() {
                     true => gliding.jump(&wheeled, wheeled.offset()),
-                    false if event.delta.pixel_delta(LINE).x != Pixels::ZERO => {
+                    false if event.delta.pixel_delta(LINE, window.viewport_size()).x != Pixels::ZERO => {
                         gliding.nudge(&wheeled, window)
                     }
                     false => {}

@@ -586,7 +586,10 @@ impl Render for PlaylistText {
             .role(gpui::accesskit::Role::TextInput)
             .aria_label(t!("playlist-import-text"))
             .on_action(cx.listener(|this, _: &Paste, _, cx| {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                if let Some(text) = cx
+                    .read_clipboard(gpui::ClipboardKind::Standard)
+                    .and_then(|item| item.text())
+                {
                     this.insert(&text, cx);
                 }
             }))

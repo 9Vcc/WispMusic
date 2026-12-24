@@ -961,9 +961,13 @@ impl FanLyrics {
         cx.notify();
     }
 
-    fn scrolled(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+    fn scrolled(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
         self.pointer = Some(event.position);
-        let delta = event.delta.pixel_delta(px(20.)).y.as_f32();
+        let delta = event
+            .delta
+            .pixel_delta(px(20.), window.viewport_size())
+            .y
+            .as_f32();
         if delta == 0. {
             return;
         }
@@ -1048,7 +1052,9 @@ impl FanLyrics {
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 this.key_down(event, window, cx)
             }))
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.scrolled(event, cx)))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                this.scrolled(event, window, cx)
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {

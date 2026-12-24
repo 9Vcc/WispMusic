@@ -127,7 +127,9 @@ mod tests {
 
     #[test]
     fn svg_text_draws_with_the_bundled_lyric_face() {
-        let renderer = SvgRenderer::new(Arc::new(Assets));
+        let platform = gpui_platform::current_platform(false);
+        let text = Arc::new(gpui::TextSystem::new(platform.text_system()));
+        let renderer = SvgRenderer::new(Arc::new(Assets), text);
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="80"><text x="0" y="60" font-family="'Alimama DongFangDaKai'" font-weight="400" font-size="48" fill="#fff">歌词</text></svg>"##;
         let parsed = renderer.parse_svg(svg.as_bytes()).unwrap();
         let image = renderer

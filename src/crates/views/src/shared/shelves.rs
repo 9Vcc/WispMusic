@@ -401,7 +401,7 @@ impl Shelves {
                         let scroll = handle.clone();
                         move |event: &ScrollEvent, window, cx| {
                             ui::Swipe::hold(event, &scroll, cx);
-                            if !sideways(event) {
+                            if !sideways(event, window) {
                                 return;
                             }
                             glide.nudge(&scroll, window);
@@ -702,7 +702,7 @@ impl Rail {
                     .track_scroll(&scroll)
                     .on_scroll(move |event: &ScrollEvent, window, cx| {
                         ui::Swipe::hold(event, &scrolled, cx);
-                        if !sideways(event) {
+                        if !sideways(event, window) {
                             return;
                         }
                         glided.nudge(&scrolled, window);
@@ -850,8 +850,13 @@ fn slot(kind: &'static str, place: usize) -> ElementId {
 
 /// Whether a wheel event should glide a rail. Only a notched wheel moving sideways does, since a
 /// trackpad scrolls the rail itself and a vertical notch belongs to the page.
-fn sideways(event: &ScrollEvent) -> bool {
-    !event.delta.precise() && event.delta.pixel_delta(px(1.)).x != Pixels::ZERO
+fn sideways(event: &ScrollEvent, window: &Window) -> bool {
+    !event.delta.precise()
+        && event
+            .delta
+            .pixel_delta(px(1.), window.viewport_size())
+            .x
+            != Pixels::ZERO
 }
 
 /// A shelf or rail title as a level two heading, so screen readers can jump from one shelf to

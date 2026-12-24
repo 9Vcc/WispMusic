@@ -3478,7 +3478,7 @@ mod tests {
     #[gpui::test]
     async fn a_selection_dropped_between_rows_asks_to_move_all_of_it(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::dark()));
-        let (view, cx) = cx.add_window_view(|_, cx| {
+        let (view, mut cx) = cx.add_window_view(|_, cx| {
             let mut table = TableState::new(TableDelegate::new(Rows, px(800.), cx), cx);
             table.set_viewport(seen_from(px(0.)));
             table
@@ -3492,7 +3492,7 @@ mod tests {
                 }
             })
         });
-        let (row, head) = view.update_in(cx, |table, window, cx| {
+        let (row, head) = view.update_in(&mut cx, |table, window, cx| {
             let metrics = cx.theme().metrics;
             (
                 snapped(table.delegate.row_height(metrics), window),
@@ -3503,7 +3503,7 @@ mod tests {
         // the top quarter of the fifth row is the gap before it
         let target = point(px(20.), head + row * 4. + row / 4.);
         let (plain, left) = (Modifiers::default(), MouseButton::Left);
-        view.update(cx, |table, cx| {
+        view.update(&mut cx, |table, cx| {
             table.delegate.pick(0, false, false);
             table.delegate.pick(2, false, true);
             cx.notify();
@@ -3514,7 +3514,7 @@ mod tests {
         cx.simulate_mouse_move(target, left, plain);
         cx.simulate_mouse_move(target, left, plain);
         assert_eq!(
-            view.read_with(cx, |table, _| table.drop_gap),
+            view.read_with(&cx, |table, _| table.drop_gap),
             Some(4),
             "the gap before the fifth row is marked"
         );
@@ -3528,7 +3528,7 @@ mod tests {
     #[gpui::test]
     async fn a_selection_apart_moves_at_a_gap_between_its_rows(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::dark()));
-        let (view, cx) = cx.add_window_view(|_, cx| {
+        let (view, mut cx) = cx.add_window_view(|_, cx| {
             let mut table = TableState::new(TableDelegate::new(Rows, px(800.), cx), cx);
             table.set_viewport(seen_from(px(0.)));
             table
@@ -3542,7 +3542,7 @@ mod tests {
                 }
             })
         });
-        let (row, head) = view.update_in(cx, |table, window, cx| {
+        let (row, head) = view.update_in(&mut cx, |table, window, cx| {
             let metrics = cx.theme().metrics;
             (
                 snapped(table.delegate.row_height(metrics), window),
@@ -3553,7 +3553,7 @@ mod tests {
         // the top quarter of the second row is the gap between the two picked rows
         let between = point(px(20.), head + row + row / 4.);
         let (plain, left) = (Modifiers::default(), MouseButton::Left);
-        view.update(cx, |table, cx| {
+        view.update(&mut cx, |table, cx| {
             table.delegate.pick(0, false, false);
             table.delegate.pick(2, false, true);
             cx.notify();
@@ -3564,7 +3564,7 @@ mod tests {
         cx.simulate_mouse_move(between, left, plain);
         cx.simulate_mouse_move(between, left, plain);
         assert_eq!(
-            view.read_with(cx, |table, _| table.drop_gap),
+            view.read_with(&cx, |table, _| table.drop_gap),
             Some(1),
             "the gap between the two picked rows is marked"
         );
@@ -3580,7 +3580,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         cx.update(|cx| cx.set_global(Theme::dark()));
-        let (view, cx) = cx.add_window_view(|_, cx| {
+        let (view, mut cx) = cx.add_window_view(|_, cx| {
             let mut table = TableState::new(TableDelegate::new(Rows, px(800.), cx), cx);
             table.set_viewport(seen_from(px(0.)));
             table
@@ -3594,7 +3594,7 @@ mod tests {
                 }
             })
         });
-        let (row, head) = view.update_in(cx, |table, window, cx| {
+        let (row, head) = view.update_in(&mut cx, |table, window, cx| {
             let metrics = cx.theme().metrics;
             (
                 snapped(table.delegate.row_height(metrics), window),
@@ -3605,7 +3605,7 @@ mod tests {
         let gap_two = point(px(20.), head + row * 2. + row / 4.);
         let target = point(px(20.), head + row * 4. + row / 4.);
         let (plain, left) = (Modifiers::default(), MouseButton::Left);
-        view.update(cx, |table, cx| {
+        view.update(&mut cx, |table, cx| {
             table.delegate.pick(0, false, false);
             table.delegate.pick(2, false, true);
             cx.notify();
@@ -3617,14 +3617,14 @@ mod tests {
         cx.simulate_mouse_move(gap_two, left, plain);
         cx.simulate_mouse_move(gap_two, left, plain);
         // a keyboard pick while the pointer is down picks other rows
-        view.update(cx, |table, cx| {
+        view.update(&mut cx, |table, cx| {
             table.delegate.pick(3, false, false);
             cx.notify();
         });
         cx.simulate_mouse_move(target, left, plain);
         cx.simulate_mouse_move(target, left, plain);
         assert_eq!(
-            view.read_with(cx, |table, _| table.drop_gap),
+            view.read_with(&cx, |table, _| table.drop_gap),
             Some(4),
             "the drop keeps marking a gap the captured run can reach"
         );

@@ -27,7 +27,10 @@ pub(crate) fn device_code(code: String, cx: &App) -> impl IntoElement {
                 .ghost()
                 .small()
                 .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+                    cx.write_clipboard(
+                        gpui::ClipboardKind::Standard,
+                        ClipboardItem::new_string(code.clone()),
+                    );
                     Toasts::show(Outcome::Done, "toast-code-copied", cx);
                 }),
         )
