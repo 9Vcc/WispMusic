@@ -306,6 +306,7 @@ mod tests {
         SignalPath {
             track: Some(TrackSignal {
                 encoding: None,
+                converted: None,
                 rate: 48_000,
                 channels: 2,
                 normalisation: Normalisation::Off,

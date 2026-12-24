@@ -15,7 +15,8 @@ use futures::future;
 use gpui::{App, Context, Entity, Subscription, Task};
 use music::link::Linked;
 use music::{
-    Found, Lyrics as Sheet, LyricsHit, MediaKind, MusicApi, MusicProvider, RadioSeed, Track,
+    Encoding, Found, Lyrics as Sheet, LyricsHit, MediaKind, MusicApi, MusicProvider, RadioSeed,
+    Track,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -937,6 +938,22 @@ fn current(playback: &Playback, cx: &App) -> Option<Current> {
         provider,
         liked: id.is_some_and(|id| wisp.library.read(cx).saved(id)),
         origin: playback.origin(cx).map(wire_origin),
+        audio: audio(playback, cx).map(Box::new),
+    })
+}
+
+/// What Wisp knows of the sound it plays itself: how the track is encoded and where it goes.
+fn audio(playback: &Playback, cx: &App) -> Option<wire::Audio> {
+    let track = playback.track_signal()?;
+    let encoding = track.and_then(|track| track.encoding);
+    let wisp = Wisp::global(cx);
+    Some(wire::Audio {
+        codec: encoding.and_then(Encoding::codec).map(str::to_owned),
+        sample_rate: track.map(|track| track.rate),
+        bit_depth: encoding.and_then(Encoding::depth),
+        bitrate: encoding.and_then(Encoding::kbps),
+        transcoded: track.and_then(|track| track.converted),
+        output_device: wisp.outputs.read(cx).label(),
     })
 }
 

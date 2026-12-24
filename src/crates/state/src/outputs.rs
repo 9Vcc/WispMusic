@@ -135,6 +135,18 @@ impl Outputs {
         self.active.as_ref().or(self.known.as_ref())
     }
 
+    /// What the device picker calls the output the sound plays on, `None` when that is not known.
+    pub fn label(&self) -> Option<String> {
+        let device = self.current()?;
+        Some(
+            self.devices
+                .iter()
+                .find(|option| option.id == device.id)
+                .map(|option| option.label.clone())
+                .unwrap_or_else(|| device.name.clone()),
+        )
+    }
+
     /// The key device rules know the output the sound plays on by, from `output::output_key`,
     /// with the device's name. That is the device Wisp's stream is open on, or last was, and
     /// before any stream opens the device one would open on, so a rule applies from the start.
