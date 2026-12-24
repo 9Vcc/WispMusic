@@ -517,6 +517,13 @@ pub struct Artist {
     pub albums: Vec<Album>,
 }
 
+/// Orders releases by release date, newest first. Releases of one day keep the order they came in
+/// and those without a date go last.
+pub fn newest_first(mut albums: Vec<Album>) -> Vec<Album> {
+    albums.sort_by(|left, right| right.release_date.cmp(&left.release_date));
+    albums
+}
+
 /// What an artist page fills in once its overview is already on screen. Every list
 /// replaces what `MusicApi::artist` answered with, and an empty one leaves that part alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -849,6 +856,25 @@ mod tests {
             labelled("", &["© 2020 Someone"]).copyright_lines(),
             ["© 2020 Someone"]
         );
+    }
+
+    #[test]
+    fn newest_releases_come_first_and_undated_ones_go_last() {
+        let dated = |id: &str, date: &str| Album {
+            id: id.to_owned(),
+            release_date: date.to_owned(),
+            ..Album::default()
+        };
+        let albums = vec![
+            dated("old", "2012"),
+            dated("undated", ""),
+            dated("new", "2025-03-01"),
+            dated("same", "2025-03-01"),
+            dated("single", "2026-01-09"),
+        ];
+        let sorted = newest_first(albums);
+        let ids: Vec<&str> = sorted.iter().map(|album| album.id.as_str()).collect();
+        assert_eq!(ids, ["single", "new", "same", "old", "undated"]);
     }
 
     #[test]

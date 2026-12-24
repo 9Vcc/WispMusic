@@ -160,7 +160,9 @@ impl ArtistDetail {
             cx.notify();
             return;
         };
-        if let Some(artist) = catalog.peek_artist(id) {
+        if let Some(mut artist) = catalog.peek_artist(id) {
+            let held = Arc::make_mut(&mut artist);
+            held.albums = music::newest_first(std::mem::take(&mut held.albums));
             self.artist = Some(artist);
             let id = id.to_owned();
             self.fill(&id, cx);
@@ -284,7 +286,9 @@ impl ArtistDetail {
                 this.loading = false;
                 this.request = None;
                 match crate::settled(loaded, cx) {
-                    Ok(Some(artist)) => {
+                    Ok(Some(mut artist)) => {
+                        let held = Arc::make_mut(&mut artist);
+                        held.albums = music::newest_first(std::mem::take(&mut held.albums));
                         this.artist = Some(artist);
                         this.fill(&id, cx);
                     }
@@ -359,7 +363,7 @@ impl ArtistDetail {
         }
         let artist = Arc::make_mut(artist);
         if !catalogue.albums.is_empty() {
-            artist.albums = catalogue.albums.clone();
+            artist.albums = music::newest_first(catalogue.albums.clone());
         }
         if !catalogue.top_tracks.is_empty() {
             artist.top_tracks = catalogue.top_tracks.clone();
