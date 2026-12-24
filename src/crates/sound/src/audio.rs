@@ -413,5 +413,15 @@ impl<I: Source> Source for Trimmed<I> {
 /// The samples `span` covers at `rate` frames a second, rounded to whole frames, so a cut never
 /// lands between the channels of one frame and swaps them for the rest of the track.
 fn whole_frames(span: Duration, rate: u64, channels: u64) -> u64 {
-    (span.as_secs_f64() * rate as f64).round() as u64 * channels
+    ((span.as_secs_f64() * rate as f64).round() as u64).saturating_mul(channels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unrepresentable_span_saturates_instead_of_overflowing() {
+        assert_eq!(whole_frames(Duration::MAX, 192_000, 8), u64::MAX);
+    }
 }
