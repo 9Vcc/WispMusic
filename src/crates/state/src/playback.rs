@@ -2821,6 +2821,7 @@ impl Playback {
 
     /// Ends a queue that has run out with repeat off, moving its last song to history so Play
     /// can start it over. Does nothing while a track is loaded or more is queued.
+    /// The engines are paused, since one may have gone on by itself to a song that was lined up.
     fn finish_queue(&mut self, cx: &mut Context<Self>) {
         if self.repeat == Repeat::Off
             && !self.fm_session
@@ -2828,6 +2829,9 @@ impl Playback {
             && !self.queue.read(cx).has_next()
         {
             self.fetch = None;
+            for engine in [&self.engine, &self.local_engine].into_iter().flatten() {
+                engine.pause();
+            }
             self.queue.update(cx, |queue, cx| queue.finish(cx));
             cx.notify();
         }
@@ -3026,6 +3030,7 @@ impl Playback {
 
     /// Applies rescanned tags to the track on show. A file that moved reopens at the position
     /// it had, without restarting the queue around it.
+    /// The length the engine reported stays, since a scan may only have guessed at it.
     fn refresh_local_metadata(&mut self, cx: &mut Context<Self>) {
         let Some(previous) = self.track.clone() else {
             return;
@@ -3037,6 +3042,10 @@ impl Playback {
             .cloned()
         else {
             return;
+        };
+        let track = Track {
+            duration: previous.duration,
+            ..track
         };
         if previous == track {
             return;

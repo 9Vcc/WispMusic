@@ -14,12 +14,14 @@ const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 /// The files an M3U playlist names, in its order. A relative entry is read against `folder`, the
 /// folder the playlist sits in, and a `file://` URL is turned back into a path. Comments, `#EXT`
-/// lines and web addresses are left out.
+/// lines, web addresses and files on unknown network shares are left out, see
+/// [`super::remote::on_known_share`].
 pub fn read(bytes: &[u8], folder: &Path) -> Vec<PathBuf> {
-    decode(bytes)
+    let named: Vec<PathBuf> = decode(bytes)
         .lines()
         .filter_map(|line| entry(line.trim(), folder))
-        .collect()
+        .collect();
+    super::remote::on_known_share(folder, named)
 }
 
 /// `tracks` as an M3U8 playlist to be saved in `folder`. A track inside `folder` is written

@@ -244,6 +244,7 @@ impl RenderOnce for OptionCard {
                 div()
                     .size_full()
                     .overflow_hidden()
+                    .clip_corners()
                     .rounded(theme.radius)
                     .border_1()
                     .when(dashed, |this| this.border_dashed())

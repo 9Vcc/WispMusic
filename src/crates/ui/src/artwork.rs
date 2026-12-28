@@ -15,7 +15,8 @@ use gpui::{
     SharedUri, Style, StyleRefinement, Styled, Task, Window, div, img, px, svg,
 };
 use image::{
-    AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageFormat, Rgba, RgbaImage,
+    AnimationDecoder, ColorType, DynamicImage, Frame, ImageDecoder, ImageFormat, Limits, Rgba,
+    RgbaImage,
     codecs::{gif::GifDecoder, webp::WebPDecoder},
     imageops,
 };
@@ -29,6 +30,12 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 const FILE_PREFIX: &str = "file://";
+/// The most memory the frames of one animated cover may take at the size they are kept.
+const ANIMATION_BYTES: usize = 128 * 1024 * 1024;
+/// The most bytes one animated cover may decode to at its own size, which bounds the time it takes.
+const ANIMATION_WORK: usize = 4 * 1024 * 1024 * 1024;
+/// How many times its shorter side the longer one of a picture may be where it is kept whole.
+const TALLEST: u32 = 4;
 
 const FALLBACK_ICON: &str = "icons/music.svg";
 pub(crate) const ROUNDED: Pixels = px(4.);
@@ -166,13 +173,20 @@ impl Asset for ArtworkAssetLoader {
         source: Self::Source,
         cx: &mut App,
     ) -> impl std::future::Future<Output = Self::Output> + Send + 'static {
-        let svg_renderer = cx.svg_renderer();
+        // the app's own drawings are the only vector pictures shown as covers
+        let svg_renderer =
+            matches!(&source.resource, Resource::Embedded(_)).then(|| cx.svg_renderer());
         let bytes = fetch(source.resource, cx);
 
         async move {
             let bytes = bytes.await?;
 
             let Ok(format) = image::guess_format(&bytes) else {
+                // a drawing of a few hundred bytes can overflow the stack or ask for gigabytes,
+                // which ends the app wherever it is drawn
+                let Some(svg_renderer) = svg_renderer else {
+                    return Err(ImageCacheError::Asset("the cover is no picture".into()));
+                };
                 let image = svg_renderer.render_single_frame(&bytes, 1.0)?;
                 let palette = of_image(&image);
                 return Ok(Decoded { image, palette });
@@ -244,10 +258,18 @@ fn raster_frames(
     edge: u32,
 ) -> Result<Vec<Frame>, ImageCacheError> {
     match format {
-        ImageFormat::Gif => animated_frames(GifDecoder::new(Cursor::new(bytes))?, edge),
+        ImageFormat::Gif => {
+            let mut decoder = GifDecoder::new(Cursor::new(bytes))?;
+            decoder.set_limits(Limits::default())?;
+            affordable(&decoder)?;
+            animated_frames(decoder, edge)
+        }
         ImageFormat::WebP => {
             let mut decoder = WebPDecoder::new(Cursor::new(bytes))?;
             if decoder.has_animation() {
+                // its frames come out with an alpha channel, which an opaque one does not count
+                let (width, height) = decoder.dimensions();
+                Limits::default().reserve_buffer(width, height, ColorType::Rgba8)?;
                 let _ = decoder.set_background_color(image::Rgba([0, 0, 0, 0]));
                 animated_frames(decoder, edge)
             } else {
@@ -262,30 +284,53 @@ fn raster_frames(
     }
 }
 
+/// Refuses an image that decodes to more than the `image` crate allows by default. A decoder
+/// built by hand allocates whatever its header claims before it reads a pixel, and an
+/// allocation that fails aborts the app.
+pub(crate) fn affordable(decoder: &impl ImageDecoder) -> Result<(), ImageCacheError> {
+    Ok(Limits::default().reserve(decoder.total_bytes())?)
+}
+
 fn static_frame(mut decoder: impl ImageDecoder, edge: u32) -> Result<Vec<Frame>, ImageCacheError> {
+    affordable(&decoder)?;
+    // whatever it decodes to, it is held with four channels
+    let (width, height) = decoder.dimensions();
+    Limits::default().reserve_buffer(width, height, ColorType::Rgba8)?;
     let orientation = decoder.orientation()?;
     let mut image = DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(orientation);
     Ok(vec![Frame::new(artwork_frame(image, edge))])
 }
 
+/// Every frame of an animation at `edge`, up to the first one that is broken or past what an
+/// animated cover may take.
 fn animated_frames<'a>(
     decoder: impl AnimationDecoder<'a>,
     edge: u32,
 ) -> Result<Vec<Frame>, ImageCacheError> {
     let mut frames = Vec::new();
+    let (mut held, mut worked) = (0_usize, 0_usize);
     for frame in decoder.into_frames() {
         match frame {
             Ok(frame) => {
                 let delay = frame.delay();
-                frames.push(Frame::from_parts(
-                    artwork_frame(DynamicImage::ImageRgba8(frame.into_buffer()), edge),
-                    0,
-                    0,
-                    delay,
-                ));
+                worked = worked.saturating_add(frame.buffer().as_raw().len());
+                let image = artwork_frame(DynamicImage::ImageRgba8(frame.into_buffer()), edge);
+                held = held.saturating_add(image.as_raw().len());
+                if !frames.is_empty() && (held > ANIMATION_BYTES || worked > ANIMATION_WORK) {
+                    log::debug!(
+                        "artwork: an animated cover ends after {} frames",
+                        frames.len()
+                    );
+                    break;
+                }
+                frames.push(Frame::from_parts(image, 0, 0, delay));
             }
-            Err(error) => log::debug!("Skipping artwork animation frame: {error}"),
+            // a decoder may answer with the same error for ever
+            Err(error) => {
+                log::debug!("artwork: an animated cover ends at a broken frame: {error}");
+                break;
+            }
         }
     }
     if frames.is_empty() {
@@ -299,13 +344,19 @@ fn animated_frames<'a>(
 /// Crops a decoded cover to its centre square, scales it down to `edge` and swaps it to
 /// BGRA. The scaling happens in the decoder's own pixel format, so an RGB JPEG only grows
 /// a fourth channel at the size it is drawn. An image no bigger than `edge`, or any image
-/// when `edge` is zero, keeps its size. An edge flagged `WIDE` keeps the whole image and
-/// scales its width down to the rest of the edge. A cover shrunk by more than half takes the
-/// Hamming filter, which comes closest to averaging every source pixel under each one drawn.
+/// when `edge` is zero, keeps its size, less what makes it longer than [`TALLEST`] allows.
+/// An edge flagged `WIDE` keeps the image, up to [`TALLEST`] times its width, and scales its
+/// width down to the rest of the edge. A cover shrunk by more than half takes the Hamming
+/// filter, which comes closest to averaging every source pixel under each one drawn.
 fn artwork_frame(image: DynamicImage, edge: u32) -> RgbaImage {
     let (width, height) = (image.width(), image.height());
     if edge & WIDE != 0 {
         let wide = edge & !WIDE;
+        let most = width.saturating_mul(TALLEST);
+        let (image, height) = match height > most {
+            true => (image.crop_imm(0, (height - most) / 2, width, most), most),
+            false => (image, height),
+        };
         let image = match width <= wide {
             true => image,
             false => {
@@ -325,10 +376,16 @@ fn artwork_frame(image: DynamicImage, edge: u32) -> RgbaImage {
         return image;
     }
     let side = width.min(height);
+    let (left, top) = ((width - side) / 2, (height - side) / 2);
     let image = match edge == 0 || side <= edge {
-        true => image,
+        true if edge == 0 || width.max(height) <= side.saturating_mul(TALLEST) => image,
+        true => {
+            let long = side * TALLEST;
+            let (across, down) = (width.min(long), height.min(long));
+            image.crop_imm((width - across) / 2, (height - down) / 2, across, down)
+        }
         false => {
-            let square = [(width - side) / 2, (height - side) / 2, side, side];
+            let square = [left, top, side, side];
             let filter = match side > edge.saturating_mul(2) {
                 true => FilterType::Hamming,
                 false => FilterType::Bilinear,
@@ -1920,6 +1977,54 @@ mod tests {
 
         assert_eq!(frame.width(), 64);
         assert_eq!(frame.height(), 64);
+    }
+
+    /// A tall picture as narrow as it is drawn was held whole, gigabytes of it.
+    #[test]
+    fn a_narrow_picture_is_not_held_at_its_full_height() {
+        let tall = || DynamicImage::ImageRgba8(RgbaImage::new(16, 4_000));
+        assert_eq!(artwork_frame(tall(), 64).dimensions(), (16, 64));
+        let small = DynamicImage::ImageRgba8(RgbaImage::new(16, 32));
+        assert_eq!(artwork_frame(small, 64).dimensions(), (16, 32));
+        assert_eq!(artwork_frame(tall(), WIDE | 64).dimensions(), (16, 64));
+        assert_eq!(artwork_frame(tall(), WIDE | 8).dimensions(), (8, 32));
+    }
+
+    /// The frames of a canvas past the limit fail without end, so none of them may be asked for.
+    #[test]
+    fn an_animation_on_a_giant_canvas_is_refused() {
+        let mut bytes = Vec::new();
+        GifEncoder::new(&mut bytes)
+            .encode_frames([Frame::new(RgbaImage::from_pixel(
+                2,
+                2,
+                Rgba([1, 2, 3, 255]),
+            ))])
+            .unwrap();
+        bytes[6..10].copy_from_slice(&[0, 64, 0, 64]);
+        assert!(raster_frames(&bytes, ImageFormat::Gif, 64).is_err());
+    }
+
+    /// Every frame of a tiny animation can cover a large canvas, so what is kept adds up.
+    #[test]
+    fn an_animation_ends_where_it_would_take_too_much() {
+        let mut bytes = Vec::new();
+        let frame = || Frame::new(RgbaImage::from_pixel(1024, 1024, Rgba([1, 2, 3, 255])));
+        GifEncoder::new(&mut bytes)
+            .encode_frames((0..40).map(|_| frame()))
+            .unwrap();
+        let frames = raster_frames(&bytes, ImageFormat::Gif, 0).unwrap();
+        assert_eq!(frames.len(), ANIMATION_BYTES / (1024 * 1024 * 4));
+    }
+
+    /// A PNG of 45 bytes whose header claims a picture of petabytes.
+    #[test]
+    fn a_picture_that_claims_more_than_it_may_take_is_refused() {
+        let bytes = [
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 15, 66, 64, 127, 255,
+            255, 255, 8, 6, 0, 0, 0, 38, 34, 175, 243, 0, 0, 0, 0, 73, 68, 65, 84, 53, 175, 6, 30,
+        ];
+        assert!(raster_frames(&bytes, ImageFormat::Png, 64).is_err());
     }
 
     #[test]
