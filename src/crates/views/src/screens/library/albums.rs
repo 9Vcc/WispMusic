@@ -235,6 +235,35 @@ impl AlbumSource {
         })
     }
 
+    /// Whether every filter but Favorites only keeps the album.
+    fn kept(&self, album: &Album, _cx: &App) -> bool {
+        if !self.reach.keeps(&album.id) {
+            return false;
+        }
+        if let Some((low, high)) = self.year_span {
+            let year = album.year as f32;
+            if album.year == 0 || year < low - 0.5 || year > high + 0.5 {
+                return false;
+            }
+        }
+        if let Some((low, high)) = self.tracks_span {
+            let count = album.track_count as f32;
+            if album.track_count == 0 || count < low - 0.5 || count > high + 0.5 {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether the other filters leave an album that is not a favorite, so Favorites only has
+    /// something to drop.
+    fn unstarred(&self, cx: &App) -> bool {
+        let library = self.library.read(cx);
+        self.albums(cx)
+            .iter()
+            .any(|album| !library.saved_album(&album.id) && self.kept(album, cx))
+    }
+
     /// The day the listener favorited an album, when a catalog shelf knows it.
     fn liked_at(&self, album: &Album, cx: &App) -> Option<i64> {
         self.library
@@ -256,25 +285,9 @@ impl TableSource for AlbumSource {
 
     fn matches(&self, row: usize, query: &str, cx: &App) -> bool {
         self.albums(cx).get(row).is_some_and(|album| {
-            if self.starred && !self.library.read(cx).saved_album(&album.id) {
-                return false;
-            }
-            if !self.reach.keeps(&album.id) {
-                return false;
-            }
-            if let Some((low, high)) = self.year_span {
-                let year = album.year as f32;
-                if album.year == 0 || year < low - 0.5 || year > high + 0.5 {
-                    return false;
-                }
-            }
-            if let Some((low, high)) = self.tracks_span {
-                let count = album.track_count as f32;
-                if album.track_count == 0 || count < low - 0.5 || count > high + 0.5 {
-                    return false;
-                }
-            }
-            hits(album, query)
+            self.kept(album, cx)
+                && (!self.starred || self.library.read(cx).saved_album(&album.id))
+                && hits(album, query)
         })
     }
 
@@ -317,6 +330,7 @@ impl TableSource for AlbumSource {
                 key: "filter-favorites",
                 label: t!("filter-favorites"),
                 on: self.starred,
+                idle: !self.starred && !self.unstarred(cx),
             }));
         }
         axes.extend(self.reach.axes(self.albums(cx).mixed()));

@@ -167,7 +167,7 @@ impl PlaylistEditor {
             Edit::Create { addition, shelf } if !name.is_empty() => {
                 library.update(cx, |library, cx| {
                     library.create_playlist(name, addition, shelf, cx);
-                })
+                });
             }
             Edit::Details(playlist) => {
                 let renamed = (!name.is_empty() && name != playlist.name).then_some(name);
@@ -176,9 +176,11 @@ impl PlaylistEditor {
                     library.edit_playlist(playlist.id, renamed, cover, cx);
                 })
             }
-            Edit::Delete(playlist) => library.update(cx, |library, cx| {
-                library.delete_playlist(playlist.id, cx);
-            }),
+            Edit::Delete(playlist) => {
+                library.update(cx, |library, cx| {
+                    library.delete_playlist(playlist.id, cx);
+                });
+            }
             Edit::Again {
                 playlist,
                 track,

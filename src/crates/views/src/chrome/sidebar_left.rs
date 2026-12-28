@@ -881,7 +881,7 @@ impl SidebarLeft {
             return;
         }
         let playlist = target.id.clone();
-        self.library.update(cx, |library, cx| {
+        let _added = self.library.update(cx, |library, cx| {
             library.add_tracks_to_playlist(playlist, Addition::Tracks(tracks), cx)
         });
     }

@@ -327,7 +327,7 @@ impl EqualizerView {
         if visible != self.watch.is_some() {
             self.watch = visible.then(|| self.signal.update(cx, |signal, cx| signal.watch(cx)));
             if visible {
-                self.outputs.update(cx, |outputs, cx| outputs.refresh(cx));
+                let _refreshing = self.outputs.update(cx, |outputs, cx| outputs.refresh(cx));
             }
         }
     }

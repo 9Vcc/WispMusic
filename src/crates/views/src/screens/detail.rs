@@ -43,7 +43,7 @@ use crate::shared::tracks::{
     playlist_columns,
 };
 
-const PINNED: [&str; 3] = ["cover", "title", "name"];
+const PINNED: [&str; 1] = ["title"];
 
 enum Saveable {
     Album(Album),

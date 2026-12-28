@@ -30,8 +30,14 @@ const TEXT_TINT: f32 = 0.12;
 const MAX_WASH_SATURATION: f32 = 0.7;
 const MIN_ACCENT_SATURATION: f32 = 0.6;
 const MAX_ACCENT_SATURATION: f32 = 0.85;
+/// How strong the outline of a cover is, on a dark theme and on a light one.
+const COVER_OUTLINE: (f32, f32) = (0.08, 0.1);
 /// The contrast secondary text keeps against every fill it sits on, the WCAG minimum for text.
 const READABLE: f32 = 4.5;
+/// The contrast a primary button's label keeps against its fill, the WCAG minimum for controls.
+const LEGIBLE: f32 = 3.;
+/// The lightness of a label dark enough for any primary fill.
+const DARK_LABEL: f32 = 0.08;
 /// How far `readable_muted` moves secondary text's lightness per try.
 const LIFT_STEP: f32 = 0.005;
 /// Art lighter than this wears a dark control and art darker than it a light
@@ -165,6 +171,8 @@ pub struct Look {
     pub blur_window: bool,
     pub tint: Option<Hsla>,
     pub tint_secondary: Option<Hsla>,
+    /// The system's accent colour, worn over the theme's own unless a cover tints it.
+    pub accent: Option<Hsla>,
 }
 
 /// The built-in neutral palettes. Every other theme is a theme file laid over `Dark`, and the
@@ -628,8 +636,6 @@ impl Theme {
     }
 
     pub fn tinted(mut self, tint: Hsla) -> Self {
-        let dark = self.background.l < 0.5;
-
         macro_rules! wash {
             ($strength:expr, $($field:ident),+ $(,)?) => {
                 $(self.$field = wash(self.$field, tint, $strength);)+
@@ -664,9 +670,21 @@ impl Theme {
             table_head_foreground,
         );
 
+        let mut theme = self.accented(
+            tint,
+            tint.s.clamp(MIN_ACCENT_SATURATION, MAX_ACCENT_SATURATION),
+        );
+        theme.muted_foreground = theme.readable_muted(theme.background.l < 0.5);
+        theme
+    }
+
+    /// The theme with its controls, selection and progress in `hue` at `saturation`, its surfaces
+    /// left as they are.
+    fn accented(mut self, hue: Hsla, saturation: f32) -> Self {
+        let dark = self.background.l < 0.5;
         let accent = |lightness| Hsla {
-            h: tint.h,
-            s: tint.s.clamp(MIN_ACCENT_SATURATION, MAX_ACCENT_SATURATION),
+            h: hue.h,
+            s: saturation,
             l: lightness,
             a: 1.,
         };
@@ -677,18 +695,17 @@ impl Theme {
             ..accent(if dark { 0.82 } else { 0.34 })
         };
         self.primary_foreground = Hsla {
-            s: tint.s.min(0.25),
-            l: if dark { 0.08 } else { 0.98 },
+            s: hue.s.min(0.25),
+            l: if dark { DARK_LABEL } else { 0.98 },
             ..self.primary
         };
         self.progress_bar = self.primary;
-        self.selection = self.accent(tint);
+        self.selection = accent(if dark { 0.44 } else { 0.5 });
         self.table_active = Hsla {
             a: 0.22,
             ..self.selection
         };
         self.table_active_border = self.primary;
-        self.muted_foreground = self.readable_muted(dark);
         self
     }
 
@@ -958,6 +975,15 @@ impl Theme {
         self
     }
 
+    /// The colour of the outline along the edge of a cover, which sets one in the colour of the
+    /// page off from it.
+    pub fn cover_outline(&self) -> Hsla {
+        self.foreground.opacity(match self.background.l < 0.5 {
+            true => COVER_OUTLINE.0,
+            false => COVER_OUTLINE.1,
+        })
+    }
+
     /// Thins every fill the window draws, so a see-through window stays one
     /// surface instead of a sheet of glass with opaque slabs floating on it.
     ///
@@ -1012,6 +1038,15 @@ impl Theme {
         }
         theme.radius = look.rounding.radius();
         theme = theme.with_overrides(overrides);
+        // a system may name a grey, whose hue means nothing once it is saturated
+        if let Some(accent) = look.accent.filter(|_| look.tint.is_none()) {
+            theme = theme.accented(accent, accent.s.min(MAX_ACCENT_SATURATION));
+            // a yellow or a green is far brighter than its lightness says
+            if contrast(theme.primary_foreground, theme.primary) < LEGIBLE {
+                theme.primary_foreground.l = DARK_LABEL;
+            }
+            theme.muted_foreground = theme.readable_muted(theme.background.l < 0.5);
+        }
         // A theme file sets its own secondary text, which then has to survive the tint over every
         // fill.
         if look.tint.is_some() {
@@ -1255,6 +1290,67 @@ mod tests {
     }
 
     #[test]
+    fn a_grey_accent_stays_grey_and_leaves_the_surfaces() {
+        let grey = Hsla { s: 0., ..TINT };
+        let look = Look {
+            kind: ThemeKind::Dark,
+            rounding: Rounding::Subtle,
+            font: 14.,
+            rows: RowSize::default(),
+            transparent: false,
+            transparency: 0.,
+            blur: false,
+            blur_window: false,
+            tint: None,
+            tint_secondary: None,
+            accent: Some(grey),
+        };
+        let overrides = ThemeOverrides {
+            background: Some("#101010".to_owned()),
+            primary: Some("#ff0000".to_owned()),
+            ..ThemeOverrides::default()
+        };
+
+        let theme = Theme::for_look(look, &overrides);
+
+        assert_eq!(theme.primary.s, 0.);
+        assert_eq!(theme.background, rgb(0x101010).into());
+
+        let covered = Theme::for_look(
+            Look {
+                tint: Some(TINT),
+                ..look
+            },
+            &ThemeOverrides::default(),
+        );
+        assert_eq!(covered.primary, Theme::dark().tinted(TINT).primary);
+    }
+
+    #[test]
+    fn a_label_reads_on_every_accent() {
+        for kind in [ThemeKind::Dark, ThemeKind::Light] {
+            for hue in 0..36 {
+                let look = Look {
+                    kind,
+                    rounding: Rounding::Subtle,
+                    font: 14.,
+                    rows: RowSize::default(),
+                    transparent: false,
+                    transparency: 0.,
+                    blur: false,
+                    blur_window: false,
+                    tint: None,
+                    tint_secondary: None,
+                    accent: Some(gpui::hsla(hue as f32 / 36., 1., 0.5, 1.)),
+                };
+                let theme = Theme::for_look(look, &ThemeOverrides::default());
+                let ratio = contrast(theme.primary_foreground, theme.primary);
+                assert!(ratio >= LEGIBLE, "{hue} reads at {ratio}");
+            }
+        }
+    }
+
+    #[test]
     fn overrides_win_over_the_tint() {
         let look = Look {
             kind: ThemeKind::Dark,
@@ -1267,6 +1363,7 @@ mod tests {
             blur_window: false,
             tint: Some(TINT),
             tint_secondary: None,
+            accent: None,
         };
         let overrides = ThemeOverrides {
             background: Some("#101010".to_owned()),
@@ -1292,6 +1389,7 @@ mod tests {
             blur_window: false,
             tint: None,
             tint_secondary: None,
+            accent: None,
         }
     }
 

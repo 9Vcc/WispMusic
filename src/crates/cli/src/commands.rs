@@ -41,6 +41,8 @@ pub enum Request {
     Provider(ProviderCommand),
     /// Commands serving the listener's playlists. Stands for `wisp playlist ...`
     Playlists(PlaylistCommand),
+    /// Commands serving the audio output device
+    Output(OutputCommand),
     /// A search on the current provider. Stands for `wisp search <query>`
     Search(SearchQuery),
     /// What plays, sent again every time it changes, until the command line hangs up. Stands
@@ -65,8 +67,14 @@ impl Request {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PlaylistCommand {
-    /// Lists the playlists in the library. Stands for `wisp playlist list`
+    /// Lists the playlists in the library, once they have loaded. Stands for
+    /// `wisp playlist list`
     List,
+    /// Lists every track of a playlist. Stands for `wisp playlist tracks <id>`
+    Tracks { id: String },
+    /// Plays a playlist at once, as `QueueCommand::Play` plays a link to one. Stands for
+    /// `wisp playlist play <id>`
+    Play { id: String },
     /// Creates a playlist, optionally filled with track ids. Stands for
     /// `wisp playlist create <name>`
     Create {
@@ -84,6 +92,28 @@ pub enum PlaylistCommand {
     RemoveTracks { id: String, tracks: Vec<String> },
     /// Deletes a playlist. Stands for `wisp playlist delete <id>`
     Delete { id: String },
+}
+
+/// Commands serving the device Wisp plays its sound on
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OutputCommand {
+    /// Lists the output devices the system offers. Stands for `wisp outputs`
+    List,
+    /// Returns the device chosen to play on. Stands for `wisp output`
+    Current,
+    /// Moves playback onto a device and keeps it. Stands for `wisp output <device>`
+    Choose(OutputChoice),
+}
+
+/// The output device to play on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OutputChoice {
+    /// Whatever the system plays on, following it when it changes.
+    System,
+    /// A device by the id or the name `wisp outputs` lists it under.
+    Device(String),
 }
 
 /// How `wisp watch` follows what plays.

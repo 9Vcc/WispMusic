@@ -53,6 +53,29 @@ pub enum Value {
     Liked(bool),
     /// The listener's playlists, as `wisp playlist list` prints them.
     Playlists(Vec<PlaylistSummary>),
+    /// Every track of a playlist in its own order, as `wisp playlist tracks` prints them.
+    Tracks(Vec<Track>),
+    /// The output devices the system offers, as `wisp outputs` lists them.
+    Outputs(Vec<Output>),
+    /// The output device chosen, `None` while Wisp follows the system's default.
+    Output(Option<Output>),
+}
+
+/// An audio output device as `wisp outputs` lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Output {
+    /// What `wisp output` takes to play on it.
+    pub id: String,
+    pub name: String,
+    /// What the system says of the device beyond its name.
+    pub detail: Option<String>,
+    /// Whether it is the device chosen in Wisp. None is while Wisp follows the system.
+    pub current: bool,
+    /// Whether it is the system's default right now.
+    pub system: bool,
+    /// Whether Wisp takes the device for itself for bit-perfect output. Such an entry can
+    /// carry the name of the shared one beside it.
+    pub direct: bool,
 }
 
 /// One playlist in `wisp playlist list`.
@@ -62,6 +85,10 @@ pub struct PlaylistSummary {
     pub name: String,
     pub public: bool,
     pub owned: bool,
+    /// Whether tracks can be added and removed: a playlist the listener owns or collaborates
+    /// on, unless the provider picks its tracks.
+    #[serde(default)]
+    pub editable: bool,
 }
 
 /// At most this many lines of lyrics are reported, from the start, so a very long text never
@@ -381,6 +408,12 @@ pub enum Failure {
     Busy,
     /// The provider refused a favorite update.
     FavoriteUpdateFailed,
+    /// The provider refused a playlist change, or could not be reached for it.
+    PlaylistUpdateFailed,
+    /// No output device goes by this id or name.
+    UnknownOutput(String),
+    /// The output device, by name, would not open.
+    OutputFailed(String),
     /// A search to queue the best hit of found nothing.
     NothingFound(String),
     /// The provider picks a playlist's tracks, so they cannot be changed by hand.

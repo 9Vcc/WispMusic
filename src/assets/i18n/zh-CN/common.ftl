@@ -85,6 +85,7 @@ tray-pause = 暂停
 # table columns
 column-played-at = 播放时间
 column-index = #
+column-cover = 封面
 column-title = 标题
 column-artist = 歌手
 column-album = 专辑

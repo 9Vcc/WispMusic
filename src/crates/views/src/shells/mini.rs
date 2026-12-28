@@ -713,6 +713,7 @@ impl MiniPlayer {
                     .child(
                         Artwork::new(cover)
                             .size(px(COVER))
+                            .animated(true)
                             .corner_radius(px(COVER_RADIUS)),
                     )
                     .child(

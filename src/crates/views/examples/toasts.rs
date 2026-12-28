@@ -252,6 +252,7 @@ fn main() {
                     blur_window: false,
                     tint: None,
                     tint_secondary: None,
+                    accent: None,
                 },
                 &Default::default(),
                 cx,

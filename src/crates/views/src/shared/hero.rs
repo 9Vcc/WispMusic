@@ -707,6 +707,7 @@ impl RenderOnce for PageHero {
                     Artwork::new(self.cover.clone())
                         .size(art)
                         .corner_radius(radius)
+                        .animated(true)
                         .when(self.circle, Artwork::circle)
                         .when_some(self.fallback.clone(), Artwork::fallback)
                         .when(self.accent, Artwork::accent)

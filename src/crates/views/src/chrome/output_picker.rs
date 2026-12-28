@@ -90,7 +90,8 @@ impl Render for OutputPicker {
                 item.detail(div().text_color(muted).text_size(small).child(current))
             })
             .on_click(cx.listener(|this, _, _, cx| {
-                this.outputs
+                let _chosen = this
+                    .outputs
                     .update(cx, |outputs, cx| outputs.choose(None, cx));
             }));
         let item = |index: usize, label: String| {
@@ -103,7 +104,8 @@ impl Render for OutputPicker {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let id = id.clone();
-                    this.outputs
+                    let _chosen = this
+                        .outputs
                         .update(cx, |outputs, cx| outputs.choose(Some(id), cx));
                 }));
             vec![item]
@@ -125,7 +127,9 @@ impl Render for OutputPicker {
                 .max_w(Picker::WIDE),
         }
         .on_open(cx.listener(|this, _, _, cx| {
-            this.outputs.update(cx, |outputs, cx| outputs.refresh(cx));
+            let _refreshing = this
+                .outputs
+                .update(cx, |outputs, cx| outputs.refresh(cx));
         }))
         .menu(self.menu.menu("output-devices-menu"))
         .disabled(switching)

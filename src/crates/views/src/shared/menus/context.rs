@@ -10,7 +10,8 @@ use state::{
     Toasts, Wisp,
 };
 use ui::{
-    ActiveTheme as _, Button, Menu, MenuItem, MenuSearch, Pin, PinKind, Scrollbar, SubmenuState,
+    ActiveTheme as _, Button, Menu, MenuGrip, MenuItem, MenuSearch, Pin, PinKind, Scrollbar,
+    SubmenuState,
 };
 
 use crate::shared::confirm::Confirm;
@@ -283,7 +284,7 @@ impl ItemMenu {
                         let library = library.clone();
                         let addition = addition.clone();
                         return item.on_click(move |_, _, cx| {
-                            library.update(cx, |library, cx| {
+                            let _added = library.update(cx, |library, cx| {
                                 library.add_tracks_to_playlist(
                                     playlist.id.clone(),
                                     addition.clone(),
@@ -318,7 +319,7 @@ impl ItemMenu {
                                 if missing.is_empty() {
                                     return;
                                 }
-                                library.update(cx, |library, cx| {
+                                let _added = library.update(cx, |library, cx| {
                                     library.add_tracks_to_playlist(
                                         playlist.id.clone(),
                                         Addition::Tracks(missing),
@@ -595,7 +596,7 @@ fn item_shell(id: &'static str, tiles: Vec<Tile>) -> Menu {
     let menu = Menu::new(id).min_w(ITEM_MENU_WIDTH);
     match tiles.is_empty() {
         true => menu,
-        false => menu.header(Tiles(tiles)),
+        false => menu.header_with(move |grip| Tiles(tiles, grip)),
     }
 }
 
@@ -635,6 +636,8 @@ struct Tile {
     /// The Fluent key of the tooltip, which is also the name a screen reader announces.
     tip: &'static str,
     active: bool,
+    /// Closes the menu once the tile is picked.
+    closes: bool,
     on_click: Option<TileClick>,
 }
 
@@ -647,12 +650,18 @@ impl Tile {
             icon,
             tip,
             active: false,
+            closes: false,
             on_click: None,
         }
     }
 
     fn active(mut self, active: bool) -> Self {
         self.active = active;
+        self
+    }
+
+    fn closes(mut self) -> Self {
+        self.closes = true;
         self
     }
 
@@ -666,12 +675,13 @@ impl FluentBuilder for Tile {}
 
 /// The row of toggles on top of an item menu: the favorite, the library where it is apart from
 /// the favorites, and the pin. The tiles share the row evenly, only a tile that is on has a
-/// fill, and they leave the menu open when picked unless they hand off to a dialog.
+/// fill, and picking one leaves the menu open unless the tile closes it.
 #[derive(IntoElement)]
-struct Tiles(Vec<Tile>);
+struct Tiles(Vec<Tile>, MenuGrip);
 
 impl RenderOnce for Tiles {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Tiles(tiles, grip) = self;
         let theme = *cx.theme();
         let tucked = ui::tucked(theme.radius, window);
         div()
@@ -679,14 +689,16 @@ impl RenderOnce for Tiles {
             .flex_row()
             .w_full()
             .gap_1()
-            .children(self.0.into_iter().map(|tile| {
+            .children(tiles.into_iter().map(move |tile| {
                 let Tile {
                     id,
                     icon,
                     tip,
                     active,
+                    closes,
                     on_click,
                 } = tile;
+                let grip = grip.clone();
                 Button::new(id)
                     .ghost()
                     .flex_1()
@@ -703,17 +715,20 @@ impl RenderOnce for Tiles {
                     })
                     .disabled(on_click.is_none())
                     .icon(icon)
-                    .when_some(on_click, |button, click| {
+                    .when_some(on_click, move |button, click| {
                         button.on_click(move |_, window, cx| {
                             click(window, cx);
+                            if closes {
+                                grip.close(window, cx);
+                            }
                         })
                     })
             }))
     }
 }
 
-/// The pin tile, lit while the item is pinned. It is disabled for an item whose provider the
-/// app cannot name again after a restart.
+/// The pin tile, lit while the item is pinned. Picking it closes the menu. It is disabled for an
+/// item whose provider the app cannot name again after a restart.
 fn pin_tile(pin: Pin, cx: &App) -> Tile {
     let pins = Wisp::global(cx).pins.clone();
     let known = Wisp::global(cx)
@@ -731,6 +746,7 @@ fn pin_tile(pin: Pin, cx: &App) -> Tile {
         },
     )
     .active(pinned)
+    .closes()
     .when(known, |tile| {
         tile.on_click(move |_, cx| pins.update(cx, |pins, cx| pins.toggle(pin.clone(), cx)))
     })
@@ -1069,7 +1085,7 @@ pub(crate) fn playlist_menu(playlist: Playlist, playback: Entity<Playback>, cx: 
             let id = id.clone();
             move |_, _, cx| {
                 let library = Wisp::global(cx).library.clone();
-                library.update(cx, |library, cx| {
+                let _changed = library.update(cx, |library, cx| {
                     library.set_playlist_public(id.clone(), !public, cx)
                 });
             }

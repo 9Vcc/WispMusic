@@ -695,6 +695,8 @@ impl FullscreenView {
         let full = self.full.clone();
         let revision = self.revision;
         let waiting = !local && album.is_some() && cover_large.is_none();
+        // The thumbnail animates only when no larger copy will cover it.
+        let alone = large.is_none() && full.is_none();
 
         // As the player opens, its cover comes into view with the rest of it while it flies.
         let fade = cx.try_global::<CoverFade>().map_or(1., |fade| fade.0);
@@ -721,6 +723,7 @@ impl FullscreenView {
                             Artwork::new(small)
                                 .size(raster_side)
                                 .corner_radius(radius)
+                                .animated(alone)
                                 .soft(waiting),
                         ),
                     )
@@ -738,6 +741,7 @@ impl FullscreenView {
                                             Artwork::new(Some(url))
                                                 .size(raster_side)
                                                 .corner_radius(radius)
+                                                .animated(true)
                                                 .overlay(),
                                         )
                                         .motion((layer, revision), Motion::Slow, |art, t| {
@@ -950,7 +954,11 @@ impl FullscreenView {
                                 .cursor_pointer()
                                 .on_click(move |_, _, cx| open_album(&album, cx))
                         })
-                        .child(Artwork::new(track.and_then(|t| t.cover.clone())).size(side)),
+                        .child(
+                            Artwork::new(track.and_then(|t| t.cover.clone()))
+                                .size(side)
+                                .animated(true),
+                        ),
                 )
             })
             .child(

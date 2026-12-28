@@ -23,9 +23,9 @@ use state::{
     Addition, AppSettings, Library, LibraryPart, LibraryState, Origin, Playback, Scan, Shelf, Wisp,
 };
 use ui::{
-    ActiveTheme as _, Button, Card, Deck, FilterChange, LEADING, Mode, Pin, Pinnable, Popovers,
-    Popup, Scrollbar, Sort, SortAxis, TableDelegate, TableEvent, TableSource, TableState, Text,
-    Vacancy, heading, runtime, scrolled, snapped, total,
+    ActiveTheme as _, Button, Card, Deck, Filter, FilterChange, LEADING, Mode, Pin, Pinnable,
+    Popovers, Popup, Scrollbar, Sort, SortAxis, TableDelegate, TableEvent, TableSource, TableState,
+    Text, Vacancy, heading, runtime, scrolled, snapped, total,
 };
 
 use crate::shared::album_grid::{AlbumTiles, CardGrid, TileLook};
@@ -289,7 +289,7 @@ impl LibraryView {
             .shelved()
             .table(cx.weak_entity());
             let mut delegate = TableDelegate::new(source, width, cx)
-                .with_column_menu(&PINNED)
+                .with_column_menu(&["title"])
                 .with_sort(TrackField::AddedAt, RECENT, cx);
             TableMemory::of(Section::Songs.key()).recall(&settings, &mut delegate, cx);
             TableState::new(delegate, cx).follow(&scrollbar, cx)
@@ -1375,7 +1375,8 @@ impl Tooled for LibraryView {
         // with the rows, or an empty result would lock the filter that emptied it in place.
         let table = self.table(self.section);
         let filters = table.filters(cx);
-        if !filters.is_empty() || table.narrowed(cx) {
+        let narrowable = !filters.iter().all(Filter::idle) || table.narrowed(cx);
+        if narrowable {
             tools.push(tools::filters(
                 &self.popovers,
                 &self.sliders[self.section.slot()],

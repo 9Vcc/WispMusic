@@ -178,6 +178,7 @@ impl TableSource for PlaylistSource {
             key: "filter-owned",
             label: t!("filter-owned"),
             on: self.owned,
+            idle: false,
         }));
         axes.extend(self.reach.axes(self.playlists(cx).mixed()));
         axes

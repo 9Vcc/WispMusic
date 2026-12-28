@@ -23,7 +23,7 @@ use anyhow::{Context as _, Result};
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use gpui::WindowDecorations;
 use gpui::{
-    App, Bounds, Context, DisplayId, EventEmitter, Pixels, Size, Subscription, Task, Window,
+    App, Bounds, Context, DisplayId, EventEmitter, Hsla, Pixels, Size, Subscription, Task, Window,
     WindowBounds, point, px, size,
 };
 use lyrics::LOCAL;
@@ -711,6 +711,8 @@ impl PageWidth {
 struct Appearance {
     theme: String,
     adaptive_theme: bool,
+    /// Whether the theme wears the system's accent colour in place of its own.
+    system_accent: bool,
     ambient: bool,
     ambient_motion: bool,
     visualizer: bool,
@@ -1150,6 +1152,7 @@ impl Default for Appearance {
         Self {
             theme: ThemeKind::System.id().to_owned(),
             adaptive_theme: false,
+            system_accent: false,
             ambient: true,
             ambient_motion: true,
             visualizer: true,
@@ -1208,6 +1211,8 @@ pub struct AppSettings {
     themes: Vec<ThemeVariant>,
     /// The bundled themes and `themes`, grouped the way the Appearance page lists them.
     families: Vec<ThemeFamily>,
+    /// The accent colour the system last reported, `None` while it reports none.
+    system_accent_colour: Option<Hsla>,
     store: StateStore,
     save: Option<Task<()>>,
     save_state: Option<Task<()>>,
@@ -1280,6 +1285,7 @@ impl AppSettings {
             path,
             themes,
             families,
+            system_accent_colour: None,
             store,
             save: None,
             save_state: None,
@@ -1935,6 +1941,11 @@ impl AppSettings {
         self.values.appearance.adaptive_theme
     }
 
+    /// Whether the theme wears the system's accent colour in place of its own.
+    pub fn system_accent(&self) -> bool {
+        self.values.appearance.system_accent
+    }
+
     /// The arrangement of the workspace's playback controls. Unknown saved ids use Classic, and
     /// so does Compact while the bar may float as an island, which is as low in every layout.
     /// Compact stays saved and comes back once the island is off.
@@ -2091,6 +2102,7 @@ impl AppSettings {
             blur_window: self.blur_window(),
             tint: None,
             tint_secondary: None,
+            accent: self.system_accent_colour.filter(|_| self.system_accent()),
         }
     }
 
@@ -3098,6 +3110,19 @@ impl AppSettings {
     pub fn set_adaptive_theme(&mut self, adaptive: bool, cx: &mut Context<Self>) {
         self.values.appearance.adaptive_theme = adaptive;
         self.schedule_save(cx);
+    }
+
+    pub fn set_system_accent(&mut self, follow: bool, cx: &mut Context<Self>) {
+        self.values.appearance.system_accent = follow;
+        self.schedule_save(cx);
+    }
+
+    /// Keeps the accent colour the system reports, which nothing saves.
+    pub(crate) fn report_accent(&mut self, accent: Option<Hsla>, cx: &mut Context<Self>) {
+        if self.system_accent_colour != accent {
+            self.system_accent_colour = accent;
+            cx.notify();
+        }
     }
 
     pub fn set_ambient(&mut self, ambient: bool, cx: &mut Context<Self>) {

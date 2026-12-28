@@ -408,7 +408,7 @@ impl RenderOnce for Page {
                     laid.update(cx, |laid, _| *laid = *place);
                     window.request_animation_frame();
                 }
-                Some(below_head(window, cx))
+                Some(table.head_height(window, cx))
             }
             None => None,
         };
@@ -416,7 +416,7 @@ impl RenderOnce for Page {
         // table's head that sticks under it, the same at every step of the fold.
         let top = match (&sticky, head) {
             (Some(sticky), head) => sticky.heights.compact + head.unwrap_or_default(),
-            (None, Some(head)) => head,
+            (None, Some(head)) => head.max(Chrome::sheet_corners(cx).top_right),
             (None, None) => Chrome::sheet_corners(cx).top_right,
         };
         // Frosted or opaque, the header hides what passes under it. A see-through window
@@ -570,10 +570,4 @@ impl Element for BelowHeader {
         let mask = self.mask(window);
         window.with_content_mask(Some(mask), |window| self.child.paint(window, cx));
     }
-}
-
-/// How far below the top of the page its scrollbar starts when a table fills it, which is under
-/// the table's head that sticks to the top as the page scrolls.
-fn below_head(window: &Window, cx: &App) -> Pixels {
-    ui::snapped(cx.theme().metrics.header, window).max(Chrome::sheet_corners(cx).top_right)
 }

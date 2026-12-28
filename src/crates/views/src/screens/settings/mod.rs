@@ -84,6 +84,7 @@ enum Slot {
     Folders,
     Theme,
     Adaptive,
+    SystemAccent,
     Icons,
     Corners,
     PageWidth,
@@ -614,7 +615,7 @@ impl SettingsView {
         self.previews.shown(page.tab());
         // a device plugged in since the list was read is only found by asking again
         if page.tab() == SettingsTab::Playback {
-            self.outputs.update(cx, |outputs, cx| outputs.refresh(cx));
+            let _refreshing = self.outputs.update(cx, |outputs, cx| outputs.refresh(cx));
         }
         if !std::mem::take(&mut self.keep_search) {
             self.clear_search(cx);
@@ -1013,6 +1014,10 @@ impl SettingsView {
             ),
             Slot::Theme => (t!("settings-theme"), t!("settings-theme-detail")),
             Slot::Adaptive => (t!("settings-adaptive"), t!("settings-adaptive-detail")),
+            Slot::SystemAccent => (
+                t!("settings-system-accent"),
+                t!("settings-system-accent-detail"),
+            ),
             Slot::Ambient => (t!("settings-ambient"), t!("settings-ambient-detail")),
             Slot::AmbientMotion => (
                 t!("settings-ambient-motion"),
@@ -1319,6 +1324,7 @@ impl SettingsView {
             Slot::Folders => self.folders(cx),
             Slot::Theme | Slot::Icons | Slot::Corners | Slot::PageWidth => div().into_any_element(),
             Slot::Adaptive => self.adaptive_row(cx),
+            Slot::SystemAccent => self.system_accent_row(cx),
             Slot::Ambient => self.ambient_row(cx),
             Slot::AmbientMotion => self.ambient_motion_row(cx),
             Slot::Visualizer => div().into_any_element(),

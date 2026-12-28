@@ -658,7 +658,7 @@ impl PlayerBar {
                                 .when((scale - 1.).abs() > COVER_REST, |this| {
                                     this.layer_scale(scale)
                                 })
-                                .child(Artwork::new(cover).size(artwork)),
+                                .child(Artwork::new(cover).size(artwork).animated(true)),
                         ),
                 )
                 .seen_as(COVER_FLIGHT)

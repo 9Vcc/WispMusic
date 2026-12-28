@@ -54,6 +54,7 @@ impl RenderOnce for Glyph {
         svg()
             .path(icons::path(self.icon))
             .size(glyph(cx.theme()))
+            .flex_none()
             .text_color(self.color)
     }
 }
@@ -230,6 +231,8 @@ impl RenderOnce for IndexCell {
                     .flex()
                     .items_center()
                     .justify_center()
+                    // keeps its size in a column narrower than it, as a single digit leaves
+                    .flex_none()
                     .size(HIT)
                     .when_some(preload.clone(), |this, preload| {
                         let hover_task = hover_task.clone();

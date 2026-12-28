@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cli::commands::{
-    self, Item, Kind, Level, PlaybackCommand, PlaylistCommand, ProviderCommand, QueueCommand,
-    Request, SearchQuery, Switch, Time, Watch,
+    self, Item, Kind, Level, OutputChoice, OutputCommand, PlaybackCommand, PlaylistCommand,
+    ProviderCommand, QueueCommand, Request, SearchQuery, Switch, Time, Watch,
 };
 use cli::wire::{
     self, Current, Failure, LyricsStatus, QueueEntry, QueueEntryKind, QueueSnapshot, Reply, State,
@@ -46,11 +46,14 @@ pub struct Control {
     issued: u64,
     /// A provider switch waiting for the session to settle before it answers.
     switching: Option<Switching>,
+    /// Playlist lists asked for before the library had any to show.
+    listing: Vec<oneshot::Sender<Reply>>,
     /// Command lines following what plays, as `wisp watch`.
     watchers: Vec<Watcher>,
     /// What keeps the watchers told, held only while there are any.
     watching: Option<([Subscription; 2], Task<()>)>,
     _session: Subscription,
+    _library: Subscription,
 }
 
 /// A `wisp watch` and what it was last told.
@@ -107,7 +110,11 @@ impl Control {
         library: Entity<Library>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let _session = cx.observe(&session, |this, _, cx| this.settle(cx));
+        let _session = cx.observe(&session, |this, _, cx| {
+            this.settle(cx);
+            this.list_playlists(cx);
+        });
+        let _library = cx.observe(&library, |this, _, cx| this.list_playlists(cx));
         Self {
             session,
             playback,
@@ -115,9 +122,11 @@ impl Control {
             pending: HashMap::new(),
             issued: 0,
             switching: None,
+            listing: Vec::new(),
             watchers: Vec::new(),
             watching: None,
             _session,
+            _library,
         }
     }
 
@@ -194,6 +203,7 @@ impl Control {
             Request::Queue(command) => return self.queue(command, reply, cx),
             Request::Playlists(command) => return self.playlists(command, reply, cx),
             Request::Provider(command) => return self.provider(command, reply, cx),
+            Request::Output(command) => return self.output(command, reply, cx),
             Request::Search(query) => return self.search(query, reply, cx),
             Request::Lyrics => Reply::Value(Value::Lyrics(lyrics(self.playback.read(cx), cx))),
             Request::Like(switch) => return self.like(switch, reply, cx),
@@ -243,15 +253,27 @@ impl Control {
         let completed = self
             .library
             .update(cx, |library, cx| library.save_track(track, wanted, cx));
+        self.answer_once(completed, Failure::FavoriteUpdateFailed, reply, cx);
+    }
+
+    /// Answers a change once `completed` tells how it ended, with `refusal` when it did not go
+    /// through.
+    fn answer_once(
+        &mut self,
+        completed: oneshot::Receiver<bool>,
+        refusal: Failure,
+        reply: oneshot::Sender<Reply>,
+        cx: &mut Context<Self>,
+    ) {
         let key = self.issued;
         self.issued += 1;
         let task = cx.spawn(async move |this, cx| {
             let answer = match completed.await {
                 Ok(true) => Reply::Done,
-                Ok(false) => Reply::Failed(Failure::FavoriteUpdateFailed),
-                Err(error) => {
-                    log::warn!("control: favorite update ended before it completed: {error}");
-                    Reply::Failed(Failure::FavoriteUpdateFailed)
+                Ok(false) => Reply::Failed(refusal),
+                Err(_) => {
+                    log::warn!("control: a change ended before it completed: {refusal:?}");
+                    Reply::Failed(refusal)
                 }
             };
             this.update(cx, |this, _| {
@@ -352,29 +374,28 @@ impl Control {
         })
     }
 
-    /// Lists or changes the listener's playlists. A change answers once Wisp has accepted it;
-    /// the app posts its own result when the provider finishes, as it does for edits in the UI.
+    /// Lists or changes the listener's playlists. A change answers once the provider has
+    /// accepted or refused it.
     fn playlists(
         &mut self,
         command: PlaylistCommand,
         reply: oneshot::Sender<Reply>,
         cx: &mut Context<Self>,
     ) {
-        if let PlaylistCommand::List = command {
-            let library = self.library.read(cx);
-            let items = [Shelf::Streaming, Shelf::Local]
-                .into_iter()
-                .flat_map(|shelf| library.state(shelf).playlists())
-                .map(|playlist| wire::PlaylistSummary {
-                    id: playlist.id.clone(),
-                    name: playlist.name.clone(),
-                    public: playlist.public,
-                    owned: playlist.owned,
-                })
-                .collect();
-            reply.send(Reply::Value(Value::Playlists(items))).ok();
-            return;
-        }
+        let command = match command {
+            PlaylistCommand::List => {
+                self.listing.push(reply);
+                return self.list_playlists(cx);
+            }
+            PlaylistCommand::Tracks { id } => return self.playlist_tracks(id, reply, cx),
+            PlaylistCommand::Play { id } => {
+                let shelf = Shelf::of(&id);
+                let client = self.session.read(cx).client_of(shelf);
+                let source = Source::Link(id.clone(), Linked::Playlist(id));
+                return self.fetch_into(vec![source], client, Place::Now, reply, cx);
+            }
+            command => command,
+        };
 
         let (shelf, id) = match &command {
             PlaylistCommand::Create { local, .. } => (
@@ -404,7 +425,9 @@ impl Control {
                 }
                 (Shelf::of(id), Some(id.clone()))
             }
-            PlaylistCommand::List => unreachable!(),
+            PlaylistCommand::List
+            | PlaylistCommand::Tracks { .. }
+            | PlaylistCommand::Play { .. } => unreachable!(),
         };
 
         let blocked = {
@@ -412,31 +435,199 @@ impl Control {
             library.playlist_busy() || id.as_deref().is_some_and(|id| library.reordering(id))
         };
         let signed_in = self.session.read(cx).client_of(shelf).is_some();
-        let answer = if blocked {
-            Reply::Failed(Failure::Busy)
-        } else if signed_in {
-            self.library.update(cx, |library, cx| match command {
-                PlaylistCommand::Create { name, tracks, .. } => {
-                    library.create_playlist(name, Addition::Tracks(tracks), shelf, cx)
-                }
-                PlaylistCommand::Rename { id, name } => library.rename_playlist(id, name, cx),
-                PlaylistCommand::Visibility { id, public } => {
-                    library.set_playlist_public(id, public, cx)
-                }
-                PlaylistCommand::AddTracks { id, tracks } => {
-                    library.add_tracks_to_playlist(id, Addition::Tracks(tracks), cx)
-                }
-                PlaylistCommand::RemoveTracks { id, tracks } => {
-                    library.remove_tracks_from_playlist(id, tracks, cx)
-                }
-                PlaylistCommand::Delete { id } => library.delete_playlist(id, cx),
-                PlaylistCommand::List => unreachable!(),
-            });
-            Reply::Done
-        } else {
-            Reply::Failed(Failure::SignedOut)
+        if blocked {
+            reply.send(Reply::Failed(Failure::Busy)).ok();
+            return;
+        }
+        if !signed_in {
+            reply.send(Reply::Failed(Failure::SignedOut)).ok();
+            return;
+        }
+        if let PlaylistCommand::RemoveTracks { id, tracks } = command {
+            self.library
+                .update(cx, |library, cx| library.remove_tracks_from_playlist(id, tracks, cx));
+            reply.send(Reply::Done).ok();
+            return;
+        }
+        let changed = self.library.update(cx, |library, cx| match command {
+            PlaylistCommand::Create { name, tracks, .. } => {
+                library.create_playlist(name, Addition::Tracks(tracks), shelf, cx)
+            }
+            PlaylistCommand::Rename { id, name } => library.rename_playlist(id, name, cx),
+            PlaylistCommand::Visibility { id, public } => {
+                library.set_playlist_public(id, public, cx)
+            }
+            PlaylistCommand::AddTracks { id, tracks } => {
+                library.add_tracks_to_playlist(id, Addition::Tracks(tracks), cx)
+            }
+            PlaylistCommand::Delete { id } => library.delete_playlist(id, cx),
+            PlaylistCommand::List
+            | PlaylistCommand::Tracks { .. }
+            | PlaylistCommand::Play { .. }
+            | PlaylistCommand::RemoveTracks { .. } => unreachable!(),
+        });
+        self.answer_once(changed, Failure::PlaylistUpdateFailed, reply, cx);
+    }
+
+    /// Answers every waiting `wisp playlist list`. Right after a start nothing is there to list
+    /// until the account has signed in and its playlists arrive, so they wait for that.
+    fn list_playlists(&mut self, cx: &mut Context<Self>) {
+        if self.listing.is_empty() {
+            return;
+        }
+        let items: Vec<wire::PlaylistSummary> = {
+            let library = self.library.read(cx);
+            let streaming = library.state(Shelf::Streaming).playlists();
+            let session = self.session.read(cx);
+            // with no client, as when the account cannot be reached, nothing is on its way
+            let arriving = session.is_pending()
+                || (session.client().is_some()
+                    && library.waiting(Shelf::Streaming, LibraryPart::Playlists));
+            if streaming.is_empty() && arriving {
+                return;
+            }
+            streaming
+                .iter()
+                .chain(library.state(Shelf::Local).playlists())
+                .map(|playlist| wire::PlaylistSummary {
+                    id: playlist.id.clone(),
+                    name: playlist.name.clone(),
+                    public: playlist.public,
+                    owned: playlist.owned,
+                    editable: playlist.takes_tracks(),
+                })
+                .collect()
         };
-        reply.send(answer).ok();
+        for reply in self.listing.drain(..) {
+            reply
+                .send(Reply::Value(Value::Playlists(items.clone())))
+                .ok();
+        }
+    }
+
+    /// Answers with every track of a playlist. Tracks whose removal still waits for its toast
+    /// are left out, as the playlist's page leaves them out.
+    fn playlist_tracks(
+        &mut self,
+        id: String,
+        reply: oneshot::Sender<Reply>,
+        cx: &mut Context<Self>,
+    ) {
+        let shelf = Shelf::of(&id);
+        let Some(client) = self.session.read(cx).client_of(shelf) else {
+            reply.send(Reply::Failed(Failure::SignedOut)).ok();
+            return;
+        };
+        let withheld = self.library.read(cx).withheld(&id);
+        let wanted = id.clone();
+        let read = Io::global(cx).spawn(async move { anyhow::Ok(client.playlist_tracks(&wanted).await) });
+        let key = self.issued;
+        self.issued += 1;
+        let task = cx.spawn(async move |this, cx| {
+            let read = join(read).await;
+            this.update(cx, |this, cx| {
+                let answer = match read {
+                    Ok(Ok(tracks)) => {
+                        let tracks = tracks
+                            .iter()
+                            .filter(|track| {
+                                track
+                                    .id
+                                    .as_deref()
+                                    .is_none_or(|track_id| !withheld.contains(track_id))
+                            })
+                            .map(wire_track)
+                            .collect();
+                        Reply::Value(Value::Tracks(tracks))
+                    }
+                    Ok(Err(error)) => {
+                        log::warn!("control: cannot list a playlist: {error:#}");
+                        noted(&error, cx);
+                        Reply::Failed(Failure::Unfetched(id))
+                    }
+                    Err(error) => {
+                        log::warn!("control: cannot list a playlist: {error:#}");
+                        Reply::Failed(Failure::Malformed)
+                    }
+                };
+                reply.send(answer).ok();
+                this.pending.remove(&key);
+            })
+            .ok();
+        });
+        self.pending.insert(key, task);
+    }
+
+    /// Lists the output devices, tells the chosen one or moves playback onto another. The
+    /// devices are read again first, since one plugged in lately is only found by asking. A
+    /// move answers once the device has opened, or would not.
+    fn output(
+        &mut self,
+        command: OutputCommand,
+        reply: oneshot::Sender<Reply>,
+        cx: &mut Context<Self>,
+    ) {
+        let outputs = Wisp::global(cx).outputs.clone();
+        let read = outputs.update(cx, |outputs, cx| outputs.refresh(cx));
+        let key = self.issued;
+        self.issued += 1;
+        let task = cx.spawn(async move |this, cx| {
+            let _ = read.await;
+            this.update(cx, |this, cx| {
+                this.pending.remove(&key);
+                let (listed, switching) = {
+                    let held = outputs.read(cx);
+                    let chosen = held.chosen();
+                    let listed: Vec<wire::Output> = held
+                        .devices()
+                        .iter()
+                        .map(|device| wire::Output {
+                            id: device.id.clone(),
+                            name: device.name.clone(),
+                            detail: device.detail.clone(),
+                            current: chosen == Some(device.id.as_str()),
+                            system: device.system,
+                            direct: device.direct,
+                        })
+                        .collect();
+                    (listed, held.switching())
+                };
+                let choice = match command {
+                    OutputCommand::List => {
+                        reply.send(Reply::Value(Value::Outputs(listed))).ok();
+                        return;
+                    }
+                    OutputCommand::Current => {
+                        let current = listed.into_iter().find(|output| output.current);
+                        reply.send(Reply::Value(Value::Output(current))).ok();
+                        return;
+                    }
+                    OutputCommand::Choose(choice) => choice,
+                };
+                let (id, name) = match choice {
+                    OutputChoice::System => (None, "the system default".to_owned()),
+                    OutputChoice::Device(wanted) => {
+                        let found = listed
+                            .iter()
+                            .find(|output| output.id == wanted)
+                            .or_else(|| listed.iter().find(|output| output.name == wanted));
+                        let Some(found) = found else {
+                            reply.send(Reply::Failed(Failure::UnknownOutput(wanted))).ok();
+                            return;
+                        };
+                        (Some(found.id.clone()), found.name.clone())
+                    }
+                };
+                if switching {
+                    reply.send(Reply::Failed(Failure::Busy)).ok();
+                    return;
+                }
+                let moved = outputs.update(cx, |outputs, cx| outputs.choose(id, cx));
+                this.answer_once(moved, Failure::OutputFailed(name), reply, cx);
+            })
+            .ok();
+        });
+        self.pending.insert(key, task);
     }
 
     /// Plays or queues the best match of `text` and `kind` in the local library, ranked as the

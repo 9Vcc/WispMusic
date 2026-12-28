@@ -275,7 +275,9 @@ impl EqualizerView {
         .left()
         .w(Picker::REGULAR)
         .on_open(cx.listener(|this, _, _, cx| {
-            this.outputs.update(cx, |outputs, cx| outputs.refresh(cx));
+            let _refreshing = this
+                .outputs
+                .update(cx, |outputs, cx| outputs.refresh(cx));
         }))
         .menu(self.device_menu.menu("equalizer-rule-devices-menu"))
         .items(items);

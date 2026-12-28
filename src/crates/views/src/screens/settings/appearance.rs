@@ -35,7 +35,7 @@ impl SettingsView {
         vec![
             Group::new("settings-theme", "icons/palette.svg")
                 .cards(Slot::Theme)
-                .rows([Slot::Adaptive]),
+                .rows([Slot::Adaptive, Slot::SystemAccent]),
             Group::new("settings-icons", "icons/layout-grid.svg").cards(Slot::Icons),
             Group::new("settings-corners", "icons/maximize.svg").cards(Slot::Corners),
             Group::new("settings-page-width", "icons/columns-3.svg").cards(Slot::PageWidth),
@@ -684,6 +684,24 @@ impl SettingsView {
             }
         }));
 
+        self.row(title, control.into_any_element())
+    }
+
+    pub(super) fn system_accent_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.settings.read(cx).system_accent();
+        let title = t!("settings-system-accent");
+        let control = chip(
+            "system-accent-chip",
+            "icons/palette.svg",
+            title.clone(),
+            title.clone(),
+            on,
+            cx,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.settings
+                .update(cx, |settings, cx| settings.set_system_accent(!on, cx));
+        }));
         self.row(title, control.into_any_element())
     }
 }

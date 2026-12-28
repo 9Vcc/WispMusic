@@ -609,6 +609,25 @@ impl MenuItem {
     }
 }
 
+/// What a menu header's own buttons need to act like the rows below them.
+#[derive(Clone)]
+pub struct MenuGrip {
+    action: Option<Action>,
+    searches: Rc<[MenuSearch]>,
+}
+
+impl MenuGrip {
+    /// Closes the menu the way picking a row does. A menu that stays open after its rows are
+    /// picked stays open here too.
+    pub fn close(&self, window: &mut Window, cx: &mut App) {
+        let Some(action) = self.action.as_ref() else {
+            return;
+        };
+        release(&self.searches, window, cx);
+        action(&ClickEvent::default(), window, cx);
+    }
+}
+
 /// The press that opened a menu, which picks the row it is released over.
 #[derive(Clone)]
 struct MenuPress {
@@ -616,6 +635,11 @@ struct MenuPress {
     at: Point<Pixels>,
     /// Whether the press still counts, for a menu whose last frame can outlive the press.
     still_held: Option<StillHeld>,
+}
+
+enum Header {
+    Ready(AnyElement),
+    Grip(Box<dyn FnOnce(MenuGrip) -> AnyElement + 'static>),
 }
 
 #[derive(IntoElement)]
@@ -629,7 +653,7 @@ pub struct Menu {
     priority: usize,
     deferred: bool,
     scrollbar: Option<Entity<Scrollbar>>,
-    header: Option<AnyElement>,
+    header: Option<Header>,
     search: Option<MenuSearch>,
     hover_guard: Option<SubmenuState>,
     /// The states of the submenus this submenu sits inside, outermost first.
@@ -762,14 +786,26 @@ impl Menu {
     }
 
     pub fn header(mut self, header: impl IntoElement) -> Self {
-        self.header = Some(header.into_any_element());
+        self.header = Some(Header::Ready(header.into_any_element()));
+        self
+    }
+
+    /// Draws the header `build` makes from the menu's grip, so a button in it can close the menu
+    /// the way a row does.
+    pub fn header_with<E: IntoElement>(
+        mut self,
+        build: impl FnOnce(MenuGrip) -> E + 'static,
+    ) -> Self {
+        self.header = Some(Header::Grip(Box::new(move |grip| {
+            build(grip).into_any_element()
+        })));
         self
     }
 
     /// Draws `search` as the header. The arrow keys and Enter then walk and pick the rows
     /// that can be clicked, and the field keeps focus for as long as the menu is drawn.
     pub fn search(mut self, search: MenuSearch) -> Self {
-        self.header = Some(search.input.clone().into_any_element());
+        self.header = Some(Header::Ready(search.input.clone().into_any_element()));
         self.search = Some(search);
         self
     }
@@ -844,6 +880,13 @@ impl RenderOnce for Menu {
             searches.push(inner.clone());
         }
         let searches: Rc<[MenuSearch]> = searches.into();
+        let header = header.map(|header| match header {
+            Header::Ready(element) => element,
+            Header::Grip(build) => build(MenuGrip {
+                action: action.clone(),
+                searches: searches.clone(),
+            }),
+        });
         let dismiss = dismiss.map(|dismiss| -> Close {
             let searches = searches.clone();
             Rc::new(move |_, window, cx| {
