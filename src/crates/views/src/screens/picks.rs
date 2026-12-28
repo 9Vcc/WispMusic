@@ -65,7 +65,7 @@ impl Render for DailyEmpty {
             .when(!loading, |this| {
                 this.child(
                     Button::new("daily-refresh")
-                        .outline()
+                        .secondary()
                         .icon("icons/refresh-cw.svg")
                         .label(t!("daily-refresh"))
                         .on_click(cx.listener(|this, _, _, cx| {

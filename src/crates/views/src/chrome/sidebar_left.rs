@@ -3,8 +3,8 @@ use std::rc::Rc;
 
 use ui::{
     ActiveTheme as _, Card, Deck, DraggedPin, Edge, MenuItem, Panel, Picker, Pin, PinKind,
-    Pinnable as _, Popup, SNUG, Scroller, Shield, Side, Spot, Text, Vacancy, drop_gap, drop_into,
-    drop_marker,
+    Pinnable as _, Popup, SNUG, Scroller, Shield, Side, Smooth as _, Spot, Text, Vacancy, drop_gap,
+    drop_into, drop_marker,
 };
 
 use gpui::accesskit::Role;
@@ -959,14 +959,14 @@ impl Render for SidebarLeft {
         if self.resize.gliding() {
             window.request_animation_frame();
         }
-        let animated_width = match dragged {
+        let animated_width = window.pixel_snap(match dragged {
             Some(width) => width,
             None => self.rest_width() * amount,
-        };
-        let target_width = match dragged {
+        });
+        let target_width = window.pixel_snap(match dragged {
             Some(_) => self.resize.drag.unwrap_or(animated_width),
             None => self.rest_width() * amount,
-        };
+        });
         self.present(animated_width, target_width, cx);
         let theme = *cx.theme();
         let sidebar_bg = theme.sidebar;
@@ -1157,7 +1157,11 @@ fn caption(kind: &'static str, marked: bool, cx: &App) -> impl IntoElement {
                     .text_color(theme.primary.opacity(PIN_MARK)),
             )
         })
-        .child(div().min_w_0().truncate().child(i18n::lookup(kind, None)))
+        .child(
+            div()
+                .min_w_0()
+                .child(ui::ClippedText::new("kind", i18n::lookup(kind, None))),
+        )
 }
 
 fn hint(cx: &App) -> AnyElement {
@@ -1174,7 +1178,7 @@ fn hint(cx: &App) -> AnyElement {
         .mx_2()
         .px_2()
         .py_1()
-        .rounded(theme.radius)
+        .smooth(theme.radius)
         .border_1()
         .border_dashed()
         .border_color(theme.sidebar_border)

@@ -25,6 +25,11 @@ const FADE: Duration = Duration::from_millis(320);
 const FRAME: Duration = Duration::from_micros(16_667);
 
 const SURFACE_TINT: f32 = 0.5;
+/// How light the colour a tint gives the grey controls is on a dark theme and on a light one. It is
+/// thinned to their own alpha, so they stand a little apart from the page in its own hue.
+const CONTROL_DARK: f32 = 0.72;
+const CONTROL_LIGHT: f32 = 0.3;
+const MAX_CONTROL_SATURATION: f32 = 0.7;
 const BORDER_TINT: f32 = 0.4;
 const TEXT_TINT: f32 = 0.12;
 const MAX_WASH_SATURATION: f32 = 0.7;
@@ -45,6 +50,17 @@ const LIFT_STEP: f32 = 0.005;
 const NEUTRAL_PIVOT: f32 = 0.5;
 /// The least lightness gap `legible` leaves between a tint and the surface under it.
 const LEGIBLE_DISTANCE: f32 = 0.34;
+/// How round a cover is at the most, as the phone app draws it: `COVER_THUMB` of the side up to
+/// a thumb of `THUMB`, `COVER_CARD` of it from a card of `CARD` on, and evenly between the two.
+const COVER_THUMB: f32 = 0.23;
+const COVER_CARD: f32 = 0.11;
+const THUMB: Pixels = px(52.);
+const CARD: Pixels = px(156.);
+/// How much of that roundness the Rounded corners give a cover. Tighter corners give less in step
+/// with their radius, and Round ones all of it.
+const COVER_ROUNDED: f32 = 0.73;
+/// How many times the theme radius a menu's corners take.
+const PANEL_ROUNDING: f32 = 1.4;
 const SYSTEM_FILLS: bool = cfg!(target_os = "windows");
 
 /// The share of the page colour a card paints over the page it sits on. A card takes the page's
@@ -265,6 +281,10 @@ pub struct ThemeOverrides {
     pub secondary: Option<String>,
     pub secondary_hover: Option<String>,
     pub secondary_active: Option<String>,
+    pub control: Option<String>,
+    pub control_hover: Option<String>,
+    pub control_active: Option<String>,
+    pub control_wide: Option<String>,
     pub primary: Option<String>,
     pub primary_foreground: Option<String>,
     pub primary_hover: Option<String>,
@@ -362,6 +382,10 @@ impl ThemeOverrides {
                 | "secondary"
                 | "secondary_hover"
                 | "secondary_active"
+                | "control"
+                | "control_hover"
+                | "control_active"
+                | "control_wide"
                 | "primary"
                 | "primary_foreground"
                 | "primary_hover"
@@ -412,6 +436,10 @@ impl ThemeOverrides {
             secondary,
             secondary_hover,
             secondary_active,
+            control,
+            control_hover,
+            control_active,
+            control_wide,
             primary,
             primary_foreground,
             primary_hover,
@@ -467,6 +495,18 @@ pub struct Theme {
     /// usually covers, so only what shows through a hover moved, not its contrast.
     pub secondary_hover: Hsla,
     pub secondary_active: Hsla,
+    /// The translucent grey of a secondary button at rest, hovered and pressed. It tints whatever
+    /// it stands on, so it reads over a coloured banner as well as over the page. A tint
+    /// gives it its hue, and a theme file that sets a foreground but none of these gets them mixed
+    /// from that.
+    pub control: Hsla,
+    pub control_hover: Hsla,
+    pub control_active: Hsla,
+    /// The quieter half of `control`, for a ground that lies flat on the page and is wide or always
+    /// there: a text field, a segmented control, a switch that is off or a chip that is not
+    /// chosen. Laid on itself it marks the chosen segment. What floats over content is glass
+    /// instead.
+    pub control_wide: Hsla,
     pub primary: Hsla,
     pub primary_foreground: Hsla,
     pub primary_hover: Hsla,
@@ -541,6 +581,10 @@ impl Theme {
             // 26/255，落在深底上几乎看不出。新的提亮约 38/255。
             secondary_hover: rgba(0x4a4a4a99).into(),
             secondary_active: rgba(0x5c5c5cb3).into(),
+            control: rgba(0xfafafa18).into(),
+            control_hover: rgba(0xfafafa26).into(),
+            control_active: rgba(0xfafafa36).into(),
+            control_wide: rgba(0xfafafa0d).into(),
             primary: rgb(0xfafafa).into(),
             primary_foreground: rgb(0x171717).into(),
             primary_hover: rgba(0xe5e5e5b3).into(),
@@ -592,6 +636,10 @@ impl Theme {
             // 新的压暗约 25/255，悬停行一眼可见。
             secondary_hover: rgba(0xc9c9c980).into(),
             secondary_active: rgba(0xa3a3a3b3).into(),
+            control: rgba(0x17171714).into(),
+            control_hover: rgba(0x17171721).into(),
+            control_active: rgba(0x17171730).into(),
+            control_wide: rgba(0x1717170c).into(),
             primary: rgb(0x171717).into(),
             primary_foreground: rgb(0xfafafa).into(),
             primary_hover: rgba(0x262626b3).into(),
@@ -636,6 +684,8 @@ impl Theme {
     }
 
     pub fn tinted(mut self, tint: Hsla) -> Self {
+        let dark = self.background.l < 0.5;
+
         macro_rules! wash {
             ($strength:expr, $($field:ident),+ $(,)?) => {
                 $(self.$field = wash(self.$field, tint, $strength);)+
@@ -655,6 +705,23 @@ impl Theme {
             table_head,
             table_hover,
         );
+        for control in [
+            &mut self.control,
+            &mut self.control_hover,
+            &mut self.control_active,
+            &mut self.control_wide,
+        ] {
+            // A wash keeps the lightness, and one this near to white or black shows no hue.
+            *control = Hsla {
+                h: tint.h,
+                s: tint.s.min(MAX_CONTROL_SATURATION),
+                l: match dark {
+                    true => CONTROL_DARK,
+                    false => CONTROL_LIGHT,
+                },
+                a: control.a,
+            };
+        }
         wash!(
             BORDER_TINT,
             border,
@@ -721,6 +788,7 @@ impl Theme {
             self.secondary_active,
             self.secondary_hover,
             self.secondary,
+            self.control,
             self.muted,
             self.sidebar_accent,
         ];
@@ -894,6 +962,10 @@ impl Theme {
             secondary,
             secondary_hover,
             secondary_active,
+            control,
+            control_hover,
+            control_active,
+            control_wide,
             primary,
             primary_foreground,
             primary_hover,
@@ -933,6 +1005,16 @@ impl Theme {
 
         apply_color!(background);
         apply_color!(foreground);
+        if overrides.foreground.is_some() {
+            for control in [
+                &mut self.control,
+                &mut self.control_hover,
+                &mut self.control_active,
+                &mut self.control_wide,
+            ] {
+                *control = self.foreground.alpha(control.a);
+            }
+        }
         apply_color!(border);
         apply_color!(muted);
         apply_color!(overlay);
@@ -941,6 +1023,10 @@ impl Theme {
         apply_color!(secondary);
         apply_color!(secondary_hover);
         apply_color!(secondary_active);
+        apply_color!(control);
+        apply_color!(control_hover);
+        apply_color!(control_active);
+        apply_color!(control_wide);
         apply_color!(primary);
         apply_color!(primary_foreground);
         apply_color!(primary_hover);
@@ -1018,6 +1104,10 @@ impl Theme {
             &mut self.secondary,
             &mut self.secondary_hover,
             &mut self.secondary_active,
+            &mut self.control,
+            &mut self.control_hover,
+            &mut self.control_active,
+            &mut self.control_wide,
             &mut self.muted,
             &mut self.table_hover,
             &mut self.table_active,
@@ -1067,6 +1157,50 @@ impl Theme {
         theme.tint = look.tint;
         theme.tint_secondary = look.tint_secondary;
         theme
+    }
+
+    /// The corner radius of a control `height` tall. Round enough corners turn it into a capsule,
+    /// and an icon as wide as tall into a circle, while Square and Subtle ones keep the radius.
+    pub fn capsule(&self, height: Pixels) -> Pixels {
+        match self.radius >= Rounding::Rounded.radius() {
+            true => height / 2.,
+            false => self.radius.min(height / 2.),
+        }
+    }
+
+    /// The corner radius of a cover `side` across. It follows the side rather than the theme's
+    /// radius alone, so no cover comes near a circle, which would read as an artist.
+    pub fn cover_radius(&self, side: Pixels) -> Pixels {
+        let (thumb, card) = (THUMB * COVER_THUMB, CARD * COVER_CARD);
+        let most = match side {
+            side if side <= THUMB => side * COVER_THUMB,
+            side if side >= CARD => side * COVER_CARD,
+            side => thumb + (card - thumb) * ((side - THUMB) / (CARD - THUMB)),
+        };
+        let (rounded, round) = (Rounding::Rounded.radius(), Rounding::Round.radius());
+        let share = match self.radius <= rounded {
+            true => self.radius / rounded * COVER_ROUNDED,
+            false => {
+                let past = ((self.radius - rounded) / (round - rounded)).min(1.);
+                COVER_ROUNDED + (1. - COVER_ROUNDED) * past
+            }
+        };
+        most * share
+    }
+
+    /// The corner radius of a ground that keeps `room` around a cover `side` across, so that the two
+    /// curves run alongside each other. A square cover stands on a square ground.
+    pub fn cover_ground(&self, side: Pixels, room: Pixels) -> Pixels {
+        match self.cover_radius(side) {
+            cover if cover > Pixels::ZERO => cover + room,
+            _ => Pixels::ZERO,
+        }
+    }
+
+    /// The corner radius of a raised panel that holds rows, such as a menu. It is a little
+    /// rounder than the rows themselves, which `tucked` keeps concentric inside it.
+    pub fn panel_radius(&self) -> Pixels {
+        (self.radius * PANEL_ROUNDING).min(Rounding::Round.radius())
     }
 
     pub fn text(&self, step: Text) -> Pixels {
@@ -1348,6 +1482,80 @@ mod tests {
                 assert!(ratio >= LEGIBLE, "{hue} reads at {ratio}");
             }
         }
+    }
+
+    #[test]
+    fn a_theme_file_mixes_its_controls_from_its_own_foreground() {
+        let foreground: Hsla = rgb(0x405055).into();
+        let paper = ThemeOverrides {
+            foreground: Some("#405055".to_owned()),
+            control_active: Some("#ff000080".to_owned()),
+            ..ThemeOverrides::default()
+        };
+        let theme = Theme::dark().with_overrides(&paper);
+
+        assert_eq!(theme.control, foreground.alpha(Theme::dark().control.a));
+        assert_eq!(theme.control_active, rgba(0xff000080).into());
+    }
+
+    #[test]
+    fn a_tint_colours_the_controls_without_making_them_heavier() {
+        let tint = gpui::hsla(0.6, 0.6, 0.5, 1.);
+        for plain in [Theme::dark(), Theme::light()] {
+            let (rest, tinted) = (plain.control, plain.tinted(tint).control);
+            assert_eq!(tinted.a, rest.a);
+            let rgb = plain.background.blend(tinted).to_rgb();
+            assert!(rgb.b - rgb.r > 0.02, "{rgb:?}");
+        }
+    }
+
+    #[test]
+    fn a_ground_follows_the_cover_on_it_and_stays_square_with_it() {
+        for rounding in Rounding::ALL {
+            let theme = Theme {
+                radius: rounding.radius(),
+                ..Theme::dark()
+            };
+            let ground = theme.cover_ground(px(76.), px(10.));
+            match rounding {
+                Rounding::Square => assert_eq!(ground, px(0.)),
+                _ => assert_eq!(ground, theme.cover_radius(px(76.)) + px(10.)),
+            }
+        }
+    }
+
+    #[test]
+    fn only_round_corners_turn_a_control_into_a_capsule() {
+        let radius = |rounding: Rounding| {
+            let theme = Theme {
+                radius: rounding.radius(),
+                ..Theme::dark()
+            };
+            theme.capsule(px(32.))
+        };
+        assert_eq!(
+            Rounding::ALL.map(radius),
+            [px(0.), px(6.), px(16.), px(16.)]
+        );
+    }
+
+    #[test]
+    fn no_cover_rounds_past_the_phone() {
+        let radius = |rounding: Rounding, side: f32| {
+            let theme = Theme {
+                radius: rounding.radius(),
+                ..Theme::dark()
+            };
+            theme.cover_radius(px(side)) / px(side)
+        };
+        for side in [20., 36., 52., 100., 156., 192., 600.] {
+            let shares = Rounding::ALL.map(|rounding| radius(rounding, side));
+            assert_eq!(shares[0], 0.);
+            assert!(shares.is_sorted(), "{side}");
+            assert!(shares[3] < 0.231, "{side}");
+        }
+        assert!((radius(Rounding::Rounded, 192.) - 0.08).abs() < 0.001);
+        assert!((radius(Rounding::Round, 192.) - 0.11).abs() < 0.001);
     }
 
     #[test]

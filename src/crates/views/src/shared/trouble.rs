@@ -74,7 +74,7 @@ pub(crate) fn lost(
         Button::new(id)
             .label(t!("trouble-retry"))
             .icon("icons/refresh-cw.svg")
-            .outline()
+            .secondary()
             .on_click(retry),
     )
 }

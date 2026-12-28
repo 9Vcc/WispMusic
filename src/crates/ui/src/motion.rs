@@ -38,7 +38,7 @@ const SCALE_REST: f32 = 1e-4;
 const PRESS_LANDED: f32 = 0.85;
 /// The longest step a stepped spring takes in one frame, so a frame that comes late after a
 /// stall resumes the motion rather than jumping to its end.
-const STEP_STALL: Duration = Duration::from_millis(64);
+pub(crate) const STEP_STALL: Duration = Duration::from_millis(64);
 
 type Hover = Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
 
@@ -74,6 +74,18 @@ impl Springs {
     /// Something large travelling to a new place, such as the playing cover flying into the
     /// fullscreen player or sliding aside for a panel.
     pub const FLIGHT: SpringConfig = spring(0.42, 0.);
+
+    /// A seek line or a volume slider swelling under the pointer that takes hold of it and
+    /// thinning once it lets go, at the listener's pace.
+    pub fn grip() -> SpringConfig {
+        spring(0.32 * pace().scale(), 0.12)
+    }
+
+    /// The fill of a seek line or volume slider gliding to a pressed place without overshooting
+    /// the pointer, at the listener's pace.
+    pub fn scrubber() -> SpringConfig {
+        spring(0.15 * pace().scale(), 0.)
+    }
 
     /// Moves artwork between the player bar and fullscreen without a bounce.
     pub const ARTWORK_FLIGHT: SpringConfig = spring(0.32, 0.);
@@ -712,6 +724,34 @@ pub(crate) fn solid_fill(style: &StyleRefinement) -> Option<Hsla> {
 /// Hover highlights that fade out, in place of `hover`. Each needs an element with an id that
 /// is unique within the view, and leaves it no `on_hover` for anything else.
 pub trait Glowing: StatefulInteractiveElement + Styled + Sized {
+    /// [`glowing`] as a method. See [`Self::glow_level`].
+    fn glow_level(
+        self,
+        id: &ElementId,
+        on: bool,
+        hover: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (Self, f32) {
+        self.glow_level_hearing(id, on, hover, None, window, cx)
+    }
+
+    /// [`glow_level`](Self::glow_level) that also tells `heard` as the pointer comes and goes,
+    /// since the glow holds the element's own `on_hover`.
+    fn glow_level_hearing(
+        self,
+        id: &ElementId,
+        on: bool,
+        hover: f32,
+        heard: Option<Hover>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (Self, f32) {
+        let glow = Glow::keyed(id, window, cx);
+        let level = glow.update(cx, |glow, cx| glow.peaked(on, hover, window, cx));
+        (hearing(self, glow, heard), level)
+    }
+
     /// Fills the element with `fill` under the pointer at once, and lets the fill fade back to
     /// the element's own background once the pointer leaves. Call it after `bg`.
     fn glow(self, fill: Hsla, window: &mut Window, cx: &mut App) -> Self {
@@ -1013,6 +1053,11 @@ struct GrowState {
 }
 
 pub trait Pressing: InteractiveElement + Styled + ParentElement + Sized {
+    /// Upstream-compatible name for [`pressed`](Self::pressed).
+    fn pressing(self, id: &ElementId, depth: f32, window: &mut Window, cx: &mut App) -> Self {
+        self.pressed(id, depth, window, cx)
+    }
+
     /// Scales the element down while it is held, springing back on release.
     fn pressed(self, id: &ElementId, depth: f32, window: &mut Window, cx: &mut App) -> Self {
         self.pressed_around(id, depth, 1., None, window, cx)

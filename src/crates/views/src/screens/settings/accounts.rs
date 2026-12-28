@@ -12,8 +12,8 @@ use music::{AccountChoices, SignIn, SignInPrompt};
 use router::{Destination, SettingsPage, navigate};
 use state::{Failure, Scan, SessionState, Wisp};
 use ui::{
-    ActiveTheme as _, Avatar, Button, HoverFade, Initials, LEADING, Modal, Radio, Skeleton, Text,
-    Theme, mix,
+    ActiveTheme as _, Avatar, Button, ClippedText, HoverFade, Initials, LEADING, Modal, Radio,
+    Skeleton, Smooth as _, Text, Theme, mix,
 };
 
 use super::rows::drill;
@@ -192,7 +192,7 @@ impl SettingsView {
                 .label(t!("settings-rescan"))
                 .icon("icons/refresh-cw.svg")
                 .small()
-                .outline()
+                .secondary()
                 .disabled(scanning.is_some())
                 .on_click(cx.listener(|this, _, _, cx| this.rescan_local_folder(cx)))
         });
@@ -274,8 +274,7 @@ impl SettingsView {
                     .child(
                         div()
                             .min_w_0()
-                            .truncate()
-                            .child(SharedString::from(path.clone())),
+                            .child(ClippedText::new("path", SharedString::from(path.clone()))),
                     )
                     .child(
                         Button::new(SharedString::from(format!("open-local-folder-{path}")))
@@ -533,7 +532,7 @@ impl SettingsView {
         Button::new(SharedString::from(format!("cancel-{id}")))
             .label(t!("common-cancel"))
             .small()
-            .outline()
+            .secondary()
             .on_click(cx.listener(|this, _, _, cx| this.abandon(cx)))
             .into_any_element()
     }
@@ -1027,7 +1026,7 @@ impl RenderOnce for ProviderRow {
             .flex_col()
             .mx_neg_3()
             .px_3()
-            .rounded(theme.radius)
+            .smooth(theme.radius)
             .relative()
             .bg(fill)
             .when(active, |this| {
@@ -1035,7 +1034,7 @@ impl RenderOnce for ProviderRow {
                     div()
                         .absolute()
                         .inset_0()
-                        .rounded(theme.radius)
+                        .smooth(theme.radius)
                         .border_1()
                         .border_color(theme.primary.opacity(ACTIVE_EDGE)),
                 )
@@ -1072,22 +1071,22 @@ impl RenderOnce for ProviderRow {
                             .min_w_0()
                             .child(
                                 div()
-                                    .truncate()
+                                    .min_w_0()
                                     .line_height(relative(LEADING))
                                     .text_size(theme.text(Text::Body))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(name),
+                                    .child(ClippedText::new("name", name)),
                             )
                             .children(status.map(|status| {
                                 div()
-                                    .truncate()
+                                    .min_w_0()
                                     .line_height(relative(LEADING))
                                     .text_size(theme.text(Text::Small))
                                     .text_color(match active {
                                         true => theme.primary,
                                         false => theme.muted_foreground,
                                     })
-                                    .child(status)
+                                    .child(ClippedText::new("status", status))
                             })),
                     )
                     .child(div().flex().flex_none().items_center().child(trailing)),
@@ -1131,12 +1130,12 @@ pub(super) fn account_error(error: &Failure, cx: &App) -> impl IntoElement {
         .child(
             div()
                 .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
                 .line_height(relative(LEADING))
                 .text_size(theme.text(Text::Small))
                 .text_color(theme.muted_foreground)
-                .child(crate::shared::trouble::short(error)),
+                .child(ClippedText::new(
+                    "error",
+                    crate::shared::trouble::short(error),
+                )),
         )
 }

@@ -253,14 +253,14 @@ impl Render for SidebarRight {
         if self.resize.gliding() {
             window.request_animation_frame();
         }
-        let animated_width = match dragged {
+        let animated_width = window.pixel_snap(match dragged {
             Some(width) => width,
             None => self.width * amount,
-        };
-        let target_width = match dragged {
+        });
+        let target_width = window.pixel_snap(match dragged {
             Some(_) => self.resize.drag.unwrap_or(animated_width),
             None => self.width * amount,
-        };
+        });
         self.present(animated_width, target_width, cx);
         if amount <= 0. || !Self::available(window) {
             return div().into_any_element();

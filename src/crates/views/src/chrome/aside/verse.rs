@@ -878,7 +878,6 @@ pub(super) fn secondary_lyrics_lane(
     plan: Option<&Wrapped>,
     line_passed: bool,
     position: std::time::Duration,
-    dimming: Option<u64>,
     voice: Voice,
     sung: &Sung,
 ) -> gpui::AnyElement {
@@ -930,15 +929,7 @@ pub(super) fn secondary_lyrics_lane(
                 (_, _, Some(plan)) => this.child(fixed_lyrics_lane(&plan.text, voice, &still)),
                 _ => this.child(SharedString::from(lane.text.clone())),
             });
-    let held = shade(true);
-    let lyrics = match dimming {
-        Some(departure) => lyrics
-            .motion(("lane-dim", departure as usize), Motion::Quick, {
-                move |this, t| this.text_color(mix(held, tint, t))
-            })
-            .into_any_element(),
-        None => lyrics.text_color(tint).into_any_element(),
-    };
+    let lyrics = lyrics.text_color(tint).into_any_element();
     div()
         .flex()
         .flex_col()
@@ -1159,13 +1150,20 @@ pub(super) fn needs_space(left: &str, right: &str) -> bool {
 
 /// How far along a transition started at this moment is, asking for frames while
 /// it runs.
-pub(super) fn ramp(at: std::time::Instant, window: &mut Window) -> f32 {
-    let span = Motion::Base.span().as_secs_f32().max(f32::EPSILON);
-    let progress = (at.elapsed().as_secs_f32() / span).clamp(0., 1.);
+pub(super) fn elapsed(
+    at: std::time::Instant,
+    span: std::time::Duration,
+    window: &mut Window,
+) -> f32 {
+    let progress = (at.elapsed().as_secs_f32() / span.as_secs_f32().max(f32::EPSILON)).clamp(0., 1.);
     if progress < 1. {
         window.request_animation_frame();
     }
-    ease_out_expo(progress)
+    progress
+}
+
+pub(super) fn ramp(at: std::time::Instant, window: &mut Window) -> f32 {
+    ease_out_expo(elapsed(at, Motion::Base.span(), window))
 }
 
 pub(super) fn bass_energy(spectrum: &Spectrum) -> f32 {
@@ -1185,6 +1183,7 @@ pub(super) fn approach(current: f32, target: f32, elapsed: f32, tau: f32) -> f32
     current + (target - current) * blend
 }
 
+#[cfg(test)]
 pub(super) fn breath_weight(elapsed: std::time::Duration, entering: bool) -> f32 {
     let progress = match entering {
         true => (elapsed.as_secs_f32() / BREATH_IN_SECS).clamp(0., 1.),
@@ -1696,8 +1695,11 @@ pub(super) fn active_lyrics_row(lines: &[music::LyricsLine], position: std::time
     if let Some(index) = sung_line(lines, position) {
         return Some(line_row(lines, index));
     }
-    let index = active_instrumental(lines, position)?;
-    line_row(lines, index).checked_sub(1)
+    match active_instrumental(lines, position) {
+        Some(index) => line_row(lines, index).checked_sub(1),
+        // nothing is sung yet, and the sheet stands at its first line
+        None => (!lines.is_empty()).then_some(0),
+    }
 }
 
 pub(super) fn sung_line(lines: &[music::LyricsLine], position: std::time::Duration) -> Option<usize> {
@@ -1744,22 +1746,17 @@ pub(super) fn adrift(
     row: impl Styled + IntoElement,
     shift: Pixels,
     margined: bool,
-    window: &Window,
 ) -> gpui::AnyElement {
     if shift == px(0.) && !margined {
         return row.into_any_element();
     }
-    let grid = snapped(shift, window);
 
     div()
         .w_full()
         .flex()
         .flex_col()
         .items_start()
-        .child(
-            row.top(grid)
-                .layer_translate(gpui::point(px(0.), shift - grid)),
-        )
+        .child(row.top(shift))
         .into_any_element()
 }
 
@@ -1871,6 +1868,8 @@ impl<'a> LaidRows<'a> {
 pub(super) struct Drag {
     pub(super) step: Pixels,
     pub(super) beat: f32,
+    /// How much of the sheet's movement the last row skips.
+    pub(super) trail: f32,
     pub(super) downward: bool,
     pub(super) most: Pixels,
 }

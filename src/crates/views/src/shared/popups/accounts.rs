@@ -5,7 +5,7 @@ use gpui::prelude::*;
 use gpui::{App, FontWeight, SharedString, Window, div, px};
 use i18n::t;
 use music::{AccountChoice, AccountChoices, AccountKind};
-use ui::{ActiveTheme as _, Button, Glowing as _, Initials, Modal, Text};
+use ui::{ActiveTheme as _, Button, Glowing as _, Initials, Modal, Smooth as _, Text};
 
 const AVATAR: gpui::Pixels = px(32.);
 
@@ -90,7 +90,7 @@ impl RenderOnce for AccountPicker {
                             .gap_3()
                             .w_full()
                             .p_2()
-                            .rounded(theme.radius)
+                            .smooth(theme.radius)
                             .border_1()
                             .border_color(theme.border)
                             .cursor_pointer()
@@ -102,14 +102,14 @@ impl RenderOnce for AccountPicker {
                                     .min_w_0()
                                     .child(
                                         div()
-                                            .truncate()
+                                            .min_w_0()
                                             .font_weight(FontWeight::MEDIUM)
                                             .child(SharedString::from(account.name)),
                                     )
                                     .when_some(account.detail, |this, detail| {
                                         this.child(
                                             div()
-                                                .truncate()
+                                                .min_w_0()
                                                 .text_size(theme.text(Text::Small))
                                                 .text_color(theme.muted_foreground)
                                                 .child(SharedString::from(detail)),

@@ -1,6 +1,8 @@
 use gpui::prelude::*;
-use gpui::{App, Hsla, Pixels, px};
+use gpui::{App, ElementId, Hsla, Pixels, div, px};
 
+use crate::motion::Fading as _;
+use crate::smooth::Smooth as _;
 use crate::theme::ActiveTheme as _;
 
 /// How much of the popover colour a glass control keeps over what it blurs.
@@ -28,15 +30,19 @@ pub fn blurring(cx: &App) -> bool {
 
 /// The frosted treatments an element can wear.
 pub trait Glass: Styled + Sized {
-    /// Styles an element as frosted glass: a faint popover fill over a hard blur of
-    /// whatever it floats on. Over a flat colour the blur shows nothing, so the fill is all
-    /// that separates the control from the page there. A site the blur setting reaches asks
-    /// `blurring` before calling this, since the thin fill needs the wash to read.
+    /// Styles a control that floats over content as frosted glass: a faint popover fill over a
+    /// hard blur of what it floats on, inside a hairline. It is dark, and what scrolls under it
+    /// is all that lightens it. With the blur setting off the fill is solid, so the content never
+    /// runs into the control's text.
     fn glass(self, cx: &App) -> Self {
         let theme = cx.theme();
-
-        self.bg(theme.popover.opacity(GLASS_FILL))
-            .backdrop_blur(GLASS_BLUR)
+        let element = self.border_1().border_color(theme.border);
+        match blurring(cx) {
+            true => element
+                .bg(theme.popover.opacity(GLASS_FILL))
+                .backdrop_blur(GLASS_BLUR),
+            false => element.bg(theme.popover),
+        }
     }
 
     /// Gives a raised panel the same fill, foreground and backdrop blur as a context menu.
@@ -97,6 +103,16 @@ pub trait Glass: Styled + Sized {
     /// `blurring` first, since this one has no theme to read.
     fn frost(self) -> Self {
         self.backdrop_blur(GLASS_BLUR)
+    }
+
+    /// Lays a glass blur rounded by `radius` under the element's later children, fading in as
+    /// `id` the way an entrance does. A surface whose entrance is a paint filter frosts this way,
+    /// since the renderer drops a backdrop inside a filtered layer. The element must be relative.
+    fn frost_under(self, radius: Pixels, id: impl Into<ElementId>) -> Self
+    where
+        Self: ParentElement,
+    {
+        self.child(div().absolute().inset_0().smooth(radius).frost().fading(id))
     }
 }
 

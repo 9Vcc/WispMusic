@@ -18,6 +18,7 @@ use crate::motion::Rising as _;
 use crate::scrollbar::Scrollbar;
 use crate::scroller::middle_scroll;
 use crate::shield::Shield;
+use crate::smooth::Smooth as _;
 use crate::theme::ActiveTheme as _;
 
 /// How many covers wide a dialog is.
@@ -279,7 +280,7 @@ impl RenderOnce for Modal {
                     .max_h_full()
                     .flex()
                     .flex_col()
-                    .rounded(corners(theme.radius))
+                    .smooth(corners(theme.radius))
                     .border_1()
                     .border_color(theme.border)
                     // 跟随设置：透明窗口下用玻璃底并随模糊开关变化，不透明窗口保持

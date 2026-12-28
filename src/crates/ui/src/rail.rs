@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Div, ElementId, Pixels, ScrollHandle,
+    Animation, AnimationExt as _, AnyElement, App, Div, ElementId, Pixels, Point, ScrollHandle,
     ScrollEvent, SharedString, StyleRefinement, Window, div, point, px, relative, svg,
 };
 
@@ -125,12 +125,15 @@ impl RenderOnce for Rail {
         });
 
         let overrides = std::mem::take(base.style());
+        let presentation = glide.presentation(&scroll);
         let (wheeled, gliding) = (scroll.clone(), glide.clone());
         let mut row = base
             .id(id.clone())
+            .when(presentation != Point::default(), |this| {
+                this.layer_translate(presentation)
+            })
             .flex()
             .gap_3()
-            .mx(-FADE)
             .px(FADE)
             .overflow_x_scroll()
             .restrict_scroll_to_axis()
@@ -147,7 +150,6 @@ impl RenderOnce for Rail {
                     false => {}
                 }
             })
-            .fade_sides(FADE, FADE)
             .children(
                 children
                     .into_iter()
@@ -170,7 +172,10 @@ impl RenderOnce for Rail {
                 }
             });
 
-        div().relative().child(row).children(arrows)
+        div()
+            .relative()
+            .child(div().mx(-FADE).fade_sides(FADE, FADE).child(row))
+            .children(arrows)
     }
 }
 

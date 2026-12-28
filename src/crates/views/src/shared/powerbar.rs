@@ -12,8 +12,8 @@ use state::{Hit, Origin, Playback, Search};
 use crate::shared::overlay::Overlay;
 use ui::{
     ActiveTheme as _, Button, Card, Cascade, Dismiss, Input, Kbd, Scrollbar, Scroller, SelectNext,
-    SelectPrevious, Spinner, Sprung, Submit, Text, Unfold, blurring, corners, effects, eyebrow,
-    popover_fill, snapped, spoken_vacant,
+    SelectPrevious, Smooth as _, Spinner, Sprung, Submit, Text, Unfold, blurring, corners, effects,
+    eyebrow, popover_fill, snapped, spoken_vacant,
 };
 
 use crate::shared::hits::HitCard as _;
@@ -622,7 +622,7 @@ impl Render for Powerbar {
             .w_full()
             .flex()
             .flex_col()
-            .rounded(radius)
+            .smooth(radius)
             .border_1()
             .border_color(theme.border)
             .bg(popover_fill(cx))
@@ -681,7 +681,7 @@ impl Render for Powerbar {
                     div()
                         .absolute()
                         .inset_0()
-                        .rounded(radius)
+                        .smooth(radius)
                         .backdrop_blur(FROST)
                         .opacity(fade * fade),
                 )

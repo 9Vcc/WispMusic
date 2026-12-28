@@ -849,7 +849,7 @@ impl LoginView {
         Button::new("copy-login-url")
             .icon("icons/copy.svg")
             .label(t!("menu-copy-link"))
-            .outline()
+            .secondary()
             .small()
             .on_click(move |_, _, cx| {
                 cx.write_clipboard(
@@ -2489,4 +2489,3 @@ fn valid_code(code: &str) -> bool {
     let code = code.trim();
     (4..=6).contains(&code.len()) && code.bytes().all(|byte| byte.is_ascii_digit())
 }
-

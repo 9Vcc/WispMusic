@@ -1,6 +1,7 @@
 use super::*;
 use gpui::StyleRefinement;
-use super::interlude::{Interlude, Stand};
+use ui::{Smooth as _, Sprung};
+use super::interlude::{DOTS_OPENING, Interlude, Stand};
 use super::placed::Placed;
 use super::words::Words;
 use super::queue::*;
@@ -81,11 +82,15 @@ impl Aside {
                         theme.muted_foreground,
                     )
                     .text_size(theme.text(Text::Small))
-                    .truncate(),
+                    .map(|links| match current {
+                        true => links.marquee(),
+                        false => links.truncate(),
+                    }),
                 )
                 .when_some(added, |this, added| this.child(adder(added, &theme))),
         )
         .tint(title)
+        .when(current, Card::marquee)
         .chosen(picked)
         .when(track.explicit, Card::explicit)
         .when_some(play_uid.clone(), |card, uid| {
@@ -575,7 +580,6 @@ pub(super) fn verses(&mut self, window: &mut Window, cx: &mut Context<Self>) -> 
 fn sheet_moving(&self, window: &Window, cx: &App) -> bool {
     let animations = ui::motion::animates(cx);
     let bar = self.verse_bar.read(cx);
-    let ramp = |since: std::time::Instant| animations && since.elapsed() < Motion::Base.span();
     let touch = self.over.is_some()
         || self.hovered.is_some()
         || self.fading.is_some()
@@ -592,8 +596,7 @@ fn sheet_moving(&self, window: &Window, cx: &App) -> bool {
         || settings.fan_lyrics()
         || !self.drifts.is_empty()
         || touch
-        || ramp(self.arrived)
-        || ramp(self.departed)
+        || self.leads.moving()
         || bar.presentation().y != px(0.)
         || bar.gliding()
         || (self.pinned && self.aiming)
@@ -605,7 +608,9 @@ fn sheet_moving(&self, window: &Window, cx: &App) -> bool {
             && self
                 .break_seen
                 .is_some_and(|(_, at)| at.elapsed() < Interlude::ENTRANCE))
-        || (animations && self.break_cut.is_some())
+        || (animations && !self.break_cuts.is_empty())
+        || (animations && !self.rooms.is_empty())
+        || !self.clear.resting()
         || self.unlaid
         || parallax
 }
@@ -617,6 +622,7 @@ fn sheet_moving(&self, window: &Window, cx: &App) -> bool {
 pub(super) struct StillKey {
     take: u64,
     position: std::time::Duration,
+    scrub: Option<(std::time::Duration, bool)>,
     state: u8,
     lines: bool,
     viewport: (Pixels, Pixels),
@@ -651,9 +657,8 @@ pub(super) struct StillKey {
 impl Aside {
     fn still_key(&mut self, window: &mut Window, cx: &mut Context<Self>) -> StillKey {
         let playback = self.playback.read(cx);
-        let position = playback.live_position();
-        let singing = matches!(playback.state(), PlaybackState::Playing);
-        let _ = singing;
+        let position = playback.shown_place(cx).at;
+        let scrub = playback.scrubbed(cx).map(|scrub| (scrub.at, scrub.dragged));
         let take = self.lyrics.read(cx).revision();
         let state = match self.lyrics.read(cx).state() {
             LyricsState::Idle => 0,
@@ -705,7 +710,7 @@ impl Aside {
             false => self.settings.read(cx).fullscreen_lyrics_scale(),
         } * frame_scale;
         let (verse, lane) = verse_sizes(self.titled, ratio, &theme);
-        let line_height = active_verse_size(verse) * ui::LEADING;
+        let line_height = snapped(active_verse_size(verse) * ui::LEADING, window);
         let wrap_size = active_verse_size(verse);
         let sheet_padding = theme.metrics.pad * 0.75;
         let row_width = scroll.bounds().size.width - sheet_padding * 2.;
@@ -722,6 +727,7 @@ impl Aside {
         StillKey {
             take,
             position,
+            scrub,
             state,
             lines: self.sheet_lines.is_some(),
             viewport: (window.viewport_size().width, window.viewport_size().height),
@@ -732,7 +738,7 @@ impl Aside {
             wrap_width,
             wrap_size,
             verse_pad,
-            phrase_gap: verse_gap(verse),
+            phrase_gap: snapped(verse_gap(verse), window),
             scripts,
             accent,
             theme: (theme.background, theme.foreground),
@@ -796,8 +802,11 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
         }
         let theme = *cx.theme();
         let playback = self.playback.read(cx);
-        let position = playback.live_position();
-        let singing = matches!(playback.state(), PlaybackState::Playing);
+        let place = playback.shown_place(cx);
+        let position = place.at;
+        let singing = place.flows;
+        let scrub = place.scrub;
+        let scrubbing = scrub.is_some();
         let bass = playback
             .spectrum(cx)
             .map(|spectrum| bass_energy(&spectrum))
@@ -824,6 +833,7 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
             ms if ms > 0 => position + lyrics.offset_time(),
             _ => position.saturating_sub(lyrics.offset_time()),
         };
+        let place = state::Place { at: position, ..place };
         let state = lyrics.state().clone();
         let shown = lyrics.current().is_some();
         let mirrored = lyrics
@@ -890,8 +900,10 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
             false => self.settings.read(cx).fullscreen_lyrics_scale(),
         } * frame_scale;
         let (verse, lane_size) = verse_sizes(self.titled, scale, &theme);
-        let line_height = active_verse_size(verse) * ui::LEADING;
-        let phrase_gap = verse_gap(verse);
+        // Every row stands on whole device pixels, or it would shift by a part of one as the sheet
+        // comes to rest under it.
+        let line_height = snapped(active_verse_size(verse) * ui::LEADING, window);
+        let phrase_gap = snapped(verse_gap(verse), window);
         let accent = match self.settings.read(cx).lyrics_cover_color() {
             true => self.accent.unwrap_or(theme.foreground),
             false => theme.foreground,
@@ -946,7 +958,8 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
             // New lyrics for the same song keep a break that plays on through them, and see out
             // one the song just left, now before whichever of their lines starts as it ended.
             let (seen, unlaid) = (self.break_seen, self.unlaid);
-            let cut = self.break_cut.take().and_then(|(mut stand, at)| {
+            let cuts = std::mem::take(&mut self.break_cuts);
+            let cuts = cuts.into_iter().filter_map(|(mut stand, at)| {
                 let lines = lines.as_deref().unwrap_or_default();
                 stand.line = (0..lines.len()).find(|&index| {
                     lines[index].start.abs_diff(stand.span.end) <= BREAK_SAME
@@ -954,9 +967,10 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                 })?;
                 Some((stand, at))
             });
+            let cuts = cuts.collect();
             self.forget_verse();
             self.break_seen = seen;
-            self.break_cut = cut;
+            self.break_cuts = cuts;
             if kept {
                 self.unlaid = unlaid;
             }
@@ -975,6 +989,15 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
 
         // aim before reading
         if let Some(lines) = &lines {
+            let held = scrub.map(|scrub| scrub.at);
+            if held.is_some() && held != self.scrubbed {
+                // every move of a held seek bar takes the sheet back from a reader who scrolled it
+                self.pinning = None;
+                if !self.pinned {
+                    self.anchor_verse();
+                }
+            }
+            self.scrubbed = held;
             let live = active_lyrics_row(lines, position);
             let focus = match self.pinning {
                 Some(row) if Some(row) != live => Some(row),
@@ -983,7 +1006,7 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                     live
                 }
             };
-            self.pin_verse(focus, window, cx);
+            self.pin_verse(focus, scrubbing, window, cx);
         }
         let plain = state == LyricsState::Ready
             && matches!(
@@ -991,7 +1014,7 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                 Some(music::Lyrics::Plain { .. })
             );
         if plain && self.settings.read(cx).scroll_plain_lyrics() {
-            self.scroll_plain(position, singing, window, cx);
+            self.scroll_plain(place, window, cx);
         }
 
         let verse_pad = verse * VERSE_SIDE_PADDING;
@@ -1094,23 +1117,9 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                 {
                     self.keep_moving(window, cx);
                 }
-                if std::mem::take(&mut self.adopting) {
-                    self.previous_active_line = active_line;
-                }
-                if self.previous_active_line != active_line {
-                    if self.previous_active_line.is_some() {
-                        self.departing_line = self.previous_active_line;
-                        self.departure = self.departure.wrapping_add(1);
-                        self.departed = std::time::Instant::now();
-                    }
-                    if active_line.is_some() {
-                        self.arrival = self.arrival.wrapping_add(1);
-                        self.arrived = std::time::Instant::now();
-                    }
-                    self.previous_active_line = active_line;
-                }
-                if self.departing_line.is_some() && self.departed.elapsed() >= Motion::Base.span() {
-                    self.departing_line = None;
+                match std::mem::take(&mut self.adopting) || !animations {
+                    true => self.leads.settle(active_line),
+                    false => self.leads.follow(active_line),
                 }
                 let instrumental_line = active_instrumental(lines, position);
                 let break_end = instrumental_line.map(|line| lines[line].start);
@@ -1132,13 +1141,17 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                     && stand.left_early(position, singing)
                     && !stand.cut(std::time::Duration::ZERO).over()
                 {
-                    self.break_cut = Some((stand, std::time::Instant::now()));
+                    self.break_cuts.push((stand, std::time::Instant::now()));
                 }
+                // one come back to plays on instead of leaving
+                self.break_cuts
+                    .retain(|(stand, _)| instrumental_line != Some(stand.line));
                 // with motion turned down the dots of a break left early are simply gone
                 if !animations {
-                    self.break_cut = None;
+                    self.break_cuts.clear();
+                    self.rooms.clear();
                 }
-                self.break_closing = None;
+                self.closing.clear();
                 self.break_seen = match (break_end, self.break_seen) {
                     (Some(now), Some((end, at))) if same_break(end) => Some((now, at)),
                     (Some(now), _) => Some((now, std::time::Instant::now())),
@@ -1152,6 +1165,14 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                     window.request_animation_frame();
                 }
                 let blur = verse * BLUR * lyrics_blur_amount;
+                let dragged = scrub.is_some_and(|scrub| scrub.dragged);
+                let clear = self.clear.follow(
+                    f32::from(dragged),
+                    Springs::RESPONSIVE,
+                    CLEAR_REST,
+                    window,
+                    cx,
+                );
                 let sharpen = self.sharpen_progress(window);
                 // with motion turned down a press is simply on or off
                 let sink = match animations {
@@ -1222,19 +1243,19 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                                 })
                             }
                             None => {
-                                let cut = (self.break_cut.as_ref())
-                                    .filter(|(stand, _)| stand.line == index)
+                                let cut = (self.break_cuts.iter())
+                                    .find(|(stand, _)| stand.line == index)
                                     .map(|(stand, at)| stand.cut(at.elapsed()));
-                                match cut {
-                                    Some(cut) if cut.over() => {
-                                        self.break_cut = None;
-                                        None
-                                    }
-                                    Some(cut) => {
+                                // its room may still have to close once its dots are gone
+                                let shut = !self.rooms.contains_key(&index);
+                                if cut.as_ref().is_some_and(|cut| cut.over() && shut) {
+                                    self.break_cuts.retain(|(stand, _)| stand.line != index);
+                                    None
+                                } else {
+                                    if cut.is_some() {
                                         window.request_animation_frame();
-                                        Some(cut)
                                     }
-                                    None => None,
+                                    cut
                                 }
                             }
                         };
@@ -1243,6 +1264,7 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                             // lyrics alone.
                             None => {
                                 self.drifts.remove(&notes_row);
+                                self.rooms.remove(&index);
                                 // the row is gone, so it never hears the pointer leave
                                 if self.over == Some(Warm::Break(index)) {
                                     self.over = None;
@@ -1257,16 +1279,18 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                                 );
                             }
                             Some(interlude) => {
-                                let open = interlude.open();
+                                let open = self.room(index, &interlude, scrubbing, window, cx);
                                 let notes_along = rows.along(notes_row, view, drag.downward);
                                 let notes_drift = self.dragged(notes_row, notes_along, drag);
                                 drifting |= notes_drift.is_some();
                                 let notes_translation =
                                     presentation + notes_drift.unwrap_or_default();
                                 // What the row and the gap under it take from the sheet.
-                                let whole = line_height + verse * VERSE_PADDING * 2. + phrase_gap;
+                                let whole = line_height
+                                    + snapped(verse * VERSE_PADDING, window) * 2.
+                                    + phrase_gap;
                                 if interlude.cut.is_some() {
-                                    self.break_closing = Some((notes_row, whole * open));
+                                    self.closing.push((notes_row, whole * open));
                                 }
                                 let room = (whole - phrase_gap) * open;
                                 let shut = phrase_gap * (1. - open);
@@ -1275,7 +1299,7 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                                 let glyphs = interlude
                                     .dots(verse, room, sung.mirrored, sung.glow, window, &theme)
                                     .px(verse_pad)
-                                    .rounded(theme.radius)
+                                    .smooth(theme.radius)
                                     .when(notes_touch.warmth > 0., |this| {
                                         this.bg(theme.table_hover.opacity(notes_touch.warmth))
                                     });
@@ -1311,7 +1335,7 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                                         .flex_none()
                                         .w_full()
                                         .mb(-shut)
-                                        .child(adrift(notes, notes_translation, false, window)),
+                                        .child(adrift(notes, notes_translation, false)),
                                 );
                             }
                         }
@@ -1323,7 +1347,8 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                     drifting |= drift.is_some();
                     let translation = presentation + drift.unwrap_or_default();
                     let active = Some(index) == active_line;
-                    let departing = Some(index) == self.departing_line;
+                    let lead = self.leads.of(index, window);
+                    let (growing, shrinking) = (lead.moving && active, lead.moving && !active);
                     let karaoke = karaoke_effects
                         && line.worded()
                         && primary_karaoke_visible(line, active, position);
@@ -1341,7 +1366,7 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                     // A settled row far off screen is only a spacer of the height it had last frame,
                     // which is the height it would have now.
                     let settled =
-                        !active && !departing && !karaoke && !self.handled(Warm::Verse(index));
+                        !active && !lead.moving && !karaoke && !self.handled(Warm::Verse(index));
                     let spared = (measured && settled && self.was_settled.get(row) == Some(&true))
                         .then(|| rows.place(row, view, translation, px(0.)))
                         .flatten()
@@ -1366,27 +1391,15 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                     };
                     let tint = shade(Some(index) == active_line);
 
-                    let dimming = (animations && departing).then_some(self.departure);
-                    let growing =
-                        animations && active && self.arrived.elapsed() < Motion::Base.span();
-                    let shrinking = dimming.is_some();
                     let active_size = active_verse_size(verse);
                     // A verse growing into the lead or shrinking out of it is drawn as text at
                     // each size in between rather than scaled as a layer, which would soften it
                     // and then snap sharp once the layer is gone. Both ways land on the exact
                     // size the verse rests at.
-                    let size = match (growing, shrinking && !active) {
-                        (true, _) => {
-                            verse + stepped_size((active_size - verse) * ramp(self.arrived, window))
-                        }
-                        (_, true) => {
-                            verse
-                                + stepped_size(
-                                    (active_size - verse) * (1. - ramp(self.departed, window)),
-                                )
-                        }
-                        _ if active => active_size,
-                        _ => verse,
+                    let size = match lead.moving {
+                        true => verse + stepped_size((active_size - verse) * lead.share),
+                        false if active => active_size,
+                        false => verse,
                     };
                     // A risen letter keeps its height until the verse is left behind or its last word has rung out,
                     // whichever comes later, and then settles with the line.
@@ -1394,7 +1407,7 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                         progress_between(end, end + Motion::Control.span(), position)
                     });
                     let leaving = match shrinking {
-                        true => 1. - ramp(self.departed, window),
+                        true => lead.share,
                         false => 0.,
                     };
                     let settle = match active {
@@ -1406,10 +1419,9 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                         true => letter_rise(verse, window.scale_factor()) * settle,
                         false => px(0.),
                     };
-                    let paint = match (growing, shrinking) {
-                        (true, _) => mix(shade(false), tint, ramp(self.arrived, window)),
-                        (_, true) => mix(shade(true), tint, ramp(self.departed, window)),
-                        _ => tint,
+                    let paint = match lead.moving {
+                        true => mix(shade(false), shade(true), lead.share),
+                        false => tint,
                     };
                     let sung = Sung {
                         karaoke_tint: karaoke_tint(accent, line, active, position),
@@ -1424,17 +1436,18 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                             .max(1.),
                         ..sung
                     };
-                    let fade = match (line.secondary.is_empty(), active, departing) {
-                        (true, _, _) => None,
-                        (_, true, _) => Some(("lane-in", self.arrival, growing)),
-                        (_, _, true) => Some(("lane-out", self.departure, animations)),
-                        _ => None,
-                    };
+                    let lanes =
+                        (!line.secondary.is_empty() && (active || shrinking)).then_some(lead.lanes);
+                    if shrinking
+                        && let (Some(lanes), Some(room)) = (lanes, self.lane_rooms.get(&index))
+                    {
+                        self.closing.push((row, *room * lanes));
+                    }
 
                     let softness = match (hazing && Some(index) != active_line, unlaid) {
-                        (true, true) => haze(1.),
+                        (true, true) => haze(1. - clear),
                         (true, false) => {
-                            haze(rows.softness(row, view, blur, translation, pin_lift))
+                            haze(rows.softness(row, view, blur, translation, pin_lift) * (1. - clear))
                         }
                         (false, _) => 0.,
                     };
@@ -1444,18 +1457,13 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                             (true, false) => blur,
                             (false, _) => Pixels::ZERO,
                         };
-                    let breath = match (breathing, active, departing) {
-                        (true, true, _) => {
-                            1. + BREATH_MAX_OFFSET
-                                * self.breath_energy
-                                * breath_weight(self.arrived.elapsed(), true)
-                        }
-                        (true, false, true) => {
-                            1. + BREATH_MAX_OFFSET
-                                * self.breath_energy
-                                * breath_weight(self.departed.elapsed(), false)
-                        }
-                        _ => 1.,
+                    let swell = match active || shrinking {
+                        true => lead.share,
+                        false => 0.,
+                    };
+                    let breath = match breathing && swell > 0. {
+                        true => 1. + BREATH_MAX_OFFSET * self.breath_energy * swell,
+                        false => 1.,
                     };
                     let traded = index
                         .checked_sub(1)
@@ -1467,7 +1475,7 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                     };
                     // A row drawn with the song moving through it follows the position; a
                     // settled one is drawn from its look alone.
-                    let live = (primary_karaoke || fade.is_some()).then_some(position);
+                    let live = (primary_karaoke || lanes.is_some()).then_some(position);
                     let look = super::rows::RowLook {
                         index,
                         row,
@@ -1475,7 +1483,6 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                         active,
                         growing,
                         shrinking,
-                        dimming,
                         line_has_ended,
                         primary_karaoke,
                         size,
@@ -1484,7 +1491,7 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                         sung,
                         touch: verse_touch,
                         traded,
-                        fade,
+                        lanes,
                         softness,
                         row_blur,
                         shown,
@@ -1516,13 +1523,8 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                         .and_then(|height| self.row_views.place(&look, height, me.downgrade(), cx));
                     let line_view = match replayed {
                         Some(element) => element,
-                        None => adrift(
-                            self.verse_line(&look, window, cx),
-                            translation,
-                            traded,
-                            window,
-                        )
-                        .into_any_element(),
+                        None => adrift(self.verse_line(&look, window, cx), translation, traded)
+                            .into_any_element(),
                     };
                     placed.push(line_view);
                 }
@@ -1646,7 +1648,7 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                 .text_color(quiet(&theme))
                 .child(ui::spoken("lyrics-credit-source", from))
                 .children(by.map(|by| ui::spoken("lyrics-credit-writers", by)));
-            placed.push(adrift(note, translation, false, window));
+            placed.push(adrift(note, translation, false));
         }
         if drifting {
             window.request_animation_frame();
@@ -1705,6 +1707,40 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
         sheet.into_any_element()
     }
 
+    /// How far open the room of `interlude` before line `index` stands, from 0 to 1. With the song
+    /// it is as the dots have it. A held seek bar jumps about in the break, so there the room
+    /// follows on a spring, and goes on so until it has caught up with the song.
+    fn room(
+        &mut self,
+        index: usize,
+        interlude: &Interlude,
+        scrubbing: bool,
+        window: &Window,
+        cx: &App,
+    ) -> f32 {
+        let open = interlude.open();
+        if !interlude.moving || (!scrubbing && !self.rooms.contains_key(&index)) {
+            return open;
+        }
+        // one the seek bar has just come to opens from nothing, and one the song had open stays
+        let shown = match interlude.shown > ROOM_SEEN {
+            true => open,
+            false => 0.,
+        };
+        let room = self.rooms.entry(index).or_insert_with(|| Sprung::at(shown));
+        let goal = match open {
+            open if open <= ROOM_REST => -ROOM_PAST,
+            open if open >= 1. - ROOM_REST => 1. + ROOM_PAST,
+            open => open,
+        };
+        let at = room.follow(goal, DOTS_OPENING, ROOM_REST, window, cx);
+        let shut = interlude.cut.is_some() && at <= 0.;
+        if shut || (!scrubbing && room.resting()) {
+            self.rooms.remove(&index);
+        }
+        at.clamp(0., 1.)
+    }
+
     /// Draws the synced line `look` describes the way the sheet draws it among its rows. The
     /// cached row views render through here, and the sheet builds a row inline through it on
     /// the frames the row's look changes.
@@ -1719,7 +1755,6 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
         let row = look.row;
         let position = look.position.unwrap_or_default();
         let active = look.active;
-        let dimming = look.dimming;
         let line_has_ended = look.line_has_ended;
         let romanization_scripts = look.scripts;
         let (verse, lane_size, line_height, wrap_width, verse_pad) =
@@ -1759,8 +1794,8 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                 .child(SharedString::from(line.text.clone()))
                 .into_any_element(),
         };
-        let fade = look.fade;
-        let room = fade.map(|_| match self.lane_rooms.get(&index) {
+        let lanes = look.lanes;
+        let room = lanes.map(|_| match self.lane_rooms.get(&index) {
             Some(room) => *room,
             None => {
                 let room = lanes_room(
@@ -1777,7 +1812,7 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
         });
         // gpui wraps a lane by assuming each glyph sits right of the one before
         // it, which right-to-left text breaks, so such a lane is measured here
-        let lane_plans = match fade.is_some() {
+        let lane_plans = match lanes.is_some() {
             true => line
                 .secondary
                 .iter()
@@ -1792,38 +1827,26 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                 .collect::<Vec<_>>(),
             false => Vec::new(),
         };
-        let lanes = fade.zip(room).map(|((tag, take, animated), room)| {
-            let arriving = tag == "lane-in";
+        let lanes = lanes.zip(room).map(|(share, room)| {
             let group = div().flex().flex_col().gap_1().children(
                 line.secondary.iter().zip(&lane_plans).map(|(lane, plan)| {
-                    let sung_by_end = line
-                        .sung_end()
-                        .is_some_and(|end| secondary_lane_started(lane, end));
                     secondary_lyrics_lane(
                         lane,
                         plan.as_ref(),
                         line_has_ended,
                         position,
-                        dimming.filter(|_| sung_by_end),
                         line.voice,
                         &look.sung,
                     )
                 }),
             );
-            match animated {
+            // the gap over the lanes comes and goes with them
+            match share < 1. {
                 true => group
                     .overflow_hidden()
-                    .with_animation(
-                        (tag, take as usize),
-                        Animation::new(Motion::Base.span()).with_easing(ease_in_out),
-                        move |this, t| {
-                            let shown = match arriving {
-                                true => t,
-                                false => 1. - t,
-                            };
-                            this.opacity(shown).max_h(room * shown)
-                        },
-                    )
+                    .opacity(share)
+                    .max_h(room * share)
+                    .mt(-window.rem_size() * LANE_GAP_REM * (1. - share))
                     .into_any_element(),
                 false => group.into_any_element(),
             }
@@ -1840,8 +1863,8 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
             .min_w_0()
             .px(verse_pad)
             .when(spans_row, |this| this.w_full())
-            .py(verse * VERSE_PADDING)
-            .rounded(theme.radius)
+            .py(snapped(verse * VERSE_PADDING, window))
+            .smooth(theme.radius)
             .when(look.touch.warmth > 0., |this| {
                 this.bg(theme.table_hover.opacity(look.touch.warmth))
             })
@@ -1882,7 +1905,7 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
             .when(hugs_end(line.voice, look.sung.mirrored), |this| {
                 this.justify_end()
             })
-            .when(traded, |this| this.mt(look.phrase_gap * 0.5))
+            .when(traded, |this| this.mt(snapped(look.phrase_gap * 0.5, window)))
             .cursor_pointer()
             .on_mouse_down(
                 gpui::MouseButton::Left,
@@ -1976,12 +1999,11 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
     }
 
     /// Scrolls a plain sheet along with the song, so its end comes into view `PLAIN_TAIL` before
-    /// the song ends. A reader who scrolls it stops it where they left it until the follow button
-    /// brings it back.
+    /// the song ends. A held seek bar takes it along however far that goes. A reader who scrolls
+    /// it stops it where they left it until the follow button brings it back.
     pub(super) fn scroll_plain(
         &mut self,
-        position: std::time::Duration,
-        singing: bool,
+        place: state::Place,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2014,16 +2036,18 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
         let span = total.saturating_sub(PLAIN_TAIL);
         let along = match span.is_zero() {
             true => 1.,
-            false => (position.as_secs_f32() / span.as_secs_f32()).min(1.),
+            false => (place.at.as_secs_f32() / span.as_secs_f32()).min(1.),
         };
-        if singing && along < 1. {
+        if place.flows && along < 1. {
             self.keep_moving(window, cx);
         }
         let goal = (reach * along).clamp(Pixels::ZERO, reach);
         let gap = f32::from(goal - at).abs();
+        // The glide after a held seek bar carries on once that lets go, back to the song too.
+        self.chasing = place.scrub.is_some() || (self.chasing && gliding);
         // A glide under way keeps chasing the moving goal rather than being cut short by a step.
         let glide = (gliding || gap > PLAIN_STEP)
-            && px(gap) < scroll.bounds().size.height
+            && (self.chasing || px(gap) < scroll.bounds().size.height)
             && !cx.reduce_motion();
         self.verse_bar.update(cx, |bar, _| match glide {
             true => bar.aim(-goal, window),
@@ -2048,7 +2072,16 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
         cx.notify();
     }
 
-    pub(super) fn pin_verse(&mut self, sung: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Keeps the row `sung` at its place in the view. With the song the sheet sets out once for
+    /// each row. While the seek bar is held (`scrubbing`) it aims again on every frame, since the
+    /// next row may come before the last one was reached.
+    pub(super) fn pin_verse(
+        &mut self,
+        sung: Option<usize>,
+        scrubbing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let scroll = self.verse_bar.read(cx).scroll().clone();
         let resting = scroll.offset().y;
         let nudges = self.verse_bar.read(cx).nudges();
@@ -2059,7 +2092,8 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
         self.drawn = std::time::Instant::now();
         let far =
             matches!((self.followed, sung), (Some(left), Some(now)) if left.abs_diff(now) > 1);
-        if away && far {
+        // a paused sheet stands undrawn in full view, and a seek bar has it glide from there
+        if away && far && !scrubbing {
             self.flying = false;
             self.drifts.clear();
             self.placing = true;
@@ -2091,11 +2125,16 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
         }
         // The rows a verse sits among change on the very frame it starts being sung, and their
         // bounds only settle once that frame has been laid out. Aim on the next one.
-        if self.followed != sung {
+        let turned = self.followed != sung;
+        if turned {
             self.followed = sung;
             self.aiming = true;
+            self.chasing = scrubbing;
             window.request_animation_frame();
-            return;
+            // a sheet that jumps would show a frame of the wrong place, and one that glides would not
+            if !scrubbing || cx.reduce_motion() {
+                return;
+            }
         }
         let item = {
             let rows = LaidRows::new(&scroll, &self.row_slots);
@@ -2105,19 +2144,13 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
             return;
         };
         let view = self.shown(scroll.bounds(), window, cx);
-        // A break left early gives up its room as it closes, moving the lines after it, so the
-        // verse is aimed at where it stands once the break has shut.
-        let (closing, above) = self
-            .break_closing
-            .map_or((px(0.), px(0.)), |(at, closing)| {
-                (
-                    closing,
-                    match at < row {
-                        true => closing,
-                        false => px(0.),
-                    },
-                )
-            });
+        // Rows that give up room move the ones after them, so the verse is aimed at where it
+        // stands once they have.
+        let room = |rows: &mut dyn Iterator<Item = &(usize, Pixels)>| {
+            rows.fold(px(0.), |sum, (_, room)| sum + *room)
+        };
+        let closing = room(&mut self.closing.iter());
+        let above = room(&mut self.closing.iter().filter(|(at, _)| *at < row));
         // Preserve the fractional target. Spring scrolls are presented by the compositor, so the
         // text never has to walk the raster grid while the layer is settling.
         let goal = anchored_lyrics_offset(
@@ -2140,7 +2173,13 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
             }
             return;
         }
-        self.aiming = false;
+        // Rows on the way are still changing height, or change it on this very frame, so the verse
+        // is aimed at once more until they stand.
+        self.aiming =
+            !self.closing.is_empty() || (self.chasing && (turned || !self.rooms.is_empty()));
+        if self.aiming {
+            window.request_animation_frame();
+        }
         match std::mem::take(&mut self.placing) || cx.reduce_motion() {
             true => {
                 // A put is a jump rather than a glide, so it does not feed the row lag springs.

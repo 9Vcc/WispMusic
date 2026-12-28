@@ -8,11 +8,11 @@ use gpui::prelude::*;
 
 use gpui::accesskit::{Role, Toggled};
 use gpui::{
-    Animation, AnimationExt as _, App, Bounds, ClickEvent, Context, Div, DragMoveEvent, Entity,
-    ExternalPaths, FocusHandle, Font, FontWeight, Hsla, Modifiers, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollHandle, SharedString,
-    Size, SpringConfig, SpringState, StyledText, Task, UniformListScrollHandle, Window, canvas,
-    div, ease_in_out, px, relative, size, uniform_list,
+    App, Bounds, ClickEvent, Context, Div, DragMoveEvent, Entity, ExternalPaths, FocusHandle, Font,
+    FontWeight, Hsla, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Render, ScrollHandle, SharedString, Size, SpringConfig, SpringState,
+    Task, UniformListScrollHandle, Window, canvas, div, ease_in_out, px, relative, size,
+    uniform_list,
 };
 use i18n::t;
 use music::{Contributor, Listening, LyricsLine, RadioSeed, Shape, Spectrum, Track, Voice};
@@ -23,11 +23,11 @@ use state::{
     Shelf, SideTab, Whence, Wisp,
 };
 use ui::{
-    ActiveTheme as _, Avatar, Button, Card, Deselect, Dismiss, DraggedPin, Edge, Glowing as _,
-    Initials, Menu, MenuItem, Motion, Motioned as _, PREFETCH_REACH, Perch, Pin, PinKind,
-    Pinnable as _, Popup, Scrollbar, Scroller, Spot, Springs, Tails as _, Text, Tipped as _,
-    Vacancy, drop_gap, drop_marker, ease_out_cubic, ease_out_expo, eyebrow, faint, mix,
-    picked_gap_sits, prefetch, snapped, vacant,
+    ActiveTheme as _, Avatar, Button, Card, ClippedText, Deselect, Dismiss, DraggedPin, Edge,
+    Glowing as _, Initials, Menu, MenuItem, Motion, PREFETCH_REACH, Perch, Pin, PinKind,
+    Pinnable as _, Popup, Scrollbar, Scroller, Spot, Springs, Sprung, Text, Vacancy,
+    drop_gap, drop_marker, ease_out_cubic, ease_out_expo, eyebrow, faint, mix, picked_gap_sits,
+    prefetch, snapped, vacant,
 };
 use unicode_bidi::{BidiClass, Direction};
 
@@ -61,7 +61,9 @@ const DISTANCE_SCALE_AMOUNT: f32 = 0.2;
 const BREATH_MAX_OFFSET: f32 = 0.06;
 const BREATH_ATTACK_SECS: f32 = 0.08;
 const BREATH_RELEASE_SECS: f32 = 0.22;
+#[cfg(test)]
 const BREATH_IN_SECS: f32 = 0.35;
+#[cfg(test)]
 const BREATH_OUT_SECS: f32 = 0.5;
 const HAZE: f32 = 0.45;
 const VERSE_FADE: f32 = 1.25;
@@ -95,6 +97,8 @@ const LAG: f32 = 24.;
 const LAG_SHARE: f32 = 0.28;
 // movement the last row skips
 const LAG_TRAIL: f32 = 0.9;
+/// The same for a sheet that follows a held seek bar, whose rows stay closer together.
+const SCRUB_TRAIL: f32 = 0.27;
 // The first row's physical spring. Rows farther along the viewport keep the same damping ratio but
 // use a lower natural frequency, producing the cascading iMessage-like settle.
 const LAG_STAGGER: f32 = 0.35;
@@ -128,6 +132,15 @@ const PLAIN_TAIL: std::time::Duration = std::time::Duration::from_secs(10);
 /// The longest step, in pixels, a plain sheet following the song takes at once. A longer one,
 /// after a seek or a return to the song, glides there.
 const PLAIN_STEP: f32 = 2.;
+/// How much of a line's blur counts as gone, as the lines clear for a dragged seek bar.
+const CLEAR_REST: f32 = 0.01;
+/// How close the room of a break comes to where it belongs to count as there.
+const ROOM_REST: f32 = 0.002;
+/// How far past shut or open the room of a break is sent, so it gets there moving. One that crept
+/// up on its place would come to rest on a whole pixel first and slip off it again.
+const ROOM_PAST: f32 = 0.03;
+/// How long the dots of a break have shown for its room to count as open before a seek bar came.
+const ROOM_SEEN: std::time::Duration = std::time::Duration::from_millis(50);
 const INSTRUMENTAL_BREAK: std::time::Duration = std::time::Duration::from_secs(5);
 /// How far apart two takes of a song's lyrics may end an instrumental break for it to count as the
 /// same break, so lyrics that arrive while it plays keep its dots on screen.
@@ -420,12 +433,16 @@ pub(crate) struct Aside {
     hovered: Option<Warm>,
     fading: Option<Warm>,
     linger: Option<Task<()>>,
-    previous_active_line: Option<usize>,
-    departing_line: Option<usize>,
-    departed: std::time::Instant,
-    arrived: std::time::Instant,
-    arrival: u64,
-    departure: u64,
+    /// The line being sung as last drawn, and the lines on their way into that lead or out of it.
+    leads: lead::Leads,
+    /// Where the seek bar was held as the sheet was last drawn.
+    scrubbed: Option<std::time::Duration>,
+    /// Whether the scroll last set out after a held seek bar rather than with the song, which has
+    /// its rows trail it less.
+    chasing: bool,
+    /// How far the lines have come into focus for a dragged seek bar, so they can be read in
+    /// passing, from 0 to 1.
+    clear: Sprung,
     lyrics_wrap_width: Option<Pixels>,
     lyrics_wrap_size: Option<Pixels>,
     /// The font the verses were last wrapped at, so a font change lays them out again.
@@ -465,11 +482,17 @@ pub(crate) struct Aside {
     /// The break playing on the sheet as the last frame drew it.
     break_stand: Option<interlude::Stand>,
     /// A break the song left before its end, as a seek away from it does, and when it did. The
-    /// sheet draws it on while its dots leave and its room closes.
-    break_cut: Option<(interlude::Stand, std::time::Instant)>,
-    /// The row of a break left early and how much room it still has to give up as it closes, as
-    /// the last frame drew it, so a line followed is aimed at where it stands once it has.
-    break_closing: Option<(usize, Pixels)>,
+    /// sheet draws it on while its dots leave and its room closes. A dragged seek bar can leave
+    /// several in a moment.
+    break_cuts: Vec<(interlude::Stand, std::time::Instant)>,
+    /// How far open the rooms of breaks are that a held seek bar has come through, by line. It
+    /// can pass a break faster than its room opens and closes with the song, so these follow on a
+    /// spring until they are where the song has them.
+    rooms: HashMap<usize, Sprung>,
+    /// The rows that give up room as the last frame drew them and how much each still has to: a
+    /// break left early, and a line whose backing vocals are leaving. A line followed is aimed at
+    /// where it stands once they have.
+    closing: Vec<(usize, Pixels)>,
     credit: Option<Credit>,
     /// Set once the sheet has been laid out, and taken by the next render, so rows are only stood
     /// in for while the bounds the scroll handle holds are the last frame's.
@@ -512,6 +535,13 @@ impl Aside {
         // only the lyrics follow the position as it moves
         let ticks = playback.read(cx).ticks().clone();
         cx.observe(&ticks, |this, _, cx| {
+            if this.tab == SideTab::Lyrics {
+                cx.notify();
+            }
+        })
+        .detach();
+        let scrubs = playback.read(cx).scrubs().clone();
+        cx.observe(&scrubs, |this, _, cx| {
             if this.tab == SideTab::Lyrics {
                 cx.notify();
             }
@@ -613,12 +643,10 @@ impl Aside {
             hovered: None,
             fading: None,
             linger: None,
-            previous_active_line: None,
-            departing_line: None,
-            departed: std::time::Instant::now(),
-            arrived: std::time::Instant::now(),
-            arrival: 0,
-            departure: 0,
+            leads: lead::Leads::default(),
+            scrubbed: None,
+            chasing: false,
+            clear: Sprung::at(0.),
             lyrics_wrap_width: None,
             lyrics_wrap_size: None,
             lyrics_wrap_font: None,
@@ -645,8 +673,9 @@ impl Aside {
             resolved: std::time::Instant::now(),
             break_seen: None,
             break_stand: None,
-            break_cut: None,
-            break_closing: None,
+            break_cuts: Vec::new(),
+            rooms: HashMap::new(),
+            closing: Vec::new(),
             credit: None,
             laid: Rc::new(Cell::new(false)),
             sheet_layout: None,
@@ -869,12 +898,12 @@ impl Aside {
         self.flying = false;
         self.put = None;
         self.pinning = None;
-        self.previous_active_line = None;
-        self.departing_line = None;
+        self.leads = lead::Leads::default();
         self.break_seen = None;
         self.break_stand = None;
-        self.break_cut = None;
-        self.break_closing = None;
+        self.break_cuts.clear();
+        self.rooms.clear();
+        self.closing.clear();
         self.adopting = false;
         self.placing = true;
         self.unlaid = true;
@@ -943,6 +972,10 @@ impl Aside {
                 false => px(0.),
             },
             beat,
+            trail: match self.chasing {
+                true => SCRUB_TRAIL,
+                false => LAG_TRAIL,
+            },
             downward: self.flew,
             most: (verse * LAG).min(scroll.bounds().size.height * LAG_SHARE),
         }
@@ -958,7 +991,7 @@ impl Aside {
             return None;
         }
         let mut state = held.unwrap_or_default();
-        state.position = (px(state.position) - drag.step * (LAG_TRAIL * along))
+        state.position = (px(state.position) - drag.step * (drag.trail * along))
             .clamp(-drag.most, drag.most)
             .as_f32();
         let spring = lag_spring(along, self.motion_preset);
@@ -1283,6 +1316,7 @@ impl Render for Aside {
 
 mod body;
 mod interlude;
+mod lead;
 mod placed;
 mod queue;
 mod rows;

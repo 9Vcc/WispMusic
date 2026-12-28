@@ -262,7 +262,7 @@ impl PlaylistEditor {
         }
         let import = |id: &'static str, icon: &'static str, label, run: fn(&mut App)| {
             Button::new(id)
-                .outline()
+                .secondary()
                 .small()
                 .icon(icon)
                 .label(label)
@@ -318,7 +318,6 @@ impl PlaylistEditor {
             .child(
                 Artwork::new(preview)
                     .size(theme.metrics.cover)
-                    .corner_radius(theme.radius)
                     .fallback(PinKind::Playlist.icon())
                     .flex_none(),
             )
@@ -338,7 +337,7 @@ impl PlaylistEditor {
                                 .gap_2()
                                 .child(
                                     Button::new("choose-playlist-cover")
-                                        .outline()
+                                        .secondary()
                                         .small()
                                         .icon("icons/image.svg")
                                         .label(t!("playlist-cover-choose"))

@@ -3,7 +3,7 @@ use gpui::{AnyElement, App, Context, MouseButton, Pixels, SharedString, div, px,
 use i18n::t;
 use router::{Destination, navigate};
 use state::Outputs;
-use ui::{ActiveTheme as _, Button, Glowing as _, Picker, Switch, Text};
+use ui::{ActiveTheme as _, Button, Glowing as _, Picker, Smooth as _, Switch, Text};
 
 use super::{Group, Row, SettingsView, Slot};
 use crate::shared::equalizer::sound_picker;
@@ -53,9 +53,13 @@ impl SettingsView {
 
         self.row(
             title,
-            ui::spoken("settings-output-failure", detail)
+            div()
+                .id("settings-output-failure")
+                .role(gpui::accesskit::Role::Label)
+                .aria_value(detail.clone())
+                .child(ui::ClippedText::new("text", detail))
                 .max_w(theme.metrics.cover * 2.)
-                .truncate()
+                .min_w_0()
                 .text_size(theme.text(Text::Label))
                 .text_color(theme.muted_foreground)
                 .into_any_element(),
@@ -140,7 +144,7 @@ impl SettingsView {
                         Button::new("sample-rate-change")
                             .label(t!("settings-sample-rate-change"))
                             .small()
-                            .outline()
+                            .secondary()
                             .icon("icons/link.svg")
                             .on_click(move |_, _, cx| cx.open_url(&uri)),
                     )
@@ -242,7 +246,7 @@ impl SettingsView {
             .min_h(theme.metrics.list_row)
             .mx_neg_3()
             .px_3()
-            .rounded(theme.radius)
+            .smooth(theme.radius)
             .cursor_pointer()
             .on_click(|_, _, cx| navigate(Destination::Equalizer, cx))
             .child(
@@ -252,7 +256,11 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().truncate().child(t!("settings-equalizer"))),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .child(ui::ClippedText::new("title", t!("settings-equalizer"))),
+                    ),
             )
             .child(
                 div()
@@ -304,12 +312,12 @@ pub(super) fn output_stepper(
         .copied();
     let higher = options.iter().find(|&&option| option > current).copied();
     let step =
-        |suffix: &'static str, label: &'static str, name: &'static str, next: Option<u32>| {
+        |suffix: &'static str, icon: &'static str, name: &'static str, next: Option<u32>| {
             Button::new(SharedString::from(format!("{id}-{suffix}")))
-                .label(label)
+                .icon(icon)
                 .name(i18n::lookup(name, None))
                 .small()
-                .outline()
+                .secondary()
                 .disabled(locked || next.is_none())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let Some(next) = next else { return };
@@ -318,7 +326,7 @@ pub(super) fn output_stepper(
                 }))
         };
     (
-        step("lower", "\u{2212}", names.0, lower),
-        step("higher", "+", names.1, higher),
+        step("lower", "icons/minus.svg", names.0, lower),
+        step("higher", "icons/plus.svg", names.1, higher),
     )
 }

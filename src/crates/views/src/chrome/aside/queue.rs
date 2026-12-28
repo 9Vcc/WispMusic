@@ -328,25 +328,19 @@ fn song_pins<'a>(picked: &Picked, tracks: impl Iterator<Item = (&'a Track, &'a s
 
 pub(super) fn source_link(name: SharedString, to: Destination, cx: &App) -> impl IntoElement {
     let theme = *cx.theme();
-    let text = StyledText::new(name.clone());
-    let layout = text.layout().clone();
-
     div()
         .id("queue-source")
         .role(Role::Link)
         .aria_label(name.clone())
         .min_w_0()
         .flex_shrink(1.)
-        .truncate()
-        .tails()
         .text_size(theme.text(Text::Small))
         .text_color(theme.muted_foreground)
         .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
         .hover(|style| style.underline())
         .link(to)
-        .child(text)
-        .tip_clipped(name, layout, Perch::Above)
+        .child(ClippedText::new("name", name).perch(Perch::Above))
         .glowed_text(theme.muted_foreground, theme.foreground)
 }
 

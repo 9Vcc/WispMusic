@@ -32,6 +32,7 @@ pub(crate) mod playlist_import;
 pub(crate) mod popups;
 pub(crate) mod powerbar;
 pub(crate) mod shelves;
+pub(crate) mod seek;
 pub(crate) mod smart_playlist;
 pub(crate) mod stage;
 pub(crate) mod artist_links;

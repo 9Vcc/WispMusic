@@ -1,27 +1,40 @@
-use ui::Glass as _;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Div, Hsla, Pixels, Window, div, linear_color_stop, linear_gradient,
     relative,
 };
 use i18n::t;
-use state::{PlayerBarIsland, PlayerBarLayout};
-use ui::{ActiveTheme as _, OptionCard};
+use state::{PlayerBarIsland, PlayerBarLayout, SeekBarStyle};
+use ui::{ActiveTheme as _, OptionCard, Smooth as _};
 
 use super::rows::{Announced as _, chip, grid, segmented};
 use super::{Group, Row, SettingsView, Slot};
 
+/// How much of the page a transparent bar's miniature lets through. The real bar is far more
+/// solid, but at a thumbnail's size only a thin fill shows that the page runs on under it.
+const SEE_THROUGH: f32 = 0.55;
+/// How much of its card a miniature seek line spans, and how far along it the song is.
+const SEEK_SPAN: f32 = 0.55;
+const SEEK_AT: f32 = 0.4;
+/// How thick a miniature seek line draws in each style and how large the classic thumb is, in
+/// pads. The bar shows as it stands under a pointer that holds it.
+const SEEK_BAR: f32 = 1.125;
+const SEEK_TRACK: f32 = 0.5;
+const SEEK_THUMB: f32 = 1.5;
+
 impl SettingsView {
-    /// The Player bar page: layout cards, the bar's material and its clock.
+    /// The Player bar page: the layout cards under the page's own title, then when the bar
+    /// floats as an island and where and the bar's material, and after them the look of the seek
+    /// line with its clock.
     pub(super) fn player_bar_groups(&self) -> Vec<Group> {
         vec![
-            Group::new("settings-player-bar-layout", "icons/layout-grid.svg")
-                .cards(Slot::PlayerBarLayout),
-            Group::new("settings-player-bar-island", "icons/rectangle-ellipsis.svg")
-                .rows([Slot::PlayerBarIsland, Slot::PlayerBarIslandPage]),
-            Group::new("settings-player-bar-surface", "icons/blend.svg")
-                .rows([Slot::PlayerBarTransparent]),
-            Group::new("settings-player-bar-time", "icons/rotate-ccw-clock.svg")
+            Group::untitled().cards(Slot::PlayerBarLayout).rows([
+                Slot::PlayerBarIsland,
+                Slot::PlayerBarIslandPage,
+                Slot::PlayerBarTransparent,
+            ]),
+            Group::new("settings-seek-bar-style", "icons/sliders-horizontal.svg")
+                .cards(Slot::SeekBarStyle)
                 .rows([Slot::PlayerBarTimeLeft]),
         ]
     }
@@ -80,6 +93,37 @@ impl SettingsView {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.settings.update(cx, |settings, cx| {
                                     settings.set_player_bar_layout(layout, cx);
+                                });
+                            }))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// One card per seek bar style, its thumbnail a seek line between two clocks drawn in it.
+    pub(super) fn seek_bar_cards(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let chosen = self.settings.read(cx).seek_bar_style();
+        let height = cx.theme().metrics.list_row * 1.1;
+        grid(SeekBarStyle::ALL.len() as u16, window, cx)
+            .children(
+                SeekBarStyle::ALL
+                    .into_iter()
+                    .enumerate()
+                    .map(|(place, style)| {
+                        OptionCard::new(style.id())
+                            .choice(
+                                i18n::lookup(style.key(), None),
+                                style == chosen,
+                                place,
+                                SeekBarStyle::ALL.len(),
+                            )
+                            .thumb_height(height)
+                            .thumb(seek_sketch(style, cx))
+                            .label(i18n::lookup(style.key(), None))
+                            .selected(style == chosen)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings.update(cx, |settings, cx| {
+                                    settings.set_seek_bar_style(style, cx);
                                 });
                             }))
                     }),
@@ -167,7 +211,9 @@ impl SettingsView {
 
 /// A still miniature of a page and its player bar, `height` tall. The page is placed in
 /// proportions of the thumbnail and the bar in flex rows sized from `height`, so the bar's
-/// pieces stay centred on one line whatever width the settings column gives the card.
+/// pieces stay centred on one line whatever width the settings column gives the card. The
+/// page runs on under the bar, which shows it through while `transparent` and stands on the
+/// chrome's colour, as the real bar does, while not. As an `island` the bar floats as a pill.
 fn sketch(
     layout: PlayerBarLayout,
     transparent: bool,
@@ -179,14 +225,12 @@ fn sketch(
     let radius = theme.radius * 0.25;
     let ink = theme.foreground.opacity(0.6);
     let muted = theme.muted_foreground.opacity(0.4);
+    // The island's pill is as low as the minimal row in every layout, its seek line slim.
     let bar = height
-        * match island {
-            true => 0.3,
-            false => match layout {
-                PlayerBarLayout::Compact => 0.26,
-                PlayerBarLayout::Minimal => 0.3,
-                PlayerBarLayout::Classic | PlayerBarLayout::Centered => 0.34,
-            },
+        * match (island, layout) {
+            (true, _) | (false, PlayerBarLayout::Minimal) => 0.3,
+            (false, PlayerBarLayout::Compact) => 0.26,
+            (false, PlayerBarLayout::Classic | PlayerBarLayout::Centered) => 0.34,
         };
     let gap = height * 0.06;
     let title = height * 0.035;
@@ -195,17 +239,14 @@ fn sketch(
     // A full-height bar keeps its cover well inside its height, as the real bar does around a
     // row-sized cover. The compact bar is about as tall as its cover.
     let cover_side = bar
-        * match island {
-            true => 0.7,
-            false => match layout {
-                PlayerBarLayout::Classic | PlayerBarLayout::Centered => 0.6,
-                PlayerBarLayout::Compact | PlayerBarLayout::Minimal => 0.7,
-            },
+        * match layout {
+            PlayerBarLayout::Classic | PlayerBarLayout::Centered => 0.6,
+            PlayerBarLayout::Compact | PlayerBarLayout::Minimal => 0.7,
         };
     let cover = div()
         .flex_none()
         .size(cover_side)
-        .rounded(radius)
+        .smooth(radius)
         .bg(theme.primary.opacity(0.6));
     let details = |centered: bool| {
         div()
@@ -220,7 +261,7 @@ fn sketch(
         .relative()
         .w_full()
         .h(line)
-        .rounded(radius)
+        .smooth(radius)
         .bg(muted)
         .child(
             div()
@@ -229,7 +270,7 @@ fn sketch(
                 .top_0()
                 .h_full()
                 .w(relative(0.4))
-                .rounded(radius)
+                .smooth(radius)
                 .bg(ink),
         );
     let sound = |width: f32| {
@@ -240,7 +281,7 @@ fn sketch(
     };
 
     // The island floats clear of the thumbnail's edges as a pill, its end marks set in from its
-    // round ends. Every other bar spans the thumbnail.
+    // round ends. A bar spans the thumbnail.
     let panel = div()
         .absolute()
         .h(bar)
@@ -258,9 +299,10 @@ fn sketch(
                 .border_1(),
             false => panel.bottom_0().w_full().px(gap).border_t_1(),
         })
-        .map(|panel| match transparent {
-            true => panel.popover_surface(cx),
-            false => panel.bg(theme.secondary),
+        .map(|panel| match (transparent, island) {
+            (true, _) => panel.bg(theme.popover.opacity(SEE_THROUGH)),
+            (false, true) => panel.bg(theme.popover),
+            (false, false) => panel.bg(theme.sidebar),
         });
     let panel = match layout {
         PlayerBarLayout::Classic => panel
@@ -333,7 +375,7 @@ fn sketch(
                                 div()
                                     .flex_none()
                                     .size(bar * 0.4)
-                                    .rounded(radius)
+                                    .smooth(radius)
                                     .bg(theme.primary.opacity(0.6)),
                             )
                             .child(details(false).flex_1().min_w_0()),
@@ -364,13 +406,68 @@ fn sketch(
         .child(tile([0.05, 0.10, 0.35, 0.05], muted, radius))
         .children((0..4).map(|index| {
             tile(
-                [0.05 + index as f32 * 0.24, 0.28, 0.18, 0.46],
+                [0.05 + index as f32 * 0.24, 0.28, 0.18, 0.72],
                 theme.primary.opacity(0.15),
                 radius,
             )
         }))
         .children(fade)
         .child(panel)
+}
+
+/// A still seek line in `style` in the middle of a thumbnail, a mark for a clock at either end.
+fn seek_sketch(style: SeekBarStyle, cx: &App) -> Div {
+    let theme = *cx.theme();
+    let pad = theme.metrics.pad;
+    let muted = theme.muted_foreground.opacity(0.3);
+    let clock = || {
+        div()
+            .flex_none()
+            .w(pad * 2.)
+            .h(pad * 0.5)
+            .rounded_full()
+            .bg(theme.muted_foreground.opacity(0.4))
+    };
+    let line = div().relative().w(relative(SEEK_SPAN)).rounded_full();
+    let line = match style {
+        SeekBarStyle::Fluid => line.h(pad * SEEK_BAR).bg(muted).overflow_hidden().child(
+            div()
+                .h_full()
+                .w(relative(SEEK_AT))
+                .rounded_l(pad * SEEK_BAR / 2.)
+                .bg(theme.progress_bar),
+        ),
+        SeekBarStyle::Classic => line
+            .h(pad * SEEK_TRACK)
+            .bg(muted)
+            .child(
+                div()
+                    .h_full()
+                    .w(relative(SEEK_AT))
+                    .rounded_full()
+                    .bg(theme.progress_bar),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(pad * (SEEK_TRACK - SEEK_THUMB) / 2.)
+                    .left(relative(SEEK_AT))
+                    .ml(-pad * SEEK_THUMB / 2.)
+                    .size(pad * SEEK_THUMB)
+                    .rounded_full()
+                    .bg(theme.foreground),
+            ),
+    };
+
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(pad)
+        .child(clock())
+        .child(line)
+        .child(clock())
 }
 
 /// One block of the page behind the bar, placed in proportions of the thumbnail.
@@ -381,7 +478,7 @@ fn tile([left, top, width, height]: [f32; 4], fill: Hsla, radius: Pixels) -> Div
         .top(relative(top))
         .w(relative(width))
         .h(relative(height))
-        .rounded(radius)
+        .smooth(radius)
         .bg(fill)
 }
 
@@ -390,7 +487,7 @@ fn stroke(width: f32, thickness: Pixels, fill: Hsla, radius: Pixels) -> Div {
     div()
         .w(relative(width))
         .h(thickness)
-        .rounded(radius)
+        .smooth(radius)
         .bg(fill)
 }
 
@@ -406,7 +503,7 @@ fn transport(height: Pixels, cx: &App) -> Div {
         .children((0..3).map(|_| {
             div()
                 .size(mark)
-                .rounded(theme.radius * 0.15)
+                .smooth(theme.radius * 0.15)
                 .bg(theme.muted_foreground.opacity(0.45))
         }))
 }

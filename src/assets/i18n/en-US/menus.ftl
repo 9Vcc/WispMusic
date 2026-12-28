@@ -5,6 +5,7 @@ menu-add-tracks-to-playlist = { $count ->
    *[other] Add { $count } tracks to playlist
 }
 menu-new-playlist = New playlist
+menu-new-playlist-more = More to create
 
 menu-new-smart-playlist = New smart playlist
 menu-smart-playlist-rules = Smart rules

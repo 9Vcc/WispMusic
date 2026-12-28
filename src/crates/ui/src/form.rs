@@ -8,6 +8,7 @@ use gpui::{
     SharedString, StyleRefinement, Window, actions, div,
 };
 
+use crate::clipped_text::ClippedText;
 use crate::metrics::Text;
 use crate::theme::ActiveTheme as _;
 
@@ -291,12 +292,11 @@ impl RenderOnce for Field {
                 .children(label.map(|label| {
                     div()
                         .min_w_0()
-                        .truncate()
                         .text_size(body)
                         .line_height(body)
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(foreground)
-                        .child(label)
+                        .child(div().min_w_0().child(ClippedText::new("label", label)))
                 }))
                 .children(aside)
         });

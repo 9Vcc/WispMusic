@@ -12,13 +12,14 @@ use gpui::{
 
 use crate::glass::{GLASS_BLUR, blurring, dialog_fill};
 use crate::metrics::Text;
+use crate::smooth::Smooth as _;
 use crate::theme::ActiveTheme as _;
 
 const MARGIN: Pixels = px(8.);
 const OFFSET: Pixels = px(6.);
 /// How long the pointer rests on an element before a perched tooltip shows. Long enough that
 /// a pointer pausing on its way to a click raises none.
-const DELAY: Duration = Duration::from_millis(800);
+pub(crate) const DELAY: Duration = Duration::from_millis(800);
 /// How wide a tooltip grows before its words wrap onto another line, so a long description
 /// reads as a short paragraph rather than a strip across the window.
 const MAX_WIDTH: Pixels = px(280.);
@@ -85,6 +86,19 @@ impl<E: StatefulInteractiveElement + ParentElement> Tipped for E {
     }
 }
 
+impl Tooltip {
+    /// A bubble that shows `text` as it is beside `host`.
+    pub(crate) fn beside(text: SharedString, perch: Perch, host: Bounds<Pixels>) -> Self {
+        Self {
+            text,
+            raw: true,
+            perch,
+            host,
+            hidden: false,
+        }
+    }
+}
+
 impl Render for Tooltip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.hidden {
@@ -98,7 +112,7 @@ impl Render for Tooltip {
             .max_w(MAX_WIDTH)
             .px_2()
             .py_1()
-            .rounded_sm()
+            .smooth(theme.radius)
             .border_1()
             .border_color(theme.border)
             .bg(dialog_fill(cx))

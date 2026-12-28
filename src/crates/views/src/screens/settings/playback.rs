@@ -6,7 +6,7 @@ use gpui::{AnyElement, App, Context, Div, MouseUpEvent, SharedString, Window, di
 use i18n::t;
 use music::{Capabilities, Encoding, Offer, Quality, TransitionMode};
 use state::{PREAMP_MAX, PREAMP_MIN, Sleep};
-use ui::{ActiveTheme as _, MenuItem, OptionCard, Picker, Scrubber, Switch, Text};
+use ui::{ActiveTheme as _, MenuItem, OptionCard, Picker, Scrubber, Smooth as _, Switch, Text};
 
 use super::rows::{Announced as _, grid};
 use super::{Group, SettingsView, Slot};
@@ -547,7 +547,7 @@ fn signal(rank: usize, steps: usize, cx: &App) -> Div {
             div()
                 .w(theme.metrics.pad)
                 .h(relative(0.2 + 0.5 * (step + 1) as f32 / steps as f32))
-                .rounded(theme.metrics.pad / 4.)
+                .smooth(theme.metrics.pad / 4.)
                 .bg(match step <= rank {
                     true => theme.foreground,
                     false => theme.muted,

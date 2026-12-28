@@ -53,9 +53,8 @@ pub(crate) fn told_album_card(
             SharedString::from(album.artists.clone()),
         ]))
         .cover(cover)
-        .weight(FontWeight::SEMIBOLD)
+        .weight(FontWeight::MEDIUM)
         .underline()
-        .hint()
         .bare_meta(released(
             SharedString::new_static("album-card-artist"),
             album.year,
@@ -96,9 +95,9 @@ pub(crate) fn playlist_card(
     Card::new(id, SharedString::from(playlist.name.clone()))
         .aria_description(SharedString::from(playlist.owner.clone()))
         .cover(playlist.cover.clone())
-        .weight(FontWeight::SEMIBOLD)
+        .weight(FontWeight::MEDIUM)
         .underline()
-        .meta(SharedString::from(playlist.owner.clone()))
+        .meta(ui::ClippedText::new("meta", playlist.owner.clone()))
         .play(playing, {
             let origin = origin.clone();
             move |_, _, cx| {
@@ -135,7 +134,6 @@ pub(crate) fn track_card(
         .aria_description(track_caption(None, track))
         .cover(track.cover.clone())
         .tint(tint)
-        .hint()
         .when(track.paid, Card::paid)
         .when(!track.playable, |card| card.opacity(0.55))
         .when(track.explicit, Card::explicit)
@@ -183,7 +181,7 @@ pub(crate) fn item_card(
         GenreItem::Album(album) => album_card(id, album, playback, cx),
         GenreItem::Playlist(playlist) => playlist_card(id, playlist, playback, cx)
             .aria_description(playlist_meta(playlist))
-            .meta(playlist_meta(playlist)),
+            .meta(ui::ClippedText::new("meta", playlist_meta(playlist))),
         GenreItem::Artist(artist) => artist_card(id, artist, playback, cx),
         GenreItem::Genre(genre) => genre_card(id, genre),
         GenreItem::Track(track) => {
@@ -195,7 +193,7 @@ pub(crate) fn item_card(
             let restarted = track.clone();
 
             track_card(id, track, playback, cx)
-                .weight(FontWeight::SEMIBOLD)
+                .weight(FontWeight::MEDIUM)
                 .bare_meta(track_artists(
                     SharedString::new_static("item-card-artist"),
                     track,
@@ -212,15 +210,15 @@ pub(crate) fn item_card(
     }
 }
 
+/// A genre as a plate: its name on its picture, or on a light of its own when it has none. It
+/// opens its page.
 pub(crate) fn genre_card(id: impl Into<ElementId>, genre: &Genre) -> Card {
     let opened = SharedString::from(genre.id.clone());
-    let monogram: String = genre.name.chars().take(2).collect();
 
     Card::new(id, SharedString::from(genre.name.clone()))
         .cover(genre.cover.clone())
-        .fallback("icons/music.svg")
-        .fallback_text(SharedString::from(monogram))
-        .weight(FontWeight::SEMIBOLD)
+        .plate()
+        .weight(FontWeight::MEDIUM)
         .press(move |_, _, cx| navigate(Destination::Genre(opened.clone()), cx))
 }
 
@@ -284,6 +282,23 @@ pub(crate) fn release_filters(
             *filter == ReleaseFilter::All || releases.iter().any(|release| filter.matches(*release))
         })
         .collect()
+}
+
+/// A caption led by what kind of thing it captions: "Song · " and then the rest.
+pub(crate) fn tagged(
+    kind: SharedString,
+    rest: impl IntoElement,
+    theme: &Theme,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .min_w_0()
+        .text_size(theme.text(Text::Small))
+        .text_color(theme.muted_foreground)
+        .child(div().flex_none().child(format!("{kind} {BULLET}")))
+        .child(div().min_w_0().child(rest))
 }
 
 /// The line under a playlist on a shelf: who it is by, and how many songs when that is known,
@@ -408,7 +423,7 @@ pub(crate) fn imported_playlist_card(
 
     playlist_card(id, playlist, playback, cx)
         .aria_description(count.clone())
-        .meta(count)
+        .meta(ui::ClippedText::new("meta", count))
 }
 
 pub(crate) fn artist_card(
@@ -428,9 +443,12 @@ pub(crate) fn artist_card(
         .cover(artist.cover.clone())
         .aria_description(i18n::lookup("artist-eyebrow", None))
         .circle()
-        .weight(FontWeight::SEMIBOLD)
+        .weight(FontWeight::MEDIUM)
         .underline()
-        .meta(i18n::lookup("artist-eyebrow", None))
+        .meta(ui::ClippedText::new(
+            "meta",
+            i18n::lookup("artist-eyebrow", None),
+        ))
         .play(playing, {
             let origin = origin.clone();
             move |_, _, cx| {

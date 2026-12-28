@@ -32,6 +32,7 @@ mod requirements;
 mod scan;
 mod scrobble;
 mod search;
+mod seeking;
 mod session;
 pub mod settings;
 mod sheets;
@@ -70,8 +71,8 @@ pub use outputs::Outputs;
 pub use overload::OutputLevel;
 pub use pins::{PinSort, Pins};
 pub use playback::{
-    Origin, PlayMode, Playback, PlaybackState, PositionTick, Sleep, Unreachable, VOLUME_STEP,
-    Whence,
+    Origin, PlayMode, Playback, PlaybackState, PositionTick, ScrubTick, Sleep, Unreachable,
+    VOLUME_STEP, Whence,
 };
 pub use playlist_import::{ImportPhase, ImportProgress, PlaylistImport};
 pub use plugins::{Plugins, PluginsEvent};
@@ -84,7 +85,8 @@ pub use remote::{Remote, attach as attach_remote};
 pub use requirements::{Requirement, Requirements};
 pub use scan::Scan;
 pub use scrobble::Scrobbling;
-pub use search::{AlbumHit, ArtistHit, Hit, Kind, PlaylistHit, Search};
+pub use search::{AlbumHit, ArtistHit, Hit, Kind, PlaylistHit, Search, hit_name};
+pub use seeking::{Place, Scrub};
 pub use session::{Failure, ProviderInfo, Session, SessionEvent, SessionState};
 pub use settings::{
     AppSettings, DESKTOP_LYRICS_FONT_MAX, DESKTOP_LYRICS_FONT_MIN, DESKTOP_LYRICS_STROKE_SCALE_MAX,
@@ -94,7 +96,7 @@ pub use settings::{
     FAN_SCROLL_MS_MAX, FAN_SCROLL_MS_MIN, FilterValue, FullscreenControlsAutohide,
     LYRIC_OFFSET_MAX_MS, LYRIC_OFFSET_NUDGE_MS, LYRICS_SOURCES, LyricEffect, LyricMotionPreset,
     PREAMP_MAX, PREAMP_MIN, PageWidth, PlayerBarIsland, PlayerBarLayout, Reloaded,
-    RomanizationScripts, SYSTEM_FONT, SideTab, ThemeFamily, ThemeOffer, ThemeVariant,
+    RomanizationScripts, SYSTEM_FONT, SeekBarStyle, SideTab, ThemeFamily, ThemeOffer, ThemeVariant,
     VisualizerScreens, equalizer_profile_label, remember_window, window_placement,
 };
 pub use signal::{Change, Equalizing, FLOAT_BITS, Following, Signal, SignalPath};

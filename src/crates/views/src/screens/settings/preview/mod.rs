@@ -13,7 +13,7 @@ use gpui::{
 };
 use i18n::t;
 use state::Wisp;
-use ui::{ActiveTheme as _, Theme};
+use ui::{ActiveTheme as _, Smooth as _, Theme};
 
 use super::SettingsView;
 use crate::shared::ambient::Ambient;
@@ -212,7 +212,7 @@ pub(super) fn framed(content: impl IntoElement, cx: &App) -> Div {
         .left(-reach)
         .right(-reach)
         .bottom(-reach)
-        .rounded(theme.radius + reach)
+        .smooth(theme.radius + reach)
         .border_color(theme.background);
     ring.style().border_widths = EdgesRefinement {
         top: Some(reach.into()),
@@ -228,7 +228,7 @@ pub(super) fn framed(content: impl IntoElement, cx: &App) -> Div {
             div()
                 .w_full()
                 .overflow_hidden()
-                .rounded(theme.radius)
+                .smooth(theme.radius)
                 .child(content),
         )
         .when(reach > Pixels::ZERO, |this| this.child(ring))
@@ -236,7 +236,7 @@ pub(super) fn framed(content: impl IntoElement, cx: &App) -> Div {
             div()
                 .absolute()
                 .inset_0()
-                .rounded(theme.radius)
+                .smooth(theme.radius)
                 .border_1()
                 .border_color(theme.border),
         )

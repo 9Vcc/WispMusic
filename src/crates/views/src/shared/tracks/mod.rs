@@ -13,7 +13,7 @@ use crate::shared::menus::{Item, ItemMenu, TrackColumns};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _, WeakEntity, div,
+    SharedString, Styled as _, WeakEntity,
 };
 use music::{Album, Arrival, ArtistRef, Track};
 use router::Destination;
@@ -22,7 +22,7 @@ use state::{
 };
 use ui::{
     Button, Cell, ColumnSpec, Menu, Metrics, Pending, Pin, Playing, ROW_GROUP, RowMoves, Scrollbar,
-    Sort, TableSource, TableState, Text,
+    Sort, TableSource, TableState,
 };
 
 use crate::shared::blend::{Joined, Reach};
@@ -542,28 +542,8 @@ impl TrackSource {
         .into_any_element()
     }
 
-    /// The album's name, which opens the album and, right-clicked, the album's own menu. In a row
-    /// with artists under the title it steps down a size, so the title leads the row.
+    /// The album's name, which opens the album and, right-clicked, the album's own menu.
     fn album_cell(
-        &self,
-        cell: &Cell<TrackField>,
-        track: &Track,
-        color: Hsla,
-        cx: &App,
-    ) -> AnyElement {
-        let name = self.album_name(cell, track, color, cx);
-        match cell.stacked {
-            true => div()
-                .flex_none()
-                .h_full()
-                .text_size(cx.theme().text(Text::Label))
-                .child(name)
-                .into_any_element(),
-            false => name,
-        }
-    }
-
-    fn album_name(
         &self,
         cell: &Cell<TrackField>,
         track: &Track,

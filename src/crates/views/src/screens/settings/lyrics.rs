@@ -389,7 +389,7 @@ impl SettingsView {
                     .label(label)
                     .name(i18n::lookup(name, None))
                     .small()
-                    .outline()
+                    .secondary()
                     .disabled(wanted == scale)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.settings
@@ -543,9 +543,8 @@ impl SettingsView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
                     .text_color(theme.muted_foreground)
-                    .child(source_name(provider)),
+                    .child(ui::ClippedText::new("name", source_name(provider))),
             )
             .child(self.lyrics_source_switch(provider, false, cx))
             .into_any_element()
@@ -599,7 +598,12 @@ impl SettingsView {
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from((index + 1).to_string())),
             )
-            .child(div().flex_1().min_w_0().truncate().child(name))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(ui::ClippedText::new("name", name)),
+            )
             .children(switch)
             .on_drag(dragged, |dragged, position, _, cx| {
                 cx.new(|_| DraggedSource {
@@ -726,7 +730,7 @@ impl SettingsView {
                     .label(label)
                     .name(i18n::lookup(name, None))
                     .small()
-                    .outline()
+                    .secondary()
                     .disabled(wanted == amount)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.settings.update(cx, |settings, cx| {

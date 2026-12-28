@@ -32,7 +32,7 @@ pub(crate) use sidebar_right::SidebarRight;
 pub(crate) use speed::SpeedButton;
 pub(crate) use swipe_cue::SwipeCue;
 pub(crate) use theme_invite::ThemeInvite;
-pub(crate) use timeline::Timeline;
+pub(crate) use timeline::{Released, Timeline};
 #[cfg(target_os = "macos")]
 pub use title_bar::traffic_lights;
 pub(crate) use title_bar::{Busy, TitleBar, TitleBarEvent, TitleBarOptions};
@@ -43,11 +43,22 @@ pub(crate) use toolbar::{Searchable, Toolbar, Tooled};
 
 use gpui::accesskit::Role;
 use gpui::prelude::*;
-use gpui::{App, Corners, Div, Edges, Entity, Global, Pixels, SharedString, Window, div};
+use gpui::{
+    App, Corners, Div, Edges, Entity, Global, Pixels, SharedString, Window, div,
+    linear_color_stop, linear_gradient, px,
+};
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use state::AppSettings;
 use state::{PageWidth, Wisp};
-use ui::{ActiveTheme as _, MIN_CONTENT, Room, Rounding, eyebrow};
+use ui::{
+    ActiveTheme as _, MIN_CONTENT, Room, Rounding, Smooth as _, VeilEdge, VeilRamp, eyebrow, veil,
+};
+
+/// How far content blurs where it passes under a header. One blur pass serves every strip of the
+/// band, so this is also the widest the haze gets.
+const HEAD_BLUR: Pixels = px(1.);
+/// How far down the band at the head of a page its ground colour stays whole before it thins out.
+const HEAD_SOLID: f32 = 0.35;
 
 /// The radius every element touching a corner of the window rounds that corner with, or `None`
 /// under server-side decorations or `Rounding::Square`. It never exceeds half the title bar's
@@ -78,6 +89,52 @@ pub(crate) fn section_label(key: &'static str, index: usize, cx: &App) -> gpui::
         .px_2()
         .pb_1()
         .child(eyebrow(i18n::lookup(key, None), cx))
+}
+
+/// The band `band` tall at the head of a page that a header floats over. What scrolls under it
+/// blurs, and fades into the page's colour as far as `shade` says, from not at all to whole along
+/// the top. A see-through window only blurs, since its page has no colour of its own to fade into.
+/// The band stops at the sheet's top corners, where a see-through window would show it through the
+/// chrome's colour. Without effects a see-through window draws none of it, since the flat colour
+/// that stands in for the blur would lie on the page as a slab.
+pub(crate) fn head_fade(band: Pixels, shade: f32, window: &Window, cx: &App) -> Option<Div> {
+    let theme = cx.theme();
+    if !ui::effects() && theme.transparent {
+        return None;
+    }
+    let corners = Chrome::sheet_corners(cx);
+    let ground = theme.background;
+    Some(
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(band)
+            .child(veil(
+                VeilEdge::Top,
+                VeilRamp::Steep,
+                band,
+                HEAD_BLUR,
+                ground,
+                corners,
+                window,
+            ))
+            .when(shade > 0. && !theme.transparent, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .smooth_tl(corners.top_left)
+                        .smooth_tr(corners.top_right)
+                        .bg(linear_gradient(
+                            180.,
+                            linear_color_stop(ground.opacity(shade), HEAD_SOLID),
+                            linear_color_stop(ground.opacity(0.), 1.),
+                        )),
+                )
+            }),
+    )
 }
 
 /// The edge drag and slide state of one sidebar. A drag snaps to closed, to the icon rail

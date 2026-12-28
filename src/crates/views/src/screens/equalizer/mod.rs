@@ -514,6 +514,7 @@ impl EqualizerView {
 
         let picker = sound_picker(SOUND, &self.popovers, &self.equalizer, &self.settings, cx)
             .large()
+            .quiet()
             .left()
             .width(width)
             .map(|picker| match room {

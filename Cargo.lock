@@ -8136,6 +8136,7 @@ dependencies = [
  "qrcodegen",
  "serde",
  "unicode-bidi",
+ "unicode-normalization",
  "unicode-segmentation",
  "windows-sys 0.61.2",
 ]

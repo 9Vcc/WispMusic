@@ -11,6 +11,7 @@ use gpui::{CursorStyle, Decorations, ResizeEdge};
 use i18n::t;
 
 use crate::motion::{glow_fill, glowing, mix};
+use crate::smooth::Smooth as _;
 use crate::theme::ActiveTheme as _;
 
 const SYSTEM_ACTS: bool = cfg!(target_os = "windows");
@@ -239,7 +240,7 @@ impl RenderOnce for WindowControls {
                     .when_else(
                         is_windows,
                         |this| this.h_full().aspect_square().rounded_none(),
-                        |this| this.size(BUTTON).rounded(theme.radius).cursor_pointer(),
+                        |this| this.size(BUTTON).smooth(theme.radius).cursor_pointer(),
                     )
                     .occlude()
                     .window_control_area(control.area())

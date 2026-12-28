@@ -14,8 +14,8 @@ use music::{ArtistRef, Contributor};
 use router::{Destination, Link as _};
 use state::{Playback, Wisp};
 use ui::{
-    ActiveTheme as _, Artwork, Avatar, Badge, Cell, InlineLinks, Pinnable, ROW_GROUP,
-    STACKED_LEADING, Tails as _, Text, Theme, clock,
+    ActiveTheme as _, Artwork, Avatar, Badge, Cell, ClippedText, InlineLinks, Pinnable, ROW_GROUP,
+    STACKED_LEADING, Text, Theme, clock,
 };
 
 use crate::chrome::Chrome;
@@ -32,7 +32,8 @@ const PERSON: &str = "icons/user.svg";
 
 pub(crate) type Tap = Box<dyn Fn(&mut App)>;
 
-pub(crate) const NUMBER: Pixels = px(44.);
+/// The column of row numbers, before the table fits it to its digits.
+pub(crate) const NUMBER: Pixels = px(36.);
 pub(crate) const TRAILING: Pixels = px(72.);
 pub(crate) const DATE: Pixels = px(112.);
 pub(crate) const YEAR: Pixels = px(64.);
@@ -109,7 +110,8 @@ pub(crate) struct IndexCell {
 impl IndexCell {
     pub(crate) fn new<F>(cell: &Cell<F>) -> Self {
         Self {
-            base: cell.frame(),
+            // not clipped, since the column is only as wide as its digits and the button is wider
+            base: cell.middle().whitespace_nowrap(),
             row: cell.row,
             display: cell.display,
             playing: None,
@@ -193,6 +195,7 @@ impl RenderOnce for IndexCell {
             Some(false) => dimmed(PAUSE, theme.muted_foreground),
             None => div()
                 .id(("index-number", row))
+                .text_size(theme.text(Text::Small))
                 .text_color(match playable {
                     true => theme.muted_foreground,
                     false => faded,
@@ -220,69 +223,65 @@ impl RenderOnce for IndexCell {
         let preload = preload.map(Rc::<dyn Fn(&mut App)>::from);
         let hover_task = Rc::new(RefCell::new(None::<Task<()>>));
 
-        base.h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .id(("transport-hit", row))
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    // keeps its size in a column narrower than it, as a single digit leaves
-                    .flex_none()
-                    .size(HIT)
-                    .when_some(preload.clone(), |this, preload| {
-                        let hover_task = hover_task.clone();
-                        this.on_hover(move |hovered: &bool, _, cx| {
-                            let mut task = hover_task.borrow_mut();
-                            *task = if *hovered {
-                                let preload = preload.clone();
-                                Some(cx.spawn(async move |cx| {
-                                    cx.background_executor().timer(HOVER_PRELOAD_DELAY).await;
-                                    cx.update(|cx| preload(cx));
-                                }))
-                            } else {
-                                None
-                            };
-                        })
+        // The number, the glyph and the button all start at the left of the column, under the edge
+        // the page's covers and titles stand on.
+        base.child(
+            div()
+                .id(("transport-hit", row))
+                .relative()
+                .flex()
+                .items_center()
+                // keeps its size in a column narrower than it, as a single digit leaves
+                .flex_none()
+                .size(HIT)
+                .when_some(preload.clone(), |this, preload| {
+                    let hover_task = hover_task.clone();
+                    this.on_hover(move |hovered: &bool, _, cx| {
+                        let mut task = hover_task.borrow_mut();
+                        *task = if *hovered {
+                            let preload = preload.clone();
+                            Some(cx.spawn(async move |cx| {
+                                cx.background_executor().timer(HOVER_PRELOAD_DELAY).await;
+                                cx.update(|cx| preload(cx));
+                            }))
+                        } else {
+                            None
+                        };
                     })
-                    .child(resting)
-                    .child(
-                        div()
-                            .id(("transport", row))
-                            .role(Role::Button)
-                            .aria_label(action)
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .bottom_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .invisible()
-                            .group_hover(ROW_GROUP, |style| style.visible())
-                            .child(Glyph { icon, color })
-                            .when_else(
-                                enabled,
-                                |this| this.cursor_pointer(),
-                                |this| this.cursor_not_allowed(),
-                            )
-                            .when_some(press, |this, press| {
-                                let hover_task = hover_task.clone();
-                                this.on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    hover_task.borrow_mut().take();
-                                    if let Some(preload) = preload.as_ref() {
-                                        preload(cx);
-                                    }
-                                })
-                                .on_click(move |_, _, cx| press(cx))
-                            }),
-                    ),
+                })
+                .child(resting)
+                .child(
+                    div()
+                        .id(("transport", row))
+                        .role(Role::Button)
+                        .aria_label(action)
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .flex()
+                        .items_center()
+                        .invisible()
+                        .group_hover(ROW_GROUP, |style| style.visible())
+                        .child(Glyph { icon, color })
+                        .when_else(
+                            enabled,
+                            |this| this.cursor_pointer(),
+                            |this| this.cursor_not_allowed(),
+                        )
+                        .when_some(press, |this, press| {
+                            let hover_task = hover_task.clone();
+                            this.on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                hover_task.borrow_mut().take();
+                                if let Some(preload) = preload.as_ref() {
+                                    preload(cx);
+                                }
+                            })
+                            .on_click(move |_, _, cx| press(cx))
+                        }),
+                ),
             )
             .into_any_element()
     }
@@ -350,7 +349,6 @@ impl RenderOnce for LinkCell {
         let text = div()
             .id((self.id, self.row))
             .min_w_0()
-            .truncate()
             .role(Role::Link)
             .aria_label(value.clone())
             .hover(|style| style.underline())
@@ -364,7 +362,7 @@ impl RenderOnce for LinkCell {
                     CardMenu::opener(item.clone(), playback)(event, window, cx);
                 })
             })
-            .child(value);
+            .child(ClippedText::new("text", value));
 
         self.base
             .flex()
@@ -479,7 +477,7 @@ impl RenderOnce for TextCell {
                 .flex()
                 .items_center()
                 .gap_1p5()
-                .child(said(div().min_w_0().truncate(), id, value))
+                .child(said(div().min_w_0(), id, value))
                 .child(LocalBadge::new(row))
                 .into_any_element(),
             false => said(base, id, value),
@@ -580,17 +578,16 @@ impl TitleCell {
 }
 
 impl RenderOnce for TitleCell {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let row = self.row;
+        let size = cx.theme().text(Text::Body);
         let value = self.value;
         let text = div()
             .id(("track-title", row))
             .role(Role::Paragraph)
             .aria_label(value.clone())
             .min_w_0()
-            .truncate()
-            .tails()
-            .child(value);
+            .child(ClippedText::new("text", value.clone()));
 
         let color = self.color;
         let top = match self.under.is_some() {
@@ -600,8 +597,12 @@ impl RenderOnce for TitleCell {
                 .w_full()
                 .min_w_0()
                 .h(rems(STACKED_LEADING))
+                .text_size(size)
                 .line_height(relative(STACKED_LEADING)),
-            false => self.frame.when_some(color, |this, color| this.text_color(color)),
+            false => self
+                .frame
+                .text_size(size)
+                .when_some(color, |this, color| this.text_color(color)),
         };
         let top = top
             .flex()
@@ -727,7 +728,7 @@ impl RenderOnce for ArtworkCell {
 /// Puts `value` in `frame` and exposes it to screen readers as a label. Empty text stays out of
 /// the tree.
 fn said(frame: Div, id: impl Into<ElementId>, value: SharedString) -> AnyElement {
-    let frame = frame.child(value.clone());
+    let frame = frame.child(ClippedText::new("text", value.clone()));
     match value.is_empty() {
         true => frame.into_any_element(),
         false => frame
@@ -790,7 +791,7 @@ pub(crate) fn credited<F>(
         .gap_2()
         .child(portrait(added, cell.row))
         .child(said(
-            div().min_w_0().truncate(),
+            div().min_w_0(),
             ("credited", cell.row),
             value.into(),
         ))

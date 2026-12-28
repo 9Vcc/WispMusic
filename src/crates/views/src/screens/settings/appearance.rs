@@ -10,7 +10,8 @@ use i18n::t;
 use state::{Outcome, PageWidth, SYSTEM_FONT, Toasts};
 use ui::{
     ActiveTheme as _, Button, Look, MAX_FONT, MAX_SCALE, MAX_TRANSPARENCY, MIN_FONT, MIN_SCALE,
-    MenuItem, OptionCard, Picker, Rounding, RowSize, SCALE_STEP, Scrubber, Theme, ThemeKind,
+    MenuItem, OptionCard, Picker, Rounding, RowSize, SCALE_STEP, Scrubber, Smooth as _, Theme,
+    ThemeKind,
 };
 
 use super::rows::{Announced as _, chip, grid, segmented};
@@ -285,14 +286,14 @@ impl SettingsView {
     /// How large the whole interface draws, stepped by a tenth of the display's own scale.
     pub(super) fn scale_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let scale = self.settings.read(cx).interface_scale();
-        let step = move |id: &'static str, label: &'static str, name: &'static str, delta: f32| {
+        let step = move |id: &'static str, icon: &'static str, name: &'static str, delta: f32| {
             let wanted = (scale + delta).clamp(MIN_SCALE, MAX_SCALE);
 
             Button::new(id)
-                .label(label)
+                .icon(icon)
                 .name(i18n::lookup(name, None))
                 .small()
-                .outline()
+                .secondary()
                 .disabled(wanted == scale)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.settings
@@ -306,12 +307,12 @@ impl SettingsView {
             .flex()
             .items_center()
             .gap_2()
-            .child(step("scale-smaller", "−", "settings-scale-smaller", -SCALE_STEP))
+            .child(step("scale-smaller", "icons/minus.svg", "settings-scale-smaller", -SCALE_STEP))
             .child(ui::spoken(
                 "settings-scale-value",
                 t!("settings-scale-value", value = (scale * 100.).round() as i64),
             ))
-            .child(step("scale-larger", "+", "settings-scale-larger", SCALE_STEP));
+            .child(step("scale-larger", "icons/plus.svg", "settings-scale-larger", SCALE_STEP));
 
         self.row(t!("settings-scale"), actions.into_any_element())
     }
@@ -320,15 +321,15 @@ impl SettingsView {
         let look = self.look(cx);
         let overrides = self.settings.read(cx).theme_overrides();
 
-        let step = move |id: &'static str, label: &'static str, name: &'static str, delta: f32| {
+        let step = move |id: &'static str, icon: &'static str, name: &'static str, delta: f32| {
             let overrides = overrides.clone();
             let wanted = (look.font + delta).clamp(MIN_FONT, MAX_FONT);
 
             Button::new(id)
-                .label(label)
+                .icon(icon)
                 .name(i18n::lookup(name, None))
                 .small()
-                .outline()
+                .secondary()
                 .disabled(wanted == look.font)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.settings
@@ -349,12 +350,12 @@ impl SettingsView {
             .flex()
             .items_center()
             .gap_2()
-            .child(step("font-smaller", "−", "settings-font-smaller", -1.))
+            .child(step("font-smaller", "icons/minus.svg", "settings-font-smaller", -1.))
             .child(ui::spoken(
                 "settings-font-value",
                 t!("settings-font-value", size = look.font.round() as i64),
             ))
-            .child(step("font-larger", "+", "settings-font-larger", 1.));
+            .child(step("font-larger", "icons/plus.svg", "settings-font-larger", 1.));
 
         self.row(t!("settings-font"), actions.into_any_element())
     }
@@ -496,7 +497,7 @@ impl SettingsView {
         let choose = Button::new("background-image-choose")
             .label(label)
             .small()
-            .outline()
+            .secondary()
             .on_click(cx.listener(|this, _, window, cx| this.choose_background_image(window, cx)));
 
         let control = div()
@@ -750,7 +751,7 @@ pub(super) fn corner(rounding: Rounding, cx: &App) -> Div {
             .left(relative(0.25))
             .w_full()
             .h_full()
-            .rounded(rounding.radius())
+            .smooth(rounding.radius())
             .border_2()
             .border_color(theme.muted_foreground)
             .bg(theme.secondary),

@@ -216,7 +216,7 @@ impl SongView {
             "song-artists",
             track.artist_refs.clone(),
             track.artists.clone(),
-            theme.muted_foreground,
+            theme.foreground,
         ));
         if let Some(album) = self.album_link(track, cx) {
             meta = meta.item(album);
@@ -293,7 +293,7 @@ impl SongView {
                 true => t!("lyrics-loading"),
                 false => t!("lyrics-copy"),
             })
-            .outline()
+            .secondary()
             .disabled(loading)
             .on_click(move |_, _, cx| {
                 detail.update(cx, |detail, cx| {
@@ -325,7 +325,7 @@ impl SongView {
         };
         let target = track.clone();
         let heart = Button::new("song-toggle-library")
-            .outline()
+            .secondary()
             .icon(match saved {
                 true => "icons/heart-filled.svg",
                 false => "icons/heart.svg",
@@ -356,7 +356,7 @@ impl SongView {
         let seed = track.clone();
         Some(
             Button::new("song-radio")
-                .outline()
+                .secondary()
                 .icon("icons/radio.svg")
                 .tooltip("menu-start-radio")
                 .on_click(move |_, _, cx| {
@@ -372,7 +372,7 @@ impl SongView {
         let path = std::path::Path::new(id.strip_prefix(music::LOCAL_TRACK_PREFIX)?).to_owned();
         Some(
             Button::new("song-reveal")
-                .outline()
+                .secondary()
                 .icon(REVEAL_ICON)
                 .label(t!("song-show-in-folder"))
                 .on_click(move |_, _, cx| cx.reveal_path(&path)),

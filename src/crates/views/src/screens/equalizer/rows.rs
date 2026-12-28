@@ -10,7 +10,7 @@ use music::equalizer::{
     PREAMP_RANGE, Preamp, Q_RANGE, Width, apo,
 };
 use state::{Outcome, Toast, Toasts};
-use ui::{ActiveTheme as _, Button, Glowing as _, Input, MenuItem, Picker, Switch, Text, vacant};
+use ui::{ActiveTheme as _, Button, Glowing as _, Input, MenuItem, Picker, Smooth as _, Switch, Text, vacant};
 
 use super::{EqualizerView, FILTERS_ICON, heading};
 
@@ -307,7 +307,7 @@ impl EqualizerView {
             .gap_2()
             .mx_neg_3()
             .px_3()
-            .rounded(theme.radius)
+            .smooth(theme.radius)
             .when(selected, |row| row.bg(theme.secondary_active))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.graph
@@ -370,7 +370,7 @@ impl EqualizerView {
     fn add_button(&self, full: bool, cx: &mut Context<Self>) -> Button {
         Button::new("equalizer-add")
             .small()
-            .outline()
+            .secondary()
             .icon("icons/plus.svg")
             .label(t!("equalizer-add-filter"))
             .disabled(full)
@@ -409,7 +409,7 @@ impl EqualizerView {
                 true => group.child(
                     vacant(empty.clone(), cx)
                         .spoken("equalizer-no-filters")
-                        .rounded(theme.radius)
+                        .smooth(theme.radius)
                         .border_1()
                         .border_dashed()
                         .border_color(theme.border),

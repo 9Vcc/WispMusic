@@ -165,7 +165,7 @@ pub(crate) fn about_modal(
             modal.action(
                 Button::new("artist-about-open")
                     .label(t!("artist-about-open"))
-                    .outline()
+                    .secondary()
                     .on_click(move |_, _, cx| {
                         navigate(Destination::Artist(artist.clone()), cx);
                     }),

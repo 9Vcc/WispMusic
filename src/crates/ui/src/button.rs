@@ -4,38 +4,43 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, HoverListenerMode, Hsla,
-    Interactivity, MouseButton, Pixels, SharedString, Stateful, StyleRefinement, Svg,
+    AnyElement, App, ClickEvent, DefiniteLength, Div, ElementId, FontWeight, HoverListenerMode,
+    Hsla, Interactivity, Length, MouseButton, Pixels, SharedString, Stateful, StyleRefinement, Svg,
     TextStyleRefinement, Transformation, Window, canvas, div, point, px, radians, relative, size,
     svg,
 };
 
+use crate::clipped_text::ClippedText;
 use crate::glass::{GLASS_BLUR, Glass as _, blurring};
-use crate::metrics::{Text, text_width};
-use crate::motion::{Glow, PRESS_SCALE, Springs, Sprung, glow_fill, Pressing as _, solid_fill};
+use crate::metrics::{Metrics, Text, text_width};
+use crate::motion::{Glow, PRESS_SCALE, Pressing as _, Springs, Sprung, glow_fill, solid_fill};
 use crate::panel::Side;
-use crate::theme::ActiveTheme as _;
+use crate::smooth::Smooth as _;
+use crate::theme::{ActiveTheme as _, Theme};
 use crate::tooltip::{Perch, Tipped as _};
 
+/// How much of the muted colour a disabled button's content keeps, on its own and on a fill.
 const FADED: f32 = 0.55;
-/// How much of a white tint a frosted ghost or outline button shows when hovered
-/// and when pressed, so the fill lightens the content under the glass blur rather than
-/// laying a themed slab over it.
+const FADED_FILLED: f32 = 0.7;
+/// How much of a white tint a frosted ghost button shows when hovered and when pressed, so
+/// the fill lightens the content under the glass blur rather than laying a themed slab over it.
 const TINT_HOVER: f32 = 0.14;
 const TINT_ACTIVE: f32 = 0.24;
-/// The status dot's diameter and its distance from the top left corner, as parts of the pad.
+/// The active dot's diameter and its gap under the icon, as parts of the pad.
+const INDICATOR: f32 = 0.375;
+const INDICATOR_GAP: f32 = 0.125;
+/// The status dot's diameter and how far it reaches past the icon's top left corner, upwards
+/// and sideways, as parts of the pad.
 const STATUS: f32 = 0.75;
-const STATUS_INSET: f32 = 0.4;
-/// How far a small button's label sits from its edge, which text set beside one lines up with.
+const STATUS_RISE: f32 = 0.225;
+const STATUS_REACH: f32 = 0.6;
+/// How far a small ghost button's label sits from its edge, which text set beside one lines up
+/// with.
 pub const SMALL_INSET: Pixels = px(8.);
-/// A regular button's side padding and the space between its icon and its label.
-const INSET: Pixels = px(12.);
-const GAP: Pixels = px(6.);
-/// A large button's side padding and the space between its icon and its label.
-const LARGE_INSET: Pixels = px(16.);
-const LARGE_GAP: Pixels = px(8.);
+/// How much further from its edge the content of a filled button sits than a ghost's, and twice
+/// that on a regular one, which keeps the label clear of the round ends.
+const FILLED_INSET: Pixels = px(1.);
 const ICON: Pixels = px(16.);
-const BORDER: Pixels = px(1.);
 /// How small a swapped icon starts as it pops in.
 const POP_FROM: f32 = 0.6;
 /// How far an icon on a belt travels between its place and where it has faded out.
@@ -53,16 +58,99 @@ const FIT_SLACK: f32 = 3.;
 const HOVER_REST: f32 = 1e-4;
 /// How far a grown button shrinks while held, unless the caller gives its own.
 const GROWN_PRESS: f32 = 0.9;
+/// A regular, bordered button's side padding and the space between its icon and its label, as
+/// [`Button::width`] measures it.
+const INSET: Pixels = px(12.);
+const GAP: Pixels = px(6.);
+const BORDER: Pixels = px(1.);
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 type Hover = Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
 
+#[derive(Clone, Copy)]
 enum Variant {
     Ghost,
     Secondary,
-    Outline,
     Primary,
     Destructive,
+}
+
+/// How tall a button stands.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Scale {
+    Small,
+    Regular,
+    /// As tall as a text field.
+    Large,
+}
+
+impl Scale {
+    /// The height a button of this scale draws at.
+    pub(crate) fn height(self, metrics: &Metrics) -> Pixels {
+        match self {
+            Self::Small => metrics.control_small,
+            Self::Regular => metrics.control,
+            Self::Large => metrics.field,
+        }
+    }
+}
+
+/// The lengths a button is built from, which its scale and its variant decide.
+#[derive(Clone, Copy)]
+struct Build {
+    height: Pixels,
+    /// The padding on either side, and the space between the button's parts.
+    inset: Pixels,
+    gap: Pixels,
+    /// The label's size and weight where they differ from the text around the button.
+    text: Option<Pixels>,
+    weight: Option<FontWeight>,
+}
+
+impl Build {
+    fn of(scale: Scale, variant: &Variant, theme: &Theme) -> Self {
+        let filled = !matches!(variant, Variant::Ghost);
+        let (inset, gap) = match scale {
+            Scale::Small => (SMALL_INSET, px(4.)),
+            Scale::Regular => (px(12.), px(6.)),
+            Scale::Large => (px(16.), px(8.)),
+        };
+        let further = match (filled, scale) {
+            (true, Scale::Regular) => FILLED_INSET * 2.,
+            (true, _) => FILLED_INSET,
+            (false, _) => Pixels::ZERO,
+        };
+        Self {
+            height: scale.height(&theme.metrics),
+            inset: inset + further,
+            gap,
+            text: (scale == Scale::Small).then(|| theme.text(Text::Label)),
+            weight: (scale == Scale::Large).then_some(FontWeight::MEDIUM),
+        }
+    }
+
+    /// The style the label is set in, over the text around the button.
+    fn text_style(&self) -> TextStyleRefinement {
+        TextStyleRefinement {
+            font_size: self.text.map(Into::into),
+            font_weight: self.weight,
+            ..Default::default()
+        }
+    }
+
+    /// How wide a button draws that holds `parts` side by side, skipping the missing ones. Each
+    /// length is rounded to device pixels as the layout rounds it, so a width that springs here
+    /// lands where the layout then puts it.
+    fn across(&self, parts: [Option<Pixels>; 3], window: &Window) -> Pixels {
+        let count = parts.iter().flatten().count().max(1) as f32;
+        let held = parts
+            .into_iter()
+            .flatten()
+            .map(|part| window.pixel_snap(part));
+        window.pixel_snap(self.inset) * 2.
+            + held.sum::<Pixels>()
+            + window.pixel_snap(self.gap) * (count - 1.)
+    }
 }
 
 /// What a button remembers between frames: the width it springs on as its label changes, and
@@ -106,12 +194,21 @@ pub struct Button {
     icon: Option<SharedString>,
     /// A small element drawn after the icon and before the label, as a picker's curve sketch.
     leading: Option<AnyElement>,
+    /// A small element drawn right after the label, as an info hint about the row.
+    beside: Option<AnyElement>,
     detail: Option<SharedString>,
+    /// A small element drawn where the muted detail goes, as the marks of the services a row
+    /// stands for.
+    aside: Option<AnyElement>,
     trailing: Option<SharedString>,
     variant: Variant,
-    small: bool,
-    /// Whether the button stands as tall as a text field, as the answers of a dialog do.
-    large: bool,
+    scale: Scale,
+    /// Whether the button is a line of a list, see [`Button::row`].
+    row: bool,
+    /// Whether an icon-only button is an icon of a bar, see [`Button::barred`].
+    barred: bool,
+    /// The side the button meets the rest of its capsule on, see [`Button::part`].
+    part: Option<Option<Side>>,
     disabled: bool,
     selected: bool,
     /// Whether the menu or panel the button opens is showing, `None` for a button that opens
@@ -121,6 +218,8 @@ pub struct Button {
     toggled: Option<bool>,
     /// Whether the button stands for one tab of a tab list.
     tab: bool,
+    /// Whether a filled button takes the quieter fill, see [`Button::quiet`].
+    quiet: bool,
     indicator: bool,
     /// The colour of the status dot over the icon's top left corner, `None` for no dot.
     status: Option<Hsla>,
@@ -153,6 +252,11 @@ pub struct Button {
     pressed: Option<StyleRefinement>,
     tint: Option<Hsla>,
     tooltip: Option<(SharedString, Perch)>,
+    /// What to say on hover while the button is off, already in the listener's language. A
+    /// button with one keeps a tooltip while disabled, since why it cannot be pressed is then
+    /// the one thing worth hovering for, and screen readers hear it as the button's
+    /// description.
+    reason: Option<SharedString>,
     on_click: Option<Click>,
     /// The caller's hover listener, which the button calls from its own.
     on_hover: Option<Hover>,
@@ -170,16 +274,21 @@ impl Button {
             name: None,
             icon: None,
             leading: None,
+            beside: None,
             detail: None,
+            aside: None,
             trailing: None,
             variant: Variant::Ghost,
-            small: false,
-            large: false,
+            scale: Scale::Regular,
+            row: false,
+            barred: false,
+            part: None,
             disabled: false,
             selected: false,
             expanded: None,
             toggled: None,
             tab: false,
+            quiet: false,
             indicator: false,
             status: None,
             icon_size: None,
@@ -201,6 +310,7 @@ impl Button {
             pressed: None,
             tint: None,
             tooltip: None,
+            reason: None,
             on_click: None,
             on_hover: None,
         }
@@ -211,9 +321,10 @@ impl Button {
         self
     }
 
-    /// Keeps room for the widest of `labels` and centres the shown label in it. A new label
-    /// starts where the last one started and glides to the middle. Pass every label the button
-    /// can show, the current one included.
+    /// Keeps room for the widest of `labels` and centres the icon and the shown label together
+    /// in it, so the space before the icon matches the space after the label. A new label starts
+    /// where the last one started and glides to the middle. Pass every label the button can
+    /// show, the current one included.
     pub fn reserve(mut self, labels: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
         self.reserve = labels.into_iter().map(Into::into).collect();
         self
@@ -236,6 +347,166 @@ impl Button {
             false => Pixels::ZERO,
         };
         INSET * 2. + BORDER * 2. + ICON + label
+    }
+
+    /// How wide this button draws when nothing but its icon and its label, or the widest of its
+    /// reserved labels, decides it, for a caller fitting a row of buttons into known space.
+    /// Labels are measured in the window's current text style.
+    pub fn measure(&self, window: &mut Window, cx: &App) -> Pixels {
+        let build = Build::of(self.scale, &self.variant, cx.theme());
+        if self.is_icon() {
+            return build.height;
+        }
+        let widest = window.with_text_style(Some(build.text_style()), |window| {
+            self.reserve
+                .iter()
+                .chain(self.label.as_ref())
+                .map(|label| text_width(label.clone(), window))
+                .max()
+        });
+        let icon = self.icon.is_some() || self.leading.is_some();
+        build.across(
+            [
+                icon.then_some(ICON),
+                widest.map(|width| width.ceil()),
+                self.trailing.as_ref().map(|_| ICON),
+            ],
+            window,
+        )
+    }
+
+    /// The colours the button draws in, for its variant and the state its caller gave it.
+    fn palette(&self, theme: &Theme) -> Palette {
+        // A plain ghost floats over flat paint, so it hovers with the themed
+        // secondary fill that stays visible on both dark and light surfaces. A
+        // frosted ghost floats over real content under blur, so it hovers with
+        // a white tint instead: a themed fill would read as a solid slab over
+        // the blur, and a black tint would vanish into dark artwork. Only
+        // frosted buttons use the tint.
+        let subtle = || Palette {
+            background: None,
+            hover: Some(match self.frosted {
+                true => theme.overlay_foreground.opacity(TINT_HOVER),
+                false => theme.secondary_hover,
+            }),
+            active: Some(match self.frosted {
+                true => theme.overlay_foreground.opacity(TINT_ACTIVE),
+                false => theme.secondary_active,
+            }),
+            foreground: theme.foreground,
+            border: None,
+        };
+        let solid = |background, hover, foreground| Palette {
+            background: Some(background),
+            hover: Some(hover),
+            active: Some(hover),
+            foreground,
+            border: None,
+        };
+        let mut palette = match self.variant {
+            Variant::Secondary if self.quiet => Palette {
+                background: Some(theme.control_wide),
+                hover: Some(theme.control),
+                active: Some(theme.control_hover),
+                foreground: theme.foreground,
+                border: None,
+            },
+            Variant::Secondary => Palette {
+                background: Some(theme.control),
+                hover: Some(theme.control_hover),
+                active: Some(theme.control_active),
+                foreground: theme.foreground,
+                border: None,
+            },
+            Variant::Ghost if self.is_icon() && !self.frosted => Palette {
+                background: None,
+                hover: Some(theme.control),
+                active: Some(theme.control_hover),
+                foreground: theme.foreground,
+                border: None,
+            },
+            Variant::Ghost => subtle(),
+            Variant::Primary => solid(theme.primary, theme.primary_hover, theme.primary_foreground),
+            Variant::Destructive => {
+                solid(theme.danger, theme.danger_hover, theme.danger_foreground)
+            }
+        };
+        if let Some((background, hover)) = self.fill {
+            palette.background = Some(background);
+            palette.hover = Some(hover);
+            palette.active = Some(hover);
+        }
+        if self.backgroundless {
+            palette.background = None;
+            palette.hover = None;
+            palette.active = None;
+        }
+        if self.disabled {
+            palette.foreground = theme.muted_foreground.opacity(match palette.background {
+                Some(_) => FADED_FILLED,
+                None => FADED,
+            });
+            palette.background = palette.background.map(|_| theme.control_wide);
+            palette.border = palette.border.map(|_| theme.border);
+            palette.hover = None;
+            palette.active = None;
+        }
+        palette
+    }
+
+    /// The colour the button's icon and label draw in.
+    pub(crate) fn content_color(&self, theme: &Theme) -> Hsla {
+        let own = self.palette(theme).foreground;
+        match self.disabled {
+            true => own,
+            false => self.tint.unwrap_or(own),
+        }
+    }
+
+    /// How tall the button stands when its caller sets no height.
+    pub(crate) fn tall(&self, theme: &Theme) -> Pixels {
+        self.scale.height(&theme.metrics)
+    }
+
+    /// The visible label, if the button has one.
+    pub(crate) fn shown_label(&self) -> Option<SharedString> {
+        self.label.clone()
+    }
+
+    /// Whether a press on the button does nothing.
+    pub(crate) fn is_disabled(&self) -> bool {
+        self.disabled
+    }
+
+    /// A bare button `id` in the looks and the state of this one, to stand beside it.
+    pub(crate) fn beside_it(&self, id: impl Into<ElementId>) -> Self {
+        Self {
+            variant: self.variant,
+            scale: self.scale,
+            quiet: self.quiet,
+            disabled: self.disabled,
+            fill: self.fill,
+            tint: self.tint,
+            ..Self::new(id)
+        }
+    }
+
+    /// Makes the button a part of a capsule that takes the press for all of its parts, so a press
+    /// changes only this one's fill. It is square on the side of its `seam`, if it has one.
+    pub(crate) fn part(mut self, seam: Option<Side>) -> Self {
+        self.part = Some(seam);
+        self
+    }
+
+    /// Whether the button is an icon and nothing else, which draws as a square or a circle.
+    fn is_icon(&self) -> bool {
+        !self.row
+            && (self.icon.is_some() || self.leading.is_some())
+            && self.label.is_none()
+            && self.beside.is_none()
+            && self.detail.is_none()
+            && self.aside.is_none()
+            && self.trailing.is_none()
     }
 
     /// Names the button for screen readers in place of its label, which is then read after the
@@ -261,10 +532,25 @@ impl Button {
         self
     }
 
+    /// An element shown right after the label, such as a `Hint` that explains the row. It is
+    /// drawn as its own node, so the caller names it for screen readers itself.
+    pub fn beside(mut self, beside: impl IntoElement) -> Self {
+        self.beside = Some(beside.into_any_element());
+        self
+    }
+
     /// A current value shown muted after the label and before the trailing icon, the way a row
     /// that opens a page of its own says what is chosen there.
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    /// An element shown after the label and before the trailing icon, where `detail` would
+    /// stand. It is drawn only, so a caller whose element means something says so to screen
+    /// readers with `aria_description`.
+    pub fn aside(mut self, aside: impl IntoElement) -> Self {
+        self.aside = Some(aside.into_any_element());
         self
     }
 
@@ -279,20 +565,23 @@ impl Button {
         self
     }
 
-    /// A filled neutral button, for one that floats over content and would go unseen
-    /// without a surface of its own.
+    /// Filled with the theme's translucent control grey, which reads over the page and over a
+    /// picture alike.
     pub fn secondary(mut self) -> Self {
         self.variant = Variant::Secondary;
         self
     }
 
-    pub fn outline(mut self) -> Self {
-        self.variant = Variant::Outline;
+    pub fn primary(mut self) -> Self {
+        self.variant = Variant::Primary;
         self
     }
 
-    pub fn primary(mut self) -> Self {
-        self.variant = Variant::Primary;
+    /// Quiets a secondary button's fill, for one that lies flat on the page and is so wide or so
+    /// often there that the usual grey would weigh on it, such as a chip that is not chosen. A
+    /// ghost button takes the quieter fill while it is selected.
+    pub fn quiet(mut self) -> Self {
+        self.quiet = true;
         self
     }
 
@@ -303,24 +592,50 @@ impl Button {
     }
 
     pub fn small(mut self) -> Self {
-        self.small = true;
+        self.scale = Scale::Small;
+        self
+    }
+
+    /// Makes an icon-only button an icon of a bar such as the player's. Its ground is a circle as
+    /// wide as the icon with its padding, which reaches past the button's own height without
+    /// making the bar's row taller.
+    pub fn barred(mut self) -> Self {
+        self.barred = true;
+        self
+    }
+
+    pub(crate) fn scaled(mut self, scale: Scale) -> Self {
+        self.scale = scale;
         self
     }
 
     /// Makes the button as tall as a text field, with a heavier label, for the answers of a
     /// dialog and the buttons of a form.
     pub fn large(mut self) -> Self {
-        self.large = true;
+        self.scale = Scale::Large;
         self
     }
 
-    /// Makes the button one of a dialog's answers: as tall as a text field, with a ghost
-    /// answer outlined so it still reads as a button beside the main one.
-    pub(crate) fn answer(mut self) -> Self {
+    /// Makes the button a line of a list, such as a sidebar entry or a settings row. It keeps
+    /// the theme's corner radius where other buttons turn into capsules, and one with only an
+    /// icon stays as wide as its padding makes it.
+    pub fn row(mut self) -> Self {
+        self.row = true;
+        self
+    }
+
+    /// Makes the button one of a dialog's answers: as tall as a text field, and filled so it
+    /// still reads as a button beside the main one.
+    pub(crate) fn answer(self) -> Self {
+        self.large().filled()
+    }
+
+    /// Fills a ghost button and leaves any other as it is.
+    fn filled(mut self) -> Self {
         if matches!(self.variant, Variant::Ghost) {
-            self.variant = Variant::Outline;
+            self.variant = Variant::Secondary;
         }
-        self.large()
+        self
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -481,6 +796,14 @@ impl Button {
         self
     }
 
+    /// Why the button is off, shown on hover in its place of its usual tooltip while it is
+    /// disabled. The text is resolved by the caller, since such a reason usually names the thing
+    /// it is waiting on.
+    pub fn reason(mut self, reason: impl Into<SharedString>) -> Self {
+        self.reason = Some(reason.into());
+        self
+    }
+
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -529,6 +852,9 @@ struct Palette {
 
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let lone = self.is_icon();
+        let palette = self.palette(cx.theme());
+        let foreground = self.content_color(cx.theme());
         let Self {
             id,
             mut base,
@@ -537,16 +863,21 @@ impl RenderOnce for Button {
             name,
             icon,
             leading,
+            beside,
             detail,
+            aside,
             trailing,
             variant,
-            small,
-            large,
+            scale,
+            row,
+            barred,
+            part,
             disabled,
             selected,
             expanded,
             toggled,
             tab,
+            quiet,
             indicator,
             status,
             icon_size,
@@ -563,14 +894,19 @@ impl RenderOnce for Button {
             snap,
             belt,
             hovered,
-            fill,
+            fill: _,
             lit,
             pressed,
-            tint,
+            tint: _,
             tooltip,
+            reason,
             on_click,
             on_hover,
         } = self;
+        // a button with a tooltip of its own keeps a cut-short label from raising a second one
+        let tipped = tooltip.is_some() || reason.is_some();
+        // a reason stands where the tooltip would, so both perch the same way
+        let perch = tooltip.as_ref().map_or(Perch::Above, |(_, perch)| *perch);
 
         let shape = window.use_keyed_state(
             ElementId::NamedChild(Arc::new(id.clone()), "shape".into()),
@@ -592,98 +928,33 @@ impl RenderOnce for Button {
                 })
             },
         );
-        // A button that sizes itself to an icon, a label and a trailing icon springs to its new
-        // width as the label changes. One the caller sizes, or with parts of its own, keeps to
-        // plain layout.
+        // A button that sizes itself to an icon, a label or the room it keeps for its labels, and a
+        // trailing icon springs to its new width as those change. One the caller sizes, or with
+        // parts of its own, keeps to plain layout.
         let fits = label.is_some()
-            && reserve.is_empty()
             && leading.is_none()
+            && beside.is_none()
             && detail.is_none()
+            && aside.is_none()
             && sized_by_content(base.style());
 
         let theme = cx.theme();
-        // A plain ghost floats over flat paint, so it hovers with the themed
-        // secondary fill that stays visible on both dark and light surfaces. A
-        // frosted ghost floats over real content under blur, so it hovers with
-        // a white tint instead: a themed fill would read as a solid slab over
-        // the blur, and a black tint would vanish into dark artwork. Only
-        // frosted buttons use the tint.
-        let subtle = |border| Palette {
-            background: None,
-            hover: Some(match frosted {
-                true => theme.overlay_foreground.opacity(TINT_HOVER),
-                false => theme.secondary_hover,
-            }),
-            active: Some(match frosted {
-                true => theme.overlay_foreground.opacity(TINT_ACTIVE),
-                false => theme.secondary_active,
-            }),
-            foreground: theme.foreground,
-            border,
+        let selected_background = match variant {
+            Variant::Secondary => theme.control_active,
+            Variant::Primary => theme.primary_hover,
+            Variant::Ghost if quiet => theme.control_wide,
+            Variant::Ghost if lone => theme.control_hover,
+            _ => theme.secondary_active,
         };
-        let solid = |background, hover, foreground| Palette {
-            background: Some(background),
-            hover: Some(hover),
-            active: Some(hover),
-            foreground,
-            border: None,
-        };
-        let mut palette = match variant {
-            Variant::Secondary => Palette {
-                background: Some(theme.secondary),
-                hover: Some(theme.secondary_hover),
-                active: Some(theme.secondary_active),
-                foreground: theme.foreground,
-                border: Some(theme.border),
-            },
-            Variant::Ghost => subtle(None),
-            Variant::Outline => subtle(Some(theme.border)),
-            Variant::Primary => solid(theme.primary, theme.primary_hover, theme.primary_foreground),
-            Variant::Destructive => {
-                solid(theme.danger, theme.danger_hover, theme.danger_foreground)
-            }
-        };
-        if let Some((background, hover)) = fill {
-            palette.background = Some(background);
-            palette.hover = Some(hover);
-            palette.active = Some(hover);
-        }
-        if backgroundless {
-            palette.background = None;
-            palette.hover = None;
-            palette.active = None;
-        }
-        if disabled {
-            palette.foreground = match palette.background.is_some() {
-                true => theme.muted_foreground,
-                false => theme.muted_foreground.opacity(FADED),
-            };
-            palette.background = palette.background.map(|_| theme.muted);
-            palette.border = palette.border.map(|_| theme.border);
-            palette.hover = None;
-            palette.active = None;
-        }
-
-        let selected_background = theme.secondary_active;
-        let glyph_size = icon_size.unwrap_or(ICON);
-        let radius = theme.radius;
+        let build = Build::of(scale, &variant, theme);
         let interactive = !disabled;
         let growing = interactive && grow.is_some();
         // The white hover tint follows `frosted` whatever the setting says, since it is
         // there for a button floating over artwork; only the blur itself is optional.
         let frosting = frosted && interactive && blurring(cx);
-        let foreground = match disabled {
-            true => palette.foreground,
-            false => tint.unwrap_or(palette.foreground),
-        };
         // The reserved slot's width, and how wide the label shown in it sets.
         let reserved = (!reserve.is_empty()).then(|| {
-            let size = (small || large).then(|| TextStyleRefinement {
-                font_size: small.then(|| theme.text(Text::Label).into()),
-                font_weight: large.then_some(FontWeight::MEDIUM),
-                ..Default::default()
-            });
-            window.with_text_style(size, |window| {
+            window.with_text_style(Some(build.text_style()), |window| {
                 let slot = reserve
                     .into_iter()
                     .map(|label| text_width(label, window))
@@ -697,12 +968,6 @@ impl RenderOnce for Button {
                 (slot, shown)
             })
         });
-        let (height, padding, gap) = match (small, large) {
-            (true, _) => (theme.metrics.control_small, SMALL_INSET, px(4.)),
-            (false, true) => (theme.metrics.field, LARGE_INSET, LARGE_GAP),
-            (false, false) => (theme.metrics.control, INSET, GAP),
-        };
-        let weight = large.then_some(FontWeight::MEDIUM);
         let (hover, active) = match interactive {
             true => (palette.hover, palette.active),
             false => (None, None),
@@ -737,29 +1002,44 @@ impl RenderOnce for Button {
         let pressed = state_style(active, pressed, frosting);
         let overrides = std::mem::take(base.style());
         let natural = label.as_ref().filter(|_| fits).map(|label| {
-            let mut text = TextStyleRefinement::default();
-            if small {
-                text.font_size = Some(theme.text(Text::Label).into());
-            }
-            text.font_weight = weight;
-            text.refine(&overrides.text);
-            let label =
-                window.with_text_style(Some(text), |window| text_width(label.clone(), window));
-            let parts = [
-                icon.as_ref().map(|_| ICON),
-                Some(label.ceil()),
-                trailing.as_ref().map(|_| ICON),
-            ];
-            let count = parts.iter().flatten().count() as f32;
-            let border = match palette.border.is_some() {
-                true => BORDER * 2.,
-                false => Pixels::ZERO,
+            let label = match reserved {
+                Some((slot, _)) => slot,
+                None => {
+                    let mut text = build.text_style();
+                    text.refine(&overrides.text);
+                    window
+                        .with_text_style(Some(text), |window| text_width(label.clone(), window))
+                        .ceil()
+                }
             };
-            padding * 2.
-                + border
-                + parts.iter().flatten().copied().sum::<Pixels>()
-                + gap * (count - 1.)
+            build.across(
+                [
+                    icon.as_ref().map(|_| ICON),
+                    Some(label),
+                    trailing.as_ref().map(|_| ICON),
+                ],
+                window,
+            )
         });
+        // The caller may set the height, and a round end follows the height the button draws at.
+        let height = match overrides.size.height {
+            Some(Length::Definite(DefiniteLength::Absolute(height))) => {
+                height.to_pixels(window.rem_size())
+            }
+            _ if lone && barred => build.inset * 2. + ICON,
+            _ => build.height,
+        };
+        let radius = match row {
+            true => theme.radius,
+            false => theme.capsule(height),
+        };
+        // An icon on its own stands in the middle of a square, unless the caller pads it.
+        let lone = lone && overrides.padding.left.is_none() && overrides.padding.right.is_none();
+        let padding = match lone {
+            true => Pixels::ZERO,
+            false => build.inset,
+        };
+        let glyph_size = icon_size.unwrap_or(ICON);
         let (resizing, pop, leaving, inset, belted, glow, grow_scale) = {
             let mut shape = shape.read(cx).borrow_mut();
             if !hover_fade {
@@ -808,7 +1088,8 @@ impl RenderOnce for Button {
                 shape.leaving = None;
             }
             // A changed label in a reserved slot starts where the last one started and glides to
-            // its own place in the middle.
+            // its own place in the middle. Half the room the label leaves goes before the icon,
+            // so the icon and the label move as one.
             let inset = reserved.map(|(slot, shown)| {
                 let target = (f32::from(slot - shown) / 2.).max(0.);
                 let inset = shape.inset.get_or_insert_with(|| Sprung::at(target));
@@ -871,13 +1152,19 @@ impl RenderOnce for Button {
             label.is_some() || name.is_some() || tooltip.is_some(),
             "button without label or tooltip is invisible to screen readers"
         );
+        // the reason a button is off is what a screen reader has to hear, the way the tooltip
+        // is what a pointer gets
+        let spoken = reason.clone().filter(|_| !interactive);
         let (accessible, description) = match name {
-            Some(name) => (Some(name), label.clone().or_else(|| detail.clone())),
+            Some(name) => (
+                Some(name),
+                label.clone().or_else(|| detail.clone()).or(spoken),
+            ),
             None => (
                 label
                     .clone()
                     .or_else(|| tooltip.as_ref().map(|(key, _)| i18n::lookup(key, None))),
-                detail.clone(),
+                detail.clone().or(spoken),
             ),
         };
 
@@ -899,10 +1186,17 @@ impl RenderOnce for Button {
             .flex_none()
             .items_center()
             .justify_center()
-            .gap(gap)
+            .gap(build.gap)
             .h(height)
+            .when(lone, |this| this.w(height))
+            .when(lone && barred, |this| this.my((build.height - height) / 2.))
             .px(padding)
-            .rounded(radius)
+            .smooth(radius)
+            .map(|this| match part.flatten() {
+                Some(Side::Left) => this.smooth_l(Pixels::ZERO),
+                Some(Side::Right) => this.smooth_r(Pixels::ZERO),
+                None => this,
+            })
             // Mid-resize the box is narrower or wider than what it holds, so the content keeps
             // its own width from the leading edge and the box clips it as it grows, all but a
             // trailing icon, which rides the trailing edge so it stays put beside a button
@@ -912,14 +1206,14 @@ impl RenderOnce for Button {
                 this.w(width)
                     .h(window.pixel_snap(height))
                     .px(window.pixel_snap(padding))
-                    .gap(window.pixel_snap(gap))
+                    .gap(window.pixel_snap(build.gap))
                     .overflow_hidden()
                     .justify_start()
                     .pixel_snap(false)
             })
             .text_color(foreground)
-            .when(small, |this| this.text_size(theme.text(Text::Label)))
-            .when_some(weight, |this, weight| this.font_weight(weight))
+            .when_some(build.text, |this, size| this.text_size(size))
+            .when_some(build.weight, |this, weight| this.font_weight(weight))
             .when_some(palette.background, |this, background| this.bg(background))
             .when(
                 selected && !backgroundless && !selection_backgroundless,
@@ -933,6 +1227,9 @@ impl RenderOnce for Button {
                 tooltip.filter(|_| interactive && expanded != Some(true)),
                 |this, (key, perch)| this.tip(key, perch),
             )
+            .when_some(reason.filter(|_| !interactive), |this, reason| {
+                this.tip_label(reason, perch)
+            })
             .when_some(hovered, |this, style| this.hover(move |_| style))
             .when_some(pressed, |this, style| this.active(move |_| style))
             .when(tracked || hover_tint.is_some() || on_hover.is_some() || growing, |this| {
@@ -957,6 +1254,18 @@ impl RenderOnce for Button {
                     })
             })
             .when_some(icon, |this, path| {
+                // With a reserved slot, half the room it leaves goes before the icon, so the
+                // space before the icon matches the space after the label. The icon and the label
+                // move over together rather than the button changing its width.
+                let shifted = |icon: gpui::AnyElement| match inset {
+                    Some(inset) => div()
+                        .flex_none()
+                        .relative()
+                        .left(inset)
+                        .child(icon)
+                        .into_any_element(),
+                    None => icon,
+                };
                 let tinted = |presence: f32| foreground.opacity(presence.clamp(0., 1.));
                 let popped = |presence: f32| POP_FROM + (1. - POP_FROM) * presence;
                 let still = Pixels::ZERO;
@@ -973,66 +1282,65 @@ impl RenderOnce for Button {
                         let left = 1. - moved;
                         let coming = glyph(
                             path.clone(),
+                            glyph_size,
                             tinted(moved * moved),
                             turn,
                             popped(moved),
                             travel * (moved - 1.),
-                            glyph_size,
                         );
                         let going = glyph(
                             path,
+                            glyph_size,
                             tinted(left * left),
                             turn,
                             popped(left),
                             travel * moved,
-                            glyph_size,
                         );
-                        this.child(
+                        this.child(shifted(
                             div()
                                 .relative()
                                 .flex_none()
                                 .size(glyph_size)
                                 .child(coming)
-                                .child(going.absolute().top_0().left_0()),
-                        )
+                                .child(going.absolute().top_0().left_0())
+                                .into_any_element(),
+                        ))
                     }
                     None => {
                         // A blend fades each icon over half the swap, the new one first, so
                         // one of the two is always whole.
                         let (shown, gone) = match blend {
                             true => (
-                                glyph(path, tinted(pop * 2.), turn, 1., still, glyph_size),
+                                glyph(path, glyph_size, tinted(pop * 2.), turn, 1., still),
                                 leaving.map(|(old, left)| {
-                                    glyph(old, tinted(left * 2.), turn, 1., still, glyph_size)
+                                    glyph(old, glyph_size, tinted(left * 2.), turn, 1., still)
                                 }),
                             ),
                             false => (
-                                glyph(path, tinted(pop), turn, popped(pop), still, glyph_size),
+                                glyph(path, glyph_size, tinted(pop), turn, popped(pop), still),
                                 leaving.map(|(old, left)| {
-                                    glyph(old, tinted(left), turn, popped(left), still, glyph_size)
+                                    glyph(old, glyph_size, tinted(left), turn, popped(left), still)
                                 }),
                             ),
                         };
-                        match gone {
-                            Some(gone) => this.child(
-                                div()
-                                    .relative()
-                                    .flex_none()
-                                    .size(glyph_size)
-                                    .child(shown)
-                                    .child(gone.absolute().top_0().left_0()),
-                            ),
-                            None => this.child(shown),
-                        }
+                        this.child(shifted(match gone {
+                            Some(gone) => div()
+                                .relative()
+                                .flex_none()
+                                .size(glyph_size)
+                                .child(shown)
+                                .child(gone.absolute().top_0().left_0())
+                                .into_any_element(),
+                            None => shown.into_any_element(),
+                        }))
                     }
                 }
             })
             .children(leading)
             .when_some(label, |this, label| match reserved.zip(inset) {
-                // The slot keeps the widest label's room and the label glides inside it, off the
-                // pixel grid so it moves by fractions rather than whole pixels. A label wider
-                // than what is left of the slot runs on into the padding for the moment it
-                // starts there.
+                // The slot keeps the widest label's room and the label glides inside it, so the
+                // button keeps its width as the label changes. A label wider than what is left of
+                // the slot runs on into the padding for the moment it starts there.
                 Some(((slot, _), inset)) => this.child(
                     div().flex_none().w(slot).pixel_snap(false).child(
                         div()
@@ -1042,36 +1350,47 @@ impl RenderOnce for Button {
                             .child(label),
                     ),
                 ),
-                None => this.child(
-                    div()
+                // Mid-resize a trailing icon holds to the trailing edge, so the label takes what
+                // room is left before it and fades out there.
+                None => {
+                    let grows = trailing.is_some() || detail.is_some() || aside.is_some();
+                    let text = div()
                         .min_w_0()
-                        .when_else(
-                            resizing.is_some(),
-                            |this| {
-                                this.overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .pixel_snap(true)
-                                    .pixel_snap_x(false)
-                            },
-                            |this| this.truncate(),
-                        )
-                        .when(trailing.is_some() || detail.is_some(), |this| this.flex_1())
+                        .when(grows && beside.is_none(), |this| this.flex_1())
                         .when(resizing.is_some() && trailing.is_none(), |this| {
                             this.flex_none()
                         })
-                        .child(label),
-                ),
+                        .child(ClippedText::new("label", label).quiet(tipped));
+                    // The label and what stands beside it share the label's room, so the
+                    // element follows the text and the text gives way first when room runs out.
+                    match beside {
+                        Some(beside) => this.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .min_w_0()
+                                .when(grows, |this| this.flex_1())
+                                .child(text)
+                                .child(div().flex_none().flex().items_center().child(beside)),
+                        ),
+                        None => this.child(text),
+                    }
+                }
             })
             .when_some(detail, |this, detail| {
                 this.child(
                     div()
                         .flex_none()
                         .max_w(relative(0.5))
-                        .truncate()
+                        .min_w_0()
                         .text_size(theme.text(Text::Label))
                         .text_color(theme.muted_foreground)
-                        .child(detail),
+                        .child(ClippedText::new("detail", detail).quiet(tipped)),
                 )
+            })
+            .when_some(aside, |this, aside| {
+                this.child(div().flex_none().flex().items_center().child(aside))
             })
             .when_some(trailing, |this, path| {
                 this.child(
@@ -1083,25 +1402,31 @@ impl RenderOnce for Button {
                 )
             })
             .when(indicator, |this| {
-                let diameter = theme.metrics.pad * 0.375;
+                let diameter = theme.metrics.pad * INDICATOR;
+                let below = (height - ICON) / 2. - diameter;
                 this.relative().child(
                     div()
                         .absolute()
                         .left(relative(0.5))
                         .ml(-diameter / 2.)
-                        .bottom(theme.metrics.pad * 0.125)
+                        .bottom(below - theme.metrics.pad * INDICATOR_GAP)
                         .size(diameter)
                         .rounded_full()
                         .bg(foreground),
                 )
             })
             .when_some(status, |this, color| {
-                let diameter = theme.metrics.pad * STATUS;
+                let pad = theme.metrics.pad;
+                let diameter = pad * STATUS;
+                let lead = match lone {
+                    true => (height - ICON) / 2.,
+                    false => padding,
+                };
                 this.relative().child(
                     div()
                         .absolute()
-                        .top(theme.metrics.pad * STATUS_INSET)
-                        .left(theme.metrics.pad * STATUS_INSET)
+                        .top((height - ICON) / 2. - pad * STATUS_RISE)
+                        .left(lead - pad * STATUS_REACH)
                         .size(diameter)
                         .rounded_full()
                         .bg(color),
@@ -1125,23 +1450,26 @@ impl RenderOnce for Button {
             .when(interactive, |this| {
                 this.when_some(on_click, |this, handler| {
                     let shape = shape.clone();
-                    this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |event, window, cx| {
-                            if belt.is_some() {
-                                shape.update(cx, |shape, cx| {
-                                    shape.get_mut().sent += 1.;
-                                    cx.notify();
-                                });
-                            }
-                            handler(event, window, cx)
-                        })
+                    // a part leaves the press to its capsule, which stops it there
+                    this.when(part.is_none(), |this| {
+                        this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    })
+                    .on_click(move |event, window, cx| {
+                        if belt.is_some() {
+                            shape.update(cx, |shape, cx| {
+                                shape.get_mut().sent += 1.;
+                                cx.notify();
+                            });
+                        }
+                        handler(event, window, cx)
+                    })
                 })
             });
 
         let grown_active = grow
-            .filter(|_| interactive)
+            .filter(|_| interactive && part.is_none())
             .map(|_| press_scale.unwrap_or(GROWN_PRESS));
-        let mut button = match interactive && !steady {
+        let mut button = match interactive && !steady && part.is_none() {
             true => button.pressed_around(
                 &id,
                 PRESS_SCALE,
@@ -1176,19 +1504,19 @@ impl RenderOnce for Button {
     }
 }
 
-/// The button's icon in `color`, turned by `turn` of a full turn, drawn at `scale` of its size
+/// The button's icon, `side` across in `color`, turned by `turn` of a full turn, drawn at `scale` of its size
 /// and moved `shift` sideways from its place.
 fn glyph(
     path: SharedString,
+    side: Pixels,
     color: Hsla,
     turn: f32,
     scale: f32,
     shift: Pixels,
-    glyph_size: Pixels,
 ) -> Svg {
     svg()
         .path(icons::path(path))
-        .size(glyph_size)
+        .size(side)
         .flex_none()
         .text_color(color)
         .with_transformation(

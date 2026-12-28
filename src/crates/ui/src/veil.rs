@@ -1,12 +1,12 @@
 use gpui::prelude::*;
 use gpui::{Corners, Div, Hsla, Pixels, Window, div};
 
-use crate::snapped;
+use crate::{smoothstep, snapped};
 
 /// How many strips the blur fades in through. They cost nothing beyond a quad each, so more of
 /// them only make the crossfade smoother.
 const STRIPS: usize = 64;
-/// How steeply the haze rises from the clear edge, as the exponent in `1 - (1 - t)^RISE`.
+/// How steeply a steep haze rises from the clear edge, as the exponent in `1 - (1 - t)^RISE`.
 const RISE: f32 = 2.5;
 /// How many times lighter the blur under the band's own is, and how many times sooner it reaches
 /// full strength. Mixing only the frame with one wide blur leaves its hard edges showing at partial
@@ -20,6 +20,41 @@ pub enum VeilEdge {
     Bottom,
 }
 
+/// How a veil's haze grows from its clear edge to its full one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum VeilRamp {
+    /// Starts near zero, so no line shows where the blur begins, and reaches working strength
+    /// within the first half of the band, for chrome that has to stay readable over it.
+    Steep,
+    /// Starts and settles flat along a smoothstep, so no part of the band reads as where the
+    /// haze begins, for a band that only has to let content pass behind something.
+    Gentle,
+    /// Holds in full over this share of the band from its full edge, behind text that stands
+    /// there, and runs out like [`VeilRamp::Gentle`] over the rest.
+    Shelf(f32),
+}
+
+impl VeilRamp {
+    /// How strong the haze is `across` the band, from 0 at the clear edge to 1 at the full one.
+    pub fn at(self, across: f32) -> f32 {
+        let across = across.clamp(0., 1.);
+        match self {
+            Self::Steep => 1. - (1. - across).powf(RISE),
+            Self::Gentle => smoothstep(across),
+            Self::Shelf(held) if held >= 1. => 1.,
+            Self::Shelf(held) => smoothstep(across / (1. - held)),
+        }
+    }
+
+    /// The share of the band at its full edge where the haze holds in full.
+    fn held(self) -> f32 {
+        match self {
+            Self::Shelf(held) => held.clamp(0., 1.),
+            Self::Steep | Self::Gentle => 0.,
+        }
+    }
+}
+
 /// Whether backdrop blurs are drawn at all. `SONORA_BLUR=0` turns them off for a renderer that
 /// cannot afford them, and every haze falls back to its flat colour.
 pub fn effects() -> bool {
@@ -28,8 +63,9 @@ pub fn effects() -> bool {
 }
 
 /// A band that blurs what passes under it, at full strength along `edge` and fading to nothing
-/// across `height`, so chrome floating over content stays readable without a hard line where
-/// the treatment stops. It fills its parent, which has to be `height` tall and `relative`.
+/// across `height` along `ramp`, so chrome floating over content stays readable without a hard
+/// line where the treatment stops. It fills its parent, which has to be `height` tall and
+/// `relative`.
 ///
 /// The haze is two columns of strips: a light blur that reaches full strength early, and the
 /// band's own blur over it, so what passes under softens before it fades rather than showing its
@@ -39,9 +75,11 @@ pub fn effects() -> bool {
 /// is no blur to fade and the band is the plain colour instead. The Blur UI setting never reaches
 /// it: a band is there to keep what floats over it readable, not for the look of it.
 ///
-/// The two corners along `edge` round the band so it stops at a window or sheet curve.
+/// The two of `corners` along `edge` round the band, so one lying under a rounded window or sheet
+/// stops at its curve rather than blurring what a see-through corner lets show.
 pub fn veil(
     edge: VeilEdge,
+    ramp: VeilRamp,
     height: Pixels,
     blur: Pixels,
     background: Hsla,
@@ -57,13 +95,25 @@ pub fn veil(
         VeilEdge::Bottom => strip.rounded_bl(lead).rounded_br(trail),
     };
     let radius = lead.max(trail);
+    // Where the haze holds in full one strip does for all of it, and the rest share what is left.
+    let held = height * ramp.held();
+    let (from, to) = match edge {
+        VeilEdge::Top => (held, height),
+        VeilEdge::Bottom => (Pixels::ZERO, height - held),
+    };
     let mut edges: Vec<Pixels> = (0..=STRIPS)
-        .map(|slice| snapped(height * (slice as f32 / STRIPS as f32), window))
+        .map(|slice| snapped(from + (to - from) * (slice as f32 / STRIPS as f32), window))
         .collect();
+    if held > Pixels::ZERO {
+        match edge {
+            VeilEdge::Top => edges.insert(0, Pixels::ZERO),
+            VeilEdge::Bottom => edges.push(snapped(height, window)),
+        }
+    }
+    let end = edges[edges.len() - 1];
     // A strip clamps its radius to half its own height, so the strips along the edge merge
     // into one tall enough to carry the corner.
     if radius > Pixels::ZERO {
-        let end = edges[STRIPS];
         let merged = snapped(radius * 2., window).min(end);
         match edge {
             VeilEdge::Top => {
@@ -79,10 +129,6 @@ pub fn veil(
     let rounded = match edge {
         VeilEdge::Top => 0,
         VeilEdge::Bottom => edges.len() - 2,
-    };
-    let strength = |held: f32| {
-        let held = held.clamp(0., 1.);
-        1. - (1. - held).powf(RISE)
     };
     let column = |blur: Pixels, strength: &dyn Fn(f32) -> f32| {
         let strips = edges
@@ -118,8 +164,8 @@ pub fn veil(
         true => div()
             .absolute()
             .inset_0()
-            .child(column(blur / LIGHT, &|held| strength(held * LIGHT)))
-            .child(column(blur, &strength)),
+            .child(column(blur / LIGHT, &|held| ramp.at(held * LIGHT)))
+            .child(column(blur, &|held| ramp.at(held))),
         false => div().absolute().inset_0().map(round).bg(background),
     }
 }

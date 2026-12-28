@@ -1,10 +1,10 @@
-use std::cell::Cell;
-use std::rc::Rc;
+mod results;
+mod walk;
 
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, MouseButton,
     MouseDownEvent, Pixels, Point, Render, ScrollHandle, SharedString, Task, WeakEntity, Window,
     div, px,
 };
@@ -12,37 +12,30 @@ use i18n::t;
 use input::{SEARCH_CONTEXT, SearchQueue};
 use music::{Album, Playlist, SavedArtist, Track};
 use router::{Destination, navigate};
-use ui::Input;
-
-use crate::chrome::Chrome;
-use crate::shared::menus::{ItemMenu, album_menu, artist_menu, playlist_menu};
 use state::{
-    AlbumHit, ArtistHit, Genres, Hit, Io, Kind, Network, Playback, PlaylistHit, Search, Wisp,
+    AlbumHit, AppSettings, ArtistHit, Genres, Hit, Io, Network, Playback, PlaylistHit, Search,
+    Wisp,
 };
 use ui::ActiveTheme as _;
+use ui::Input;
 use ui::{
-    Activate, Button, Card, Cascade, Deck, Deselect, Dismiss, Dropdown,
-    Pinnable, Popup, Room, Scrollbar, Scroller, SelectLeft, SelectNext, SelectPrevious,
-    SelectRight, Separator, Submit, Text, Unfold, VAST, eyebrow, scrolled, snapped, vacant,
+    Activate, Button, Card, Cascade, Deselect, Dismiss, Dropdown, Popup, Scrollbar, SelectLeft,
+    SelectNext, SelectPrevious, SelectRight, Submit, Text, Unfold, smoothstep,
 };
 
-use crate::shared::cards;
-use crate::shared::cells;
-use crate::shared::hits::{HitCard as _, KindName as _};
-use crate::shared::pins::Pinned as _;
-use crate::shared::shelves;
+use crate::chrome::{Chrome, head_fade};
+use crate::shared::hits::HitCard as _;
+use crate::shared::menus::{ItemMenu, album_menu, artist_menu, playlist_menu};
+use crate::shared::page::Page;
+use crate::shared::shelves::{self, PagedHead};
+use crate::shared::tracks::{PlaybackStatus, playback_status};
 use crate::shared::trouble;
+use walk::{Walk, Way};
 
-const RAIL: Pixels = gpui::px(12.);
-/// How tall the band is where results fade out as they scroll up under what sits above them.
-const FADE: Pixels = gpui::px(12.);
+/// How far a page scrolls until the shade behind the field is whole.
+const SHADED: Pixels = gpui::px(30.);
 /// How many placeholder rows stand in while the first suggestions load.
 const SUGGESTED_WAITING: usize = 3;
-const ROW_GAP: f32 = 0.25;
-const SONGS: &[Kind] = &[Kind::Song];
-const ARTISTS: &[Kind] = &[Kind::Artist];
-const RELEASES: &[Kind] = &[Kind::Album, Kind::Playlist];
-use crate::shared::tracks::{PlaybackStatus, playback_status};
 
 type Play = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -66,7 +59,7 @@ impl HitMenu {
     }
 }
 
-/// One row of the panel under the search field: an open link, or a suggested hit while
+/// One row of the panel under the search field: an open link, or a suggested keyword while
 /// something is typed.
 #[derive(Clone)]
 enum Offer {
@@ -111,22 +104,39 @@ pub(crate) struct SearchView {
     /// the UI thread this entity lives on: reqwest hands its connection driver to `tokio::spawn`,
     /// which panics when polled outside a tokio runtime.
     io: Io,
-    /// Whether the arrow keys are on the best match, the stop between the field and the lists.
-    on_best: bool,
+    /// Where the arrow keys stand in the results, and the `key` of the hit there, so they stay with
+    /// it as more hits land.
+    walk: Walk,
+    stood: Option<String>,
+    /// The query the results on show answer, so a new one starts at the top.
+    answered: String,
     genres: Entity<Genres>,
     playback: Entity<Playback>,
     playback_status: PlaybackStatus,
-    songs: Entity<Scrollbar>,
-    artists: Entity<Scrollbar>,
-    albums: Entity<Scrollbar>,
-    mixed: Entity<Scrollbar>,
+    results: Entity<Scrollbar>,
     browsing: Entity<Scrollbar>,
     track_menu: ItemMenu,
     context_menu: Option<(HitMenu, Point<Pixels>)>,
     focus: FocusHandle,
-    cursor: Option<(usize, usize)>,
-    rows: [usize; 3],
-    lead: Rc<Cell<Pixels>>,
+}
+
+/// Where a result row stands in its list, which screen readers announce, and whether the
+/// keyboard cursor is on it.
+#[derive(Clone, Copy)]
+struct ListSeat {
+    index: usize,
+    total: usize,
+    chosen: bool,
+}
+
+impl ListSeat {
+    fn new(index: usize, total: usize, chosen: bool) -> Self {
+        Self {
+            index,
+            total,
+            chosen,
+        }
+    }
 }
 
 impl SearchView {
@@ -161,6 +171,11 @@ impl SearchView {
             cx.notify();
         })
         .detach();
+        cx.observe(&suggestions, |this, _, cx| {
+            this.keep_pick(cx);
+            cx.notify();
+        })
+        .detach();
         let field = input.read(cx).focus_handle(cx);
         cx.on_focus(&field, window, |this, _, cx| {
             this.pick = None;
@@ -177,12 +192,18 @@ impl SearchView {
         })
         .detach();
 
-        cx.observe(&search, |this, _, cx| {
-            this.track_menu.reset(cx);
-            this.context_menu = None;
-            this.cursor = None;
-            this.on_best = false;
-            this.rows = [0; 3];
+        cx.observe(&search, |this, search, cx| {
+            let query = search.read(cx).query();
+            match query == this.answered {
+                true => this.keep_walk(cx),
+                false => {
+                    this.answered = query.to_owned();
+                    this.track_menu.reset(cx);
+                    this.context_menu = None;
+                    this.walk.leave();
+                    this.results.update(cx, |bar, _| bar.place(Pixels::ZERO));
+                }
+            }
             cx.notify();
         })
         .detach();
@@ -220,21 +241,17 @@ impl SearchView {
             picked: None,
             cascade: Cascade::default(),
             unfold: Unfold::default(),
-            on_best: false,
+            walk: Walk::default(),
+            stood: None,
+            answered: String::new(),
             genres,
             playback,
             playback_status: current_playback,
-            songs: cx.new(|_| Scrollbar::new(ScrollHandle::new()).watching(me)),
-            artists: cx.new(|_| Scrollbar::new(ScrollHandle::new()).watching(me)),
-            albums: cx.new(|_| Scrollbar::new(ScrollHandle::new()).watching(me)),
-            mixed: cx.new(|_| Scrollbar::new(ScrollHandle::new()).watching(me)),
+            results: cx.new(|_| Scrollbar::new(ScrollHandle::new()).watching(me)),
             browsing: cx.new(|_| Scrollbar::new(ScrollHandle::new()).watching(me)),
             track_menu: ItemMenu::new(playlist_scrollbar, cx),
             context_menu: None,
             focus: cx.focus_handle(),
-            cursor: None,
-            rows: [0; 3],
-            lead: Rc::new(Cell::new(Pixels::ZERO)),
         }
     }
 
@@ -274,7 +291,7 @@ impl SearchView {
         self.input.read(cx).focus_handle(cx).is_focused(window)
     }
 
-    /// The rows of the panel: the best suggested hits while something is typed.
+    /// The rows of the panel: an open link and the suggested keywords while something is typed.
     fn offers(&self, cx: &App) -> Vec<Offer> {
         let mut offers = Vec::new();
         if Wisp::global(cx).links.read(cx).recognizes(&self.typed, cx) {
@@ -367,6 +384,21 @@ impl SearchView {
         self.picked = at.and_then(|at| self.offers(cx).get(at).map(Offer::key));
     }
 
+    /// Keeps the pick on the row it was on after the suggestions changed, or on the same place
+    /// when that row is gone.
+    fn keep_pick(&mut self, cx: &App) {
+        let Some(at) = self.pick else {
+            return;
+        };
+        let offers = self.offers(cx);
+        let found = self
+            .picked
+            .as_ref()
+            .and_then(|key| offers.iter().position(|offer| offer.key() == *key));
+        let kept = found.or_else(|| offers.len().checked_sub(1).map(|last| at.min(last)));
+        self.choose(kept, cx);
+    }
+
     fn close_panel(&mut self, cx: &mut Context<Self>) {
         self.dismissed = true;
         self.pick = None;
@@ -410,8 +442,7 @@ impl SearchView {
         }
     }
 
-    /// Acts on a panel row. A hit, from the history or suggested, opens the way it does in the
-    /// results and moves to the top of the history.
+    /// Acts on a panel row. A link opens its page and a keyword runs a full search for it.
     ///
     /// It takes no window on purpose: the press that reaches it is dispatched while the window
     /// is borrowed, so anything that reaches for the window again from here fails. The caller
@@ -518,7 +549,6 @@ impl SearchView {
             .into_any_element()
     }
 
-    /// The panel's rows, with placeholder rows while the first suggestions load. The search
     /// The panel's rows, with placeholder rows while the first suggestions load.
     fn panel_rows(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let offers = self.offers(cx);
@@ -526,7 +556,7 @@ impl SearchView {
         let waiting = self.keywords_loading.then(|| {
             (0..SUGGESTED_WAITING).map(|at| {
                 Card::skeleton(("search-offer-waiting", at))
-                    .tucked()
+                    .hugging()
                     .into_any_element()
             })
         });
@@ -558,7 +588,7 @@ impl SearchView {
     /// The search field with its panel and the button that runs the full search. Once the page
     /// is too narrow for two columns of categories, the panel spans the button too, so the
     /// suggestions get the whole width.
-    fn field(&self, gutter: Pixels, window: &Window, cx: &Context<Self>) -> AnyElement {
+    fn field(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let open = self.panel_open(window, cx);
         // A closed panel forgets its rows and height, so the next one unfolds from nothing.
         if !open {
@@ -569,8 +599,8 @@ impl SearchView {
         let input = div()
             .flex_1()
             .min_w_0()
-            // A click in the field asks for the panel. It listens in the capture phase because
-            // the field stops the press.
+            // A click in the field asks for the panel. It listens in the capture phase because the
+            // field stops the press.
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
                 if event.button != MouseButton::Left {
                     return;
@@ -597,6 +627,7 @@ impl SearchView {
                 .flex_1()
                 .min_w_0()
                 .open(open)
+                .around(Card::hug_radius(window, cx))
                 // A press on a context menu opened over the panel lands outside it, and the
                 // menu's own close decides about the panel then.
                 .on_close(move |_, cx| {
@@ -610,16 +641,14 @@ impl SearchView {
                 .when(open, |this| this.child(self.panel_rows(window, cx)))
         };
 
-        let width = cells::content_width(window, cx.theme().metrics.inset * 2., cx);
+        let width = Page::content_width(window, cx.theme().metrics.inset * 2., cx);
         let field = match shelves::lanes(width) == 1 {
             true => row().child(dropdown(
                 row().child(input).child(button).into_any_element(),
             )),
-            false => row()
-                .child(dropdown(input.into_any_element()))
-                .child(button),
+            false => row().child(dropdown(input.into_any_element())).child(button),
         };
-        field.flex_none().px(gutter).into_any_element()
+        field.flex_none().into_any_element()
     }
 
     fn select_next(&mut self, _: &SelectNext, window: &mut Window, cx: &mut Context<Self>) {
@@ -630,7 +659,7 @@ impl SearchView {
             }
             return;
         }
-        if self.search.read(cx).query().trim().is_empty() {
+        if !on_search_page(cx) || self.search.read(cx).query().trim().is_empty() {
             // With no results to step into, Down asks for the panel the page opened without.
             if self.typing(window, cx) && self.dismissed {
                 self.dismissed = false;
@@ -638,30 +667,7 @@ impl SearchView {
             }
             return;
         }
-        let stacked = stacked(window, cx);
-        let best = self.search.read(cx).best().is_some();
-        match self.cursor {
-            None if best && !self.on_best => self.on_best = true,
-            None => {
-                let Some(column) = self.first_filled(0, stacked, cx) else {
-                    return;
-                };
-                self.on_best = false;
-                self.place(column, 0);
-            }
-            Some((column, row)) => {
-                let last = self
-                    .seats(kinds(column, stacked), cx)
-                    .len()
-                    .saturating_sub(1);
-                if row < last {
-                    self.place(column, row + 1);
-                }
-            }
-        }
-        window.focus(&self.focus, cx);
-        self.reveal(window, cx);
-        cx.notify();
+        self.go(Way::Down, window, cx);
     }
 
     fn select_previous(&mut self, _: &SelectPrevious, window: &mut Window, cx: &mut Context<Self>) {
@@ -672,73 +678,19 @@ impl SearchView {
             }
             return;
         }
-        let Some((column, row)) = self.cursor else {
-            if std::mem::take(&mut self.on_best) {
-                self.return_to_field(window, cx);
-                cx.notify();
-            }
-            return;
-        };
-        if row == 0 {
-            self.cursor = None;
-            match self.search.read(cx).best().is_some() {
-                true => {
-                    self.on_best = true;
-                    self.reveal(window, cx);
-                }
-                false => self.return_to_field(window, cx),
-            }
-            cx.notify();
-            return;
-        }
-        self.place(column, row - 1);
-        window.focus(&self.focus, cx);
-        self.reveal(window, cx);
-        cx.notify();
+        self.go(Way::Up, window, cx);
     }
 
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
-        let stacked = stacked(window, cx);
-        let Some((column, _)) = self.cursor else {
-            return;
-        };
-        let Some(next) = self.prev_filled(column, stacked, cx) else {
-            return;
-        };
-        self.hop(next, stacked, cx);
-        window.focus(&self.focus, cx);
-        self.reveal(window, cx);
-        cx.notify();
+        self.go(Way::Left, window, cx);
     }
 
     fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
-        let stacked = stacked(window, cx);
-        let Some((column, _)) = self.cursor else {
-            return;
-        };
-        let Some(next) = self.next_filled(column, stacked, cx) else {
-            return;
-        };
-        self.hop(next, stacked, cx);
-        window.focus(&self.focus, cx);
-        self.reveal(window, cx);
-        cx.notify();
+        self.go(Way::Right, window, cx);
     }
 
-    /// The hit under the results cursor, or the best match when the cursor rests there.
-    fn selected_hit(&self, window: &Window, cx: &App) -> Option<Hit> {
-        if self.on_best {
-            return self.search.read(cx).best().cloned();
-        }
-        let (column, row) = self.cursor?;
-        let stacked = stacked(window, cx);
-        let seats = self.seats(kinds(column, stacked), cx);
-        let &(at, _) = seats.get(row)?;
-        self.search.read(cx).hits().get(at).cloned()
-    }
-
-    fn activate_hit(&mut self, _: &Activate, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(hit) = self.selected_hit(window, cx) {
+    fn activate_hit(&mut self, _: &Activate, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(hit) = self.selected_hit(cx) {
             self.open_hit(hit, cx);
         }
     }
@@ -748,7 +700,7 @@ impl SearchView {
         if self.pick.is_some() && self.panel_open(window, cx) {
             return;
         }
-        let Some(hit) = self.selected_hit(window, cx) else {
+        let Some(hit) = self.selected_hit(cx) else {
             return;
         };
         let Hit::Song(track) = &hit else {
@@ -785,111 +737,30 @@ impl SearchView {
     }
 
     fn deselect_hit(&mut self, _: &Deselect, window: &mut Window, cx: &mut Context<Self>) {
-        let on_best = std::mem::take(&mut self.on_best);
-        if self.cursor.take().is_none() && !on_best {
+        if !self.walk.leave() {
             return;
         }
         self.return_to_field(window, cx);
         cx.notify();
     }
 
-    fn place(&mut self, column: usize, row: usize) {
-        if let Some(slot) = self.rows.get_mut(column) {
-            *slot = row;
-        }
-        self.cursor = Some((column, row));
-    }
-
-    fn hop(&mut self, column: usize, stacked: bool, cx: &App) {
-        let last = self
-            .seats(kinds(column, stacked), cx)
-            .len()
-            .saturating_sub(1);
-        let row = self.rows.get(column).copied().unwrap_or(0).min(last);
-        self.place(column, row);
-    }
-
-    fn first_filled(&self, start: usize, stacked: bool, cx: &App) -> Option<usize> {
-        (start..columns(stacked)).find(|&column| !self.seats(kinds(column, stacked), cx).is_empty())
-    }
-
-    fn next_filled(&self, column: usize, stacked: bool, cx: &App) -> Option<usize> {
-        self.first_filled(column + 1, stacked, cx)
-    }
-
-    fn prev_filled(&self, column: usize, stacked: bool, cx: &App) -> Option<usize> {
-        (0..column)
-            .rev()
-            .find(|&at| !self.seats(kinds(at, stacked), cx).is_empty())
-    }
-
-    /// Scrolls the list the arrow keys are in so their row shows. The best match heads the
-    /// mixed list, so standing on it scrolls that list to the top.
-    fn reveal(&self, window: &Window, cx: &App) {
-        let stacked = stacked(window, cx);
-        if self.on_best && stacked {
-            let scroll = self.mixed.read(cx).scroll().clone();
-            scroll.set_offset(gpui::point(scroll.offset().x, Pixels::ZERO));
-            return;
-        }
-        let Some((column, row)) = self.cursor else {
-            return;
-        };
-        let scroll = self.bar(column, stacked).read(cx).scroll().clone();
-        let theme = *cx.theme();
-        let height = snapped(theme.metrics.list_row, window);
-        let gap = theme.font_size * ROW_GAP;
-        let above = match stacked {
-            true => self.lead.get(),
-            false => Pixels::ZERO,
-        };
-        let top = (height + gap) * row as f32 + above;
-        let visible = scroll.bounds().size.height;
-        if visible <= Pixels::ZERO {
-            return;
-        }
-        let offset = scroll.offset();
-        let shown = -offset.y;
-        let delta = if top < shown {
-            top - shown
-        } else if top + height > shown + visible {
-            top + height - (shown + visible)
-        } else {
-            return;
-        };
-        scroll.set_offset(gpui::point(offset.x, offset.y - delta));
-    }
-
-    fn bar(&self, column: usize, stacked: bool) -> &Entity<Scrollbar> {
-        match (stacked, column) {
-            (true, _) => &self.mixed,
-            (false, 0) => &self.songs,
-            (false, 1) => &self.artists,
-            _ => &self.albums,
-        }
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the row reports its seat in the list, so position and total ride along"
-    )]
     fn row(
         &self,
         hit: &Hit,
         place: usize,
-        index: usize,
-        total: usize,
+        seat: ListSeat,
         compact: bool,
-        chosen: bool,
         me: &WeakEntity<Self>,
         cx: &App,
     ) -> Card {
-        let current = match hit {
-            Hit::Song(track) => track.id.is_some() && track.id == self.playback_status.0,
-            _ => false,
-        };
-
+        let ListSeat {
+            index,
+            total,
+            chosen,
+        } = seat;
+        let current = self.current(hit);
         let refused = matches!(hit, Hit::Song(track) if !track.playable);
+
         hit.card(place, compact, current, cx)
             // 面板容器自己也有 on_click（关面板），GPUI 的 click 自顶向下分派——
             // 行内先拦住冒泡，否则容器先把面板关了，行的打开动作就被吞掉。
@@ -901,11 +772,9 @@ impl SearchView {
                     pressed(&hit, &me)(event, window, cx)
                 })
             })
-            .when_some(
-                self.transport(hit, me, cx)
-                    .filter(|_| !matches!(hit, Hit::Song(track) if !track.playable)),
-                |card, (playing, play)| card.play(playing, play),
-            )
+            .when_some(self.transport(hit, me, cx).filter(|_| !refused), |card, (playing, play)| {
+                card.play(playing, play)
+            })
             .when_some(HitMenu::of(hit), |card, target| card.menu(menu(target, me)))
             .chosen(chosen)
             // The keyboard cursor stays on the container, so the chosen card claims
@@ -915,6 +784,14 @@ impl SearchView {
             .when(chosen, |card| {
                 card.aria_selected(true).aria_active_descendant()
             })
+    }
+
+    /// Whether `hit` is the song loaded in the player now, playing or paused.
+    fn current(&self, hit: &Hit) -> bool {
+        match hit {
+            Hit::Song(track) => track.id.is_some() && track.id == self.playback_status.0,
+            _ => false,
+        }
     }
 
     /// The play button of a hit. Playing from it files the hit in the search history, as opening
@@ -962,81 +839,9 @@ impl SearchView {
         Some((playing, play))
     }
 
-    fn best(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let theme = *cx.theme();
-        let hit = self.search.read(cx).best()?;
-        let (kind, title, artists) = match hit {
-            Hit::Song(track) => (Kind::Song, track.name.clone(), track.artist_refs.clone()),
-            Hit::Artist(artist) => (Kind::Artist, artist.name.clone(), Vec::new()),
-            Hit::Album(album) => (Kind::Album, album.name.clone(), album.artist_refs.clone()),
-            Hit::Playlist(list) => (Kind::Playlist, list.name.clone(), Vec::new()),
-        };
-
-        let me = cx.entity().downgrade();
-        let card = cards::marked_local(Card::new("best", title), hit.marks_local(cx))
-            .art(theme.metrics.cover * 0.45)
-            .cover(cover(hit))
-            .when(matches!(hit, Hit::Song(track) if track.paid), |card| {
-                card.paid()
-            })
-            .when(matches!(hit, Hit::Song(track) if !track.playable), |card| {
-                card.opacity(0.55)
-            })
-            .when(matches!(kind, Kind::Artist), Card::circle)
-            .eyebrow(kind.noun())
-            .size(Text::Title)
-            .weight(FontWeight::BOLD)
-            .bare_meta(
-                crate::shared::artist_links::artist_links(
-                    "best-artist-link",
-                    artists,
-                    hit.meta(false),
-                    theme.muted_foreground,
-                )
-                .text_size(theme.text(Text::Small))
-                .truncate(),
-            )
-            .flat()
-            .gap_4()
-            .p_3()
-            .bg(match self.on_best {
-                true => theme.table_active,
-                false => theme.secondary,
-            })
-            .when(self.on_best, |card| {
-                card.aria_selected(true).aria_active_descendant()
-            })
-            .when_some(self.transport(hit, &me, cx), |card, (playing, play)| {
-                card.play(playing, play)
-            })
-            .when_some(hit.pin(), Pinnable::pin)
-            .when(opens(hit), |card| card.press(pressed(hit, &me)))
-            .when_some(HitMenu::of(hit), |card, target| {
-                card.on_mouse_down(MouseButton::Right, menu(target, &me))
-            })
-            .aria_description(kind.noun())
-            .into_any_element();
-
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap_2()
-                .child({
-                    let label = t!("search-best-match");
-                    eyebrow(label.clone(), cx)
-                        .heading("search-best-heading", 2)
-                        .pb_1()
-                })
-                .child(card)
-                .into_any_element(),
-        )
-    }
-
     /// The page search shows in place of its results. Local hits remain useful without the
     /// network, so the No connection state only covers the screen when a search has no results.
-    fn failure(&self, asked: bool, gutter: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
+    fn failure(&self, asked: bool, top: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
         if asked && !self.search.read(cx).hits().is_empty() {
             return None;
         }
@@ -1075,275 +880,34 @@ impl SearchView {
                 move |_, _, cx| retry(cx),
                 cx,
             )
-            .flex_1()
-            .min_h_0()
-            .px(gutter)
+            .size_full()
+            .pt(top)
+            .pb(Chrome::bottom(cx))
             .into_any_element(),
         )
     }
 
-    fn shell(
-        &self,
-        id: &'static str,
-        title: SharedString,
-        body: AnyElement,
-        gutter: Pixels,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .gap_1()
-            .child(
-                div()
-                    .id(id)
-                    .role(Role::Heading)
-                    .aria_level(2)
-                    .aria_label(title.clone())
-                    .pl(gutter)
-                    .child(eyebrow(title, cx).pb_1()),
-            )
-            .child(body)
-            .into_any_element()
-    }
-
-    fn column(&self, kind: Kind, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let (id, title, only) = match kind {
-            Kind::Song => ("search-songs-heading", t!("search-songs"), SONGS),
-            Kind::Artist => ("search-artists-heading", t!("search-artists"), ARTISTS),
-            Kind::Album | Kind::Playlist => (
-                "search-releases-heading",
-                t!("search-albums-playlists"),
-                RELEASES,
-            ),
-        };
-        let body = self.deck(only, RAIL, None, title.clone(), window, cx);
-
-        self.shell(id, title, body, RAIL, cx)
-    }
-
-    fn browse(&self, gutter: Pixels, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let found = self.genres.read(cx).genres();
-        let theme = *cx.theme();
-        let pad = theme.metrics.inset;
-        let width = cells::content_width(window, pad * 2., cx);
-        let loader = self.genres.clone();
-        let needs_covers = move |row: &[music::Genre], cx: &mut App| {
-            let ids = row.iter().map(|genre| genre.id.clone()).collect::<Vec<_>>();
-            loader.update(cx, |genres, cx| genres.ensure_covers(ids, cx));
-        };
-        let plates = shelves::grid("genre", found, width, window, cx, needs_covers);
-
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .child(div().px(gutter).child({
-                let label = t!("search-browse");
-                div()
-                    .id("search-browse-heading")
-                    .role(Role::Heading)
-                    .aria_level(2)
-                    .aria_label(label.clone())
-                    .child(eyebrow(label, cx))
-            }))
-            .child(
-                Scroller::new("search-browse", &self.browsing)
-                    .hold()
-                    .bottom_inset(crate::chrome::Chrome::track_bottom(cx))
-                    .foot_room(crate::chrome::Chrome::foot_room(pad, cx))
-                    .fade_top(FADE)
-                    .px(gutter)
-                    .pb(pad)
-                    .child(plates),
-            )
-            .into_any_element()
-    }
-
-    fn everything(&self, gutter: Pixels, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let lead = div()
-            .flex()
-            .flex_col()
-            .gap_6()
-            .children(self.best(cx))
-            .child({
-                let label = t!("search-results");
-                eyebrow(label.clone(), cx)
-                    .heading("search-results-heading", 2)
-                    .pb_1()
-            })
-            .into_any_element();
-
-        self.deck(
-            &Kind::ALL,
-            gutter,
-            Some(lead),
-            t!("search-results"),
-            window,
-            cx,
-        )
-    }
-
-    /// Where each hit of the `only` kinds sits: its index among all hits and its place among
-    /// the hits of its kind. The first hit is the best match drawn above the lists, so the
-    /// lists leave it out.
-    fn seats(&self, only: &[Kind], cx: &App) -> Vec<(usize, usize)> {
-        let mut taken = [0; Kind::ALL.len()];
-
-        self.search
-            .read(cx)
-            .hits()
-            .iter()
-            .enumerate()
-            .skip(1)
-            .filter_map(|(at, hit)| {
-                let kind = hit.kind();
-                let place = taken[seat(kind)];
-                taken[seat(kind)] += 1;
-                only.contains(&kind).then_some((at, place))
-            })
-            .collect()
-    }
-
-    fn deck(
-        &self,
-        only: &[Kind],
-        gutter: Pixels,
-        lead: Option<AnyElement>,
-        label: SharedString,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let (id, bar) = match only {
-            [Kind::Song] => ("search-songs", &self.songs),
-            [Kind::Artist] => ("search-artists", &self.artists),
-            [Kind::Album, Kind::Playlist] => ("search-albums", &self.albums),
-            _ => ("search-all", &self.mixed),
-        };
-        let seats = self.seats(only, cx);
-        if seats.is_empty() {
-            let title = t!("search-no-matches");
-            let empty = div()
-                .id(SharedString::from(format!("{id}-empty")))
-                .role(Role::Status)
-                .aria_label(title.clone())
-                .flex_none()
-                .child(vacant(title, cx));
-            return match lead {
-                Some(lead) => div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .px(gutter)
-                    .child(lead)
-                    .child(empty)
-                    .into_any_element(),
-                None => empty.into_any_element(),
-            };
-        }
-
-        let leading = lead.is_some();
-        let compact = only.len() > 1;
-        let column = column_of(only);
-        let theme = *cx.theme();
-        let row = snapped(theme.metrics.list_row, window);
-        let scroll = bar.read(cx).scroll().clone();
-        let me = cx.entity().downgrade();
-        let measured = self.lead.clone();
-        let deck = Deck::new(format!("{id}-deck"))
-            .rows((0..seats.len()).map(|_| row))
-            .gap(theme.font_size * ROW_GAP)
-            .when(lead.is_some(), |deck| {
-                deck.on_measure(move |top, _, _| {
-                    let content = scroll.bounds().origin.y - scrolled(&scroll);
-                    measured.set(top - content);
-                })
-            })
-            .draw(move |index, _, cx| {
-                let Some(view) = me.upgrade() else {
-                    return div().into_any_element();
-                };
-                let Some(&(at, place)) = seats.get(index) else {
-                    return div().into_any_element();
-                };
-                let this = view.read(cx);
-                let Some(hit) = this.search.read(cx).hits().get(at) else {
-                    return div().into_any_element();
-                };
-
-                this.row(
-                    hit,
-                    place,
-                    index,
-                    seats.len(),
-                    compact,
-                    this.cursor == Some((column, index)),
-                    &view.downgrade(),
-                    cx,
+    /// The provider's genres, which the page shows until something is searched for.
+    fn browse(&self, top: Pixels, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let pad = cx.theme().metrics.inset;
+        let width = Page::content_width(window, pad * 2., cx);
+        let genres = self.genres.read(cx).genres();
+        let page = Page::new("search-browse", &self.browsing)
+            .hold()
+            .side(pad)
+            .pt(top)
+            .pb(pad);
+        match genres.is_empty() {
+            true => page.into_any_element(),
+            false => page
+                .child(
+                    PagedHead::new("search-browse", t!("search-browse"))
+                        .h(shelves::head(window, cx))
+                        .mb_3(),
                 )
-                .into_any_element()
-            });
-
-        div()
-            .id(SharedString::from(format!("{id}-results")))
-            .role(Role::ListBox)
-            .aria_label(label)
-            .flex_1()
-            .min_h_0()
-            // The mixed list sits right under the field, so its fade spends the gap above it.
-            .when(leading, |this| this.mt(-FADE))
-            .child(
-                Scroller::new(id, bar)
-                    .bottom_inset(crate::chrome::Chrome::track_bottom(cx))
-                    .foot_room(crate::chrome::Chrome::foot_room(Pixels::ZERO, cx))
-                    .fade_top(FADE)
-                    .px(gutter)
-                    .pb(theme.metrics.inset)
-                    .child(div().flex().flex_col().gap_1().children(lead).child(deck)),
-            )
-            .into_any_element()
-    }
-}
-
-fn stacked(window: &Window, cx: &App) -> bool {
-    !Chrome::room(window, cx).fits(Room::Wide)
-}
-
-fn columns(stacked: bool) -> usize {
-    match stacked {
-        true => 1,
-        false => 3,
-    }
-}
-
-fn kinds(column: usize, stacked: bool) -> &'static [Kind] {
-    match (stacked, column) {
-        (true, _) => &Kind::ALL,
-        (false, 0) => SONGS,
-        (false, 1) => ARTISTS,
-        _ => RELEASES,
-    }
-}
-
-fn column_of(only: &[Kind]) -> usize {
-    match only {
-        [Kind::Song] => 0,
-        [Kind::Artist] => 1,
-        [Kind::Album, Kind::Playlist] => 2,
-        _ => 0,
-    }
-}
-
-fn seat(kind: Kind) -> usize {
-    match kind {
-        Kind::Song => 0,
-        Kind::Artist => 1,
-        Kind::Album => 2,
-        Kind::Playlist => 3,
+                .child(shelves::plates("genre", genres, width, window, cx))
+                .into_any_element(),
+        }
     }
 }
 
@@ -1351,6 +915,17 @@ fn seat(kind: Kind) -> usize {
 /// has no page to open.
 fn opens(hit: &Hit) -> bool {
     !matches!(hit, Hit::Artist(artist) if artist.id.is_none())
+}
+
+/// What the reader may see ahead of a card for the hit, so the pointer resting on it can warm
+/// the page it opens.
+fn peek(hit: &Hit) -> Option<state::Peek> {
+    match hit {
+        Hit::Song(_) => None,
+        Hit::Artist(artist) => artist.id.clone().map(state::Peek::Artist),
+        Hit::Album(album) => Some(state::Peek::Album(album.id.clone())),
+        Hit::Playlist(list) => Some(state::Peek::Playlist(list.id.clone(), 0)),
+    }
 }
 
 /// What a press on the card of `hit` does: a song starts its radio and hands the keyboard to the
@@ -1455,42 +1030,33 @@ fn cover(hit: &Hit) -> Option<String> {
     }
 }
 
-
 impl Focusable for SearchView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
 }
 
-impl Render for SearchView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = *cx.theme();
-        let pad = theme.metrics.inset;
-        let width = cells::content_width(window, pad * 2., cx);
-        let stacked = !Chrome::room(window, cx).fits(Room::Wide);
-        let inset = match width > VAST {
-            true => (width - VAST) / 2.,
-            false => Pixels::ZERO,
-        };
-        let asked = !self.search.read(cx).query().trim().is_empty();
-        let context_menu = self.context_menu.clone().map(|(target, position)| {
+impl SearchView {
+    /// Opens a result's context menu in the host of the search field.
+    fn hit_menu(&self, cx: &Context<Self>) -> Option<Popup> {
+        self.context_menu.as_ref().map(|(target, position)| {
             let menu = match target {
-                HitMenu::Song(track) => self.track_menu.for_track(&track, cx),
+                HitMenu::Song(track) => self.track_menu.for_track(track, cx),
                 HitMenu::Album(hit) => album_menu(
-                    album_of(&hit, cx),
+                    album_of(hit, cx),
                     self.playback.clone(),
                     &self.track_menu,
                     cx,
                 ),
                 HitMenu::Playlist(hit) => {
-                    playlist_menu(playlist_of(&hit, cx), self.playback.clone(), cx)
+                    playlist_menu(playlist_of(hit, cx), self.playback.clone(), cx)
                 }
                 HitMenu::Artist(hit) => {
-                    artist_menu(artist_of(&hit, cx), self.playback.clone(), false, cx)
+                    artist_menu(artist_of(hit, cx), self.playback.clone(), false, cx)
                 }
             };
 
-            Popup::new(position, menu).on_close(cx.listener(|this, _, window, cx| {
+            Popup::new(*position, menu).on_close(cx.listener(|this, _, window, cx| {
                 this.context_menu = None;
                 // The menu hands the keyboard back to the field before the press that closed it
                 // is done, and the panel stays only if the field still holds it after.
@@ -1501,36 +1067,13 @@ impl Render for SearchView {
                 });
                 cx.notify();
             }))
-        });
+        })
+    }
 
-        let gutter = pad + inset + Chrome::margin(window, cx);
-        let results = match self.failure(asked, gutter, cx) {
-            Some(failure) => failure,
-            None => match (asked, stacked) {
-                (false, _) => self.browse(gutter, window, cx),
-                (true, true) => self.everything(gutter, window, cx),
-                (true, false) => div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .px(gutter)
-                    .child(self.column(Kind::Song, window, cx))
-                    .child(Separator::vertical())
-                    .child(self.column(Kind::Artist, window, cx))
-                    .child(Separator::vertical())
-                    .child(self.column(Kind::Album, window, cx))
-                    .into_any_element(),
-            },
-        };
-
+    /// Gives the title and page search fields the same keyboard actions.
+    fn search_actions(&self, cx: &Context<Self>) -> gpui::Div {
         div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .gap_6()
-            .pt(pad)
             .key_context(SEARCH_CONTEXT)
-            .track_focus(&self.focus)
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::select_left))
@@ -1540,11 +1083,66 @@ impl Render for SearchView {
             .on_action(cx.listener(Self::deselect_hit))
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::dismiss))
-            .child(self.field(gutter, window, cx))
-            .when(!stacked, |this| {
-                this.children(self.best(cx).map(|best| div().px(gutter).child(best)))
-            })
-            .child(results)
-            .when_some(context_menu, |this, menu| this.child(menu))
     }
+}
+
+impl Render for SearchView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pad = cx.theme().metrics.inset;
+        let asked = !self.search.read(cx).query().trim().is_empty();
+        let top = self.head(cx);
+        let page = match self.failure(asked, top, cx) {
+            Some(failure) => failure,
+            None if asked => self.results(top, window, cx),
+            None => self.browse(top, window, cx),
+        };
+        // The field turns into glass and the page's colour comes up behind it once something lies
+        // under it.
+        let bar = match asked {
+            true => &self.results,
+            false => &self.browsing,
+        };
+        let floating = !search_in_bar(Wisp::global(cx).settings.read(cx));
+        let shade = match floating {
+            true => smoothstep(bar.read(cx).offset() / SHADED),
+            false => 0.,
+        };
+        self.input
+            .update(cx, |input, cx| input.set_raised(shade, cx));
+
+        self.search_actions(cx)
+            .relative()
+            .size_full()
+            .track_focus(&self.focus)
+            .child(page)
+            .when(floating, |this| {
+                let field = div()
+                    .block_mouse_except_scroll()
+                    .child(self.field(window, cx));
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(top)
+                        .children(head_fade(top, shade, window, cx))
+                        .child(
+                            Chrome::sides(pad, window, cx)
+                                .pad(div().relative().pt(pad))
+                                .child(field),
+                        ),
+                )
+                .children(self.hit_menu(cx))
+            })
+    }
+}
+
+/// Whether a bar holds Search where it draws as the search field, which then leaves the page.
+fn search_in_bar(_settings: &AppSettings) -> bool {
+    false
+}
+
+fn on_search_page(cx: &App) -> bool {
+    router::trail(cx).read(cx).current() == Destination::Search
 }

@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use gpui::accesskit::Toggled;
 use gpui::prelude::*;
 use gpui::{App, Entity, Global, SharedString, div, px};
@@ -50,15 +48,6 @@ pub(crate) enum ShellSwap {
 }
 
 impl Global for ShellSwap {}
-const STEP: f32 = 0.004;
-
-/// How far through `total` `elapsed` is, from 0 to 1.
-pub(crate) fn fraction(elapsed: Duration, total: Duration) -> f32 {
-    match total.is_zero() {
-        true => 0.,
-        false => (elapsed.as_secs_f32() / total.as_secs_f32()).clamp(0., 1.),
-    }
-}
 
 pub(crate) fn volume_icon(level: f32) -> &'static str {
     match level {
@@ -86,6 +75,7 @@ pub(crate) fn like(track: Option<&music::Track>, playback: &Entity<Playback>, cx
         .ghost()
         .backgroundless()
         .small()
+        .barred()
         .icon(match saved {
             true => "icons/heart-filled.svg",
             false => "icons/heart.svg",
@@ -142,6 +132,7 @@ pub(crate) fn climax(
         .ghost()
         .when(frosted, Button::frosted)
         .when(!big, Button::small)
+        .barred()
         // A filled flame reads heavier than the strokes beside it, so it sits a step smaller.
         .when(big, |this| this.icon_size(px(18.)))
         .icon("icons/flame.svg")
@@ -174,6 +165,7 @@ pub(crate) fn toggle(playback: &Entity<Playback>, big: bool, frosted: bool, cx: 
         .ghost()
         .when(frosted, Button::frosted)
         .when(!big, Button::small)
+        .barred()
         .when(big, |this| this.icon_size(px(24.)))
         .icon(icon)
         .tooltip_above(tooltip)
@@ -196,6 +188,7 @@ pub(crate) fn play_mode(playback: &Entity<Playback>, big: bool, frosted: bool, c
             .when(frosted, Button::frosted)
             .when(!big, Button::small)
             .when(big, |this| this.icon_size(px(20.)))
+            .barred()
             .icon(match on {
                 true => "icons/repeat-one.svg",
                 false => "icons/infinity.svg",
@@ -231,6 +224,7 @@ pub(crate) fn play_mode(playback: &Entity<Playback>, big: bool, frosted: bool, c
         .when(frosted, Button::frosted)
         .when(!big, Button::small)
         .when(big, |this| this.icon_size(px(20.)))
+        .barred()
         .icon(icon)
         .blending()
         .indicator(active)
@@ -260,6 +254,7 @@ pub(crate) fn previous(
         .when(frosted, Button::frosted)
         .when(!big, Button::small)
         .when(big, |this| this.icon_size(px(20.)))
+        .barred()
         .icon("icons/skip-back.svg")
         .belt(Side::Left)
         .tooltip_above("player-previous")
@@ -285,6 +280,7 @@ pub(crate) fn next(
         .when(frosted, Button::frosted)
         .when(!big, Button::small)
         .when(big, |this| this.icon_size(px(20.)))
+        .barred()
         .icon("icons/skip-forward.svg")
         .belt(Side::Right)
         .tooltip_above("player-next")
@@ -292,11 +288,4 @@ pub(crate) fn next(
         .on_click(move |_, _, cx| {
             playback.update(cx, |playback, cx| playback.next(cx));
         })
-}
-
-pub(crate) fn moved(before: Option<f32>, after: Option<f32>) -> bool {
-    match (before, after) {
-        (Some(before), Some(after)) => (before - after).abs() > STEP,
-        (before, after) => before.is_some() != after.is_some(),
-    }
 }

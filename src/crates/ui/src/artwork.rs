@@ -1,12 +1,14 @@
+use crate::ground;
 use crate::metrics::snapped;
 use crate::palette::{CoverPalette, of_image};
 use crate::skeleton::Skeleton;
+use crate::smooth::Smooth as _;
 use crate::theme::{ActiveTheme as _, legible};
 use fast_image_resize::images::CroppedImage;
 use fast_image_resize::{FilterType, ResizeAlg, ResizeError, ResizeOptions, Resizer};
 use base64::Engine as _;
-use futures::AsyncReadExt as _;
 use futures::channel::oneshot;
+use futures::{AsyncReadExt as _, FutureExt as _};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Asset, AssetLogger, BorderStyle, Bounds, Context, Div, ElementId, Entity,
@@ -38,6 +40,10 @@ const ANIMATION_WORK: usize = 4 * 1024 * 1024 * 1024;
 const TALLEST: u32 = 4;
 
 const FALLBACK_ICON: &str = "icons/music.svg";
+/// How much of a marked cover's width its veil glyph takes.
+const VEIL_GLYPH_RATIO: f32 = 0.34;
+/// The smallest a veil glyph is drawn.
+const VEIL_GLYPH_MIN: Pixels = px(12.);
 /// How thick the outline of a cover is.
 const OUTLINE: Pixels = px(1.);
 pub(crate) const ROUNDED: Pixels = px(4.);
@@ -95,7 +101,20 @@ const REPRIEVE: Duration = Duration::from_millis(250);
 /// button its colour while its cover is decoded again.
 const TINT_ITEMS: usize = 4096;
 
-type ArtworkKey = (Resource, u32);
+type ArtworkKey = (Picture, u32);
+
+/// What the cache draws: a cover, or the ground of a plate, which takes a while to draw as a cover
+/// takes a while to load and is kept and let go the same way.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Picture {
+    Cover(Resource),
+    /// The ground of the plate called `name`, on its cover when it has one. Its edge is the width
+    /// it is drawn at.
+    Ground {
+        name: SharedString,
+        cover: Option<Resource>,
+    },
+}
 
 thread_local! {
     /// Set while `prefetch` lays out rows that will not be drawn.
@@ -113,7 +132,7 @@ type Settled = Box<dyn FnOnce(&[bool])>;
 
 #[derive(Clone, Hash)]
 struct ArtworkSource {
-    resource: Resource,
+    picture: Picture,
     edge: u32,
 }
 
@@ -178,35 +197,77 @@ impl Asset for ArtworkAssetLoader {
         source: Self::Source,
         cx: &mut App,
     ) -> impl std::future::Future<Output = Self::Output> + Send + 'static {
-        // the app's own drawings are the only vector pictures shown as covers
-        let svg_renderer =
-            matches!(&source.resource, Resource::Embedded(_)).then(|| cx.svg_renderer());
-        let animated = source.edge & ANIMATED != 0;
-        let edge = source.edge & !ANIMATED;
-        let bytes = fetch(source.resource, cx);
-
-        async move {
-            let bytes = bytes.await?;
-
-            let Ok(format) = image::guess_format(&bytes) else {
-                // a drawing of a few hundred bytes can overflow the stack or ask for gigabytes,
-                // which ends the app wherever it is drawn
-                let Some(svg_renderer) = svg_renderer else {
-                    return Err(ImageCacheError::Asset("the cover is no picture".into()));
-                };
-                let image = svg_renderer.render_single_frame(&bytes, 1.0)?;
-                let palette = of_image(&image);
-                return Ok(Decoded { image, palette });
-            };
-            on_decoder(move || {
-                let frames = raster_frames(&bytes, format, edge, animated)?;
-                let image = Arc::new(RenderImage::new(frames));
-                let palette = of_image(&image);
-                Ok(Decoded { image, palette })
-            })
-            .await
-            .unwrap_or_else(|| Err(ImageCacheError::Asset("artwork decoder stopped".into())))
+        match source.picture {
+            Picture::Cover(resource) => load_cover(resource, source.edge, cx).boxed(),
+            Picture::Ground { name, cover } => load_ground(name, cover, source.edge, cx).boxed(),
         }
+    }
+}
+
+/// Loads and decodes the cover at `resource` for drawing at `edge`.
+fn load_cover(
+    resource: Resource,
+    edge: u32,
+    cx: &App,
+) -> impl std::future::Future<Output = Result<Decoded, ImageCacheError>> + Send + 'static {
+    // the app's own drawings are the only vector pictures shown as covers
+    let svg_renderer = matches!(&resource, Resource::Embedded(_)).then(|| cx.svg_renderer());
+    let animated = edge & ANIMATED != 0;
+    let edge = edge & !ANIMATED;
+    let bytes = fetch(resource, cx);
+
+    async move {
+        let bytes = bytes.await?;
+
+        let Ok(format) = image::guess_format(&bytes) else {
+            // a drawing of a few hundred bytes can overflow the stack or ask for gigabytes,
+            // which ends the app wherever it is drawn
+            let Some(svg_renderer) = svg_renderer else {
+                return Err(ImageCacheError::Asset("the cover is no picture".into()));
+            };
+            let image = svg_renderer.render_single_frame(&bytes, 1.0)?;
+            let palette = of_image(&image);
+            return Ok(Decoded { image, palette });
+        };
+        on_decoder(move || {
+            let frames = raster_frames(&bytes, format, edge, animated)?;
+            let image = Arc::new(RenderImage::new(frames));
+            let palette = of_image(&image);
+            Ok(Decoded { image, palette })
+        })
+        .await
+        .unwrap_or_else(|| Err(ImageCacheError::Asset("artwork decoder stopped".into())))
+    }
+}
+
+/// Draws the ground of the plate called `name`, `width` pixels wide. One whose picture does not
+/// load gets the light of its name.
+fn load_ground(
+    name: SharedString,
+    cover: Option<Resource>,
+    width: u32,
+    cx: &App,
+) -> impl std::future::Future<Output = Result<Decoded, ImageCacheError>> + Send + 'static {
+    let bytes = cover.map(|cover| fetch(cover, cx));
+
+    async move {
+        let bytes = match bytes {
+            None => None,
+            Some(bytes) => bytes
+                .await
+                .inspect_err(|error| log::debug!("artwork: no picture for {name}: {error}"))
+                .ok(),
+        };
+        on_decoder(move || Decoded {
+            image: Arc::new(RenderImage::new(vec![Frame::new(ground::draw(
+                &name,
+                bytes.as_deref(),
+                width,
+            ))])),
+            palette: CoverPalette::default(),
+        })
+        .await
+        .ok_or_else(|| ImageCacheError::Asset("artwork decoder stopped".into()))
     }
 }
 
@@ -423,7 +484,7 @@ fn artwork_frame(image: DynamicImage, edge: u32) -> RgbaImage {
 /// in the image's own pixel format with the SIMD resizer. Alpha is filtered straight, as
 /// `imageops` does, so a translucent cover keeps the colours it had. The filter reads only pixels
 /// inside the crop, so the margins cut off a non-square cover never bleed into its edges.
-fn scaled(
+pub(crate) fn scaled(
     image: DynamicImage,
     crop: [u32; 4],
     width: u32,
@@ -472,10 +533,10 @@ struct ArtworkCache {
     condemned_soft: Vec<Arc<RenderImage>>,
     condemned_at: Option<Instant>,
     pending: HashMap<ArtworkKey, Instant>,
-    soft: HashMap<(Resource, u32), Arc<RenderImage>>,
+    soft: HashMap<ArtworkKey, Arc<RenderImage>>,
     /// The palette of every cover decoded this run, kept apart from the frames
     /// so an eviction never costs a button its colour.
-    tints: HashMap<Resource, CoverPalette>,
+    tints: HashMap<Picture, CoverPalette>,
     bytes: usize,
     /// The size in bytes of the largest window a cover was drawn in, which sets the budget.
     screen: usize,
@@ -604,7 +665,7 @@ impl ArtworkCache {
         self.condemned_at = None;
         for (resource, cached) in std::mem::take(&mut self.condemned) {
             cx.remove_asset::<ArtworkResourceLoader>(&ArtworkSource {
-                resource: resource.0.clone(),
+                picture: resource.0.clone(),
                 edge: resource.1,
             });
             if let Ok(image) = cached.value {
@@ -616,7 +677,7 @@ impl ArtworkCache {
         }
     }
 
-    fn prepared(&self, resource: &Resource, edge: u32, soft: bool) -> Option<Arc<RenderImage>> {
+    fn prepared(&self, resource: &Picture, edge: u32, soft: bool) -> Option<Arc<RenderImage>> {
         match soft {
             true => self.soft.get(&(resource.clone(), edge)).cloned(),
             false => None,
@@ -624,7 +685,7 @@ impl ArtworkCache {
     }
 
     /// The picture a cover at `edge` is drawn from now, or none while it loads or after it failed.
-    fn drawn(&self, resource: &Resource, edge: u32, soft: bool) -> Option<&RenderImage> {
+    fn drawn(&self, resource: &Picture, edge: u32, soft: bool) -> Option<&RenderImage> {
         if soft {
             return self
                 .soft
@@ -647,7 +708,7 @@ impl ArtworkCache {
 
     fn prepare(
         &mut self,
-        resource: &Resource,
+        resource: &Picture,
         edge: u32,
         soft: bool,
         image: Arc<RenderImage>,
@@ -686,7 +747,7 @@ impl ArtworkCache {
         for resource in &abandoned {
             self.pending.remove(resource);
             cx.remove_asset::<ArtworkResourceLoader>(&ArtworkSource {
-                resource: resource.0.clone(),
+                picture: resource.0.clone(),
                 edge: resource.1,
             });
         }
@@ -780,7 +841,7 @@ impl ImageCache for ArtworkCache {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-        self.load_at(resource, 0, window, cx)
+        self.load_at(&Picture::Cover(resource.clone()), 0, window, cx)
     }
 }
 
@@ -789,7 +850,7 @@ impl ArtworkCache {
         let pending: Vec<ArtworkKey> = self.pending.keys().cloned().collect();
         for key in pending {
             let source = ArtworkSource {
-                resource: key.0.clone(),
+                picture: key.0.clone(),
                 edge: key.1,
             };
             let Some(value) = window.use_asset::<ArtworkResourceLoader>(&source, cx) else {
@@ -802,7 +863,7 @@ impl ArtworkCache {
 
     fn load_at(
         &mut self,
-        resource: &Resource,
+        resource: &Picture,
         edge: u32,
         window: &mut Window,
         cx: &mut App,
@@ -838,7 +899,7 @@ impl ArtworkCache {
         }
 
         let source = ArtworkSource {
-            resource: resource.clone(),
+            picture: resource.clone(),
             edge,
         };
         let Some(value) = window.use_asset::<ArtworkResourceLoader>(&source, cx) else {
@@ -854,7 +915,7 @@ impl ArtworkCache {
 
     /// Whether a cover at `edge` can be drawn without waiting on a load, counting a failed load,
     /// which draws the placeholder, and a stand-in at a nearby edge.
-    fn holds(&self, resource: &Resource, edge: u32, soft: bool) -> bool {
+    fn holds(&self, resource: &Picture, edge: u32, soft: bool) -> bool {
         let key = (resource.clone(), edge);
         if self.items.contains_key(&key) || self.condemned.contains_key(&key) {
             return true;
@@ -870,7 +931,7 @@ impl ArtworkCache {
     /// The largest decode the cache holds of the same cover at no less than half of `edge`, to
     /// draw while the one at `edge` loads. A resize that moves a cover to the next edge step
     /// keeps it on screen instead of flashing the skeleton.
-    fn stand_in(&mut self, resource: &Resource, edge: u32) -> Option<Arc<RenderImage>> {
+    fn stand_in(&mut self, resource: &Picture, edge: u32) -> Option<Arc<RenderImage>> {
         let (_, cached) = self
             .items
             .iter_mut()
@@ -935,9 +996,9 @@ pub(crate) fn resource(url: impl Into<SharedString>) -> Resource {
 /// the frame the cover appears and never before it.
 pub fn cover_palette(url: &str, cx: &App) -> Option<CoverPalette> {
     let installed = cx.try_global::<Installed>()?;
-    let resource = resource(url.to_owned());
+    let cover = Picture::Cover(resource(url.to_owned()));
 
-    installed.0.read(cx).tints.get(&resource).copied()
+    installed.0.read(cx).tints.get(&cover).copied()
 }
 
 /// The palette of the cover at `url` without keeping its pixels. A cover the cache has
@@ -947,13 +1008,7 @@ pub(crate) fn sample_palette(url: SharedString, cx: &mut App) -> Task<CoverPalet
     if let Some(palette) = cover_palette(&url, cx) {
         return Task::ready(palette);
     }
-    let load = ArtworkAssetLoader::load(
-        ArtworkSource {
-            resource: resource(url),
-            edge: PALETTE_EDGE,
-        },
-        cx,
-    );
+    let load = load_cover(resource(url), PALETTE_EDGE, cx);
 
     cx.background_spawn(async move {
         load.await
@@ -1000,6 +1055,35 @@ pub fn prefetch(mut element: AnyElement, window: &mut Window, cx: &mut App) -> b
     let ready = !PREFETCH_MISSED.get();
     PREFETCH_MISSED.set(missed || !ready);
     ready
+}
+
+/// The ground of the plate called `name`, on the picture at `cover` when it has one, for drawing
+/// `width` pixels wide. Until that width is drawn it answers one of about the same size to stretch,
+/// and nothing when there is none.
+pub(crate) fn plate_ground(
+    name: &SharedString,
+    cover: Option<&str>,
+    width: u32,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let picture = Picture::Ground {
+        name: name.clone(),
+        cover: cover.map(|cover| resource(cover.to_owned())),
+    };
+    let width = width.clamp(1, MAX_SAMPLE_EDGE);
+    let cache = ArtworkCache::entity(cx);
+    cache.update(cx, |cache, cx| {
+        match cache.load_at(&picture, width, window, cx) {
+            Some(drawn) => drawn.ok(),
+            None => {
+                if PREFETCHING.get() {
+                    PREFETCH_MISSED.set(true);
+                }
+                cache.stand_in(&picture, width)
+            }
+        }
+    })
 }
 
 /// Counts the changes to the cover cache. A prefetch that found every cover ready under one
@@ -1122,6 +1206,11 @@ impl Avatar {
 
     pub fn size(mut self, size: Pixels) -> Self {
         self.art = self.art.size(size);
+        self
+    }
+
+    pub fn fallback(mut self, icon: impl Into<SharedString>) -> Self {
+        self.art = self.art.fallback(icon);
         self
     }
 }
@@ -1283,7 +1372,9 @@ impl Artwork {
                 true => ANIMATED,
                 false => 0,
             };
-        cache.read(cx).holds(&resource(url.to_owned()), edge, false)
+        cache
+            .read(cx)
+            .holds(&Picture::Cover(resource(url.to_owned())), edge, false)
     }
 
     /// Draws nothing while the image loads or after it fails, for a cover stacked over another
@@ -1352,7 +1443,7 @@ impl RenderOnce for Artwork {
         let rounded = match (circle, radius) {
             (true, _) => size / 2.,
             (false, Some(radius)) => radius,
-            (false, None) => Self::rounding(cx),
+            (false, None) => theme.cover_radius(size),
         };
         let placeholder = {
             let fallback = fallback.clone();
@@ -1375,7 +1466,7 @@ impl RenderOnce for Artwork {
         match url {
             Some(url) => {
                 let cache = ArtworkCache::entity(cx);
-                let resource = resource(url.clone());
+                let resource = Picture::Cover(resource(url.clone()));
                 let sampled = sample.map_or(size, |sample| snapped(sample, window));
                 let edge = sample_edge(sampled, window)
                     | match wide {
@@ -1452,7 +1543,7 @@ impl RenderOnce for Artwork {
                                     .left_0()
                                     .w(size)
                                     .h(tall)
-                                    .rounded(rounded),
+                                    .smooth(rounded),
                             )
                         })
                         .child(
@@ -1463,7 +1554,7 @@ impl RenderOnce for Artwork {
                                 .w(size)
                                 .h(tall)
                                 .object_fit(fit)
-                                .rounded(rounded)
+                                .smooth(rounded)
                                 .with_fallback(placeholder)
                                 .id((url, edge as usize)),
                         )
@@ -1489,6 +1580,44 @@ fn refined<T: Styled + InteractiveElement>(mut element: T, mut caller: Interacti
     caller.base_style = style;
     *element.interactivity() = caller;
     element
+}
+
+/// Lays `icon` over `cover`, a square `size` wide, under the theme's overlay veil rounded to
+/// `corner`. It marks a cover that alone would pass for something else, as a folder wearing
+/// the cover of a playlist inside it does.
+pub fn marked(
+    cover: impl IntoElement,
+    size: Pixels,
+    corner: Pixels,
+    icon: impl Into<SharedString>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let glyph = px((size / px(1.) * VEIL_GLYPH_RATIO).round()).max(VEIL_GLYPH_MIN);
+
+    div()
+        .relative()
+        .flex_none()
+        .size(size)
+        .child(cover)
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .smooth(corner)
+                .bg(theme.overlay)
+                .child(
+                    svg()
+                        .path(icons::path(icon.into()))
+                        .size(glyph)
+                        .flex_none()
+                        .text_color(theme.overlay_foreground),
+                ),
+        )
+        .into_any_element()
 }
 
 /// A thin line just inside the edges of the cover it lies on, whose corners are rounded to `corner`.
@@ -1538,7 +1667,7 @@ fn blank(
     div()
         .w(size)
         .h(tall)
-        .rounded(rounded)
+        .smooth(rounded)
         .bg(muted.opacity(0.12))
         .flex()
         .items_center()
@@ -1975,8 +2104,9 @@ impl RenderOnce for SpinningArtwork {
 
         let cache = ArtworkCache::entity(cx);
         let resource = resource(url);
+        let picture = Picture::Cover(resource.clone());
         let edge = sample_edge(size, window);
-        let loaded = cache.update(cx, |cache, cx| cache.load_at(&resource, edge, window, cx));
+        let loaded = cache.update(cx, |cache, cx| cache.load_at(&picture, edge, window, cx));
         let turned = match loaded {
             Some(Ok(still)) => turned_frame(
                 &resource,

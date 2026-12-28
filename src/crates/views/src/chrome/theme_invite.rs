@@ -10,7 +10,8 @@ use gpui::{App, Context, Entity, FocusHandle, Pixels, Render, Window, div, px};
 use i18n::t;
 use state::{Links, Wisp};
 use ui::{
-    ActiveTheme as _, Button, Dismiss, FORM_CONTEXT, Look, Modal, Submit, Text, Theme, ThemeKind,
+    ActiveTheme as _, Button, Dismiss, FORM_CONTEXT, Look, Modal, Smooth as _, Submit, Text, Theme,
+    ThemeKind,
 };
 
 use crate::shared::theme_miniature::{SLICES, framed, sliced};
@@ -123,7 +124,7 @@ impl Render for ThemeInvite {
                     .flex_none()
                     .w(frame.width)
                     .h(frame.height)
-                    .rounded(theme.radius)
+                    .smooth(theme.radius)
                     .border_1()
                     .border_color(theme.border)
                     .child(sliced(&palettes, theme.radius, PREVIEW)),

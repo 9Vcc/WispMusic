@@ -102,7 +102,7 @@ impl SettingsView {
                         )))
                         .label(t!("settings-plugin-rollback"))
                         .small()
-                        .outline()
+                        .secondary()
                         .on_click({
                             let plugins = Wisp::global(cx).plugins.clone();
                             let slug = plugin.slug.clone();
@@ -290,7 +290,7 @@ impl SettingsView {
                             .label(t!("settings-plugin-install"))
                             .icon("icons/plus.svg")
                             .small()
-                            .outline()
+                            .secondary()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.plugin_install_open = true;
                                 cx.notify();
@@ -301,7 +301,7 @@ impl SettingsView {
                             .label(t!("settings-plugin-check"))
                             .icon("icons/refresh-cw.svg")
                             .small()
-                            .outline()
+                            .secondary()
                             .on_click(|_, _, cx| {
                                 Wisp::global(cx).plugins.clone().update(cx, |plugins, cx| {
                                     plugins.check_updates_async(true, cx)
@@ -313,7 +313,7 @@ impl SettingsView {
                             .label(t!("settings-plugin-reload"))
                             .icon("icons/refresh-cw.svg")
                             .small()
-                            .outline()
+                            .secondary()
                             .on_click(|_, _, cx| {
                                 Wisp::global(cx).plugins.clone().update(cx, |plugins, cx| {
                                     plugins.reload_from_disk(cx)

@@ -320,6 +320,21 @@ impl Search {
         &self.hits
     }
 
+    /// Local search ranks the whole answer at once, so there is no preview mode to switch off.
+    pub fn whole(self) -> Self {
+        self
+    }
+
+    /// The hits the search page shows. Local results arrive in full, so these are all of them.
+    pub fn shown(&self) -> &[Hit] {
+        &self.hits
+    }
+
+    /// Whether `hit` is the best match, which stands apart from the others.
+    pub fn is_best(&self, hit: &Hit) -> bool {
+        self.best().is_some_and(|best| same_hit(hit, best))
+    }
+
     pub fn of(&self, kind: Kind) -> impl Iterator<Item = &Hit> {
         self.hits.iter().filter(move |hit| hit.kind() == kind)
     }
@@ -602,7 +617,7 @@ async fn linked_hit(client: &dyn MusicApi, linked: Linked) -> Result<Hit> {
     }
 }
 
-fn hit_name(hit: &Hit) -> &str {
+pub fn hit_name(hit: &Hit) -> &str {
     match hit {
         Hit::Song(track) => &track.name,
         Hit::Artist(artist) => &artist.name,

@@ -11,9 +11,11 @@ use gpui::{
 
 use crate::arrow_ring::ArrowRing;
 use crate::button::Button;
+use crate::clipped_text::ClippedText;
 use crate::glass::{GLASS_BLUR, blurring, dialog_fill};
 use crate::metrics::Text;
 use crate::modal::corners;
+use crate::smooth::Smooth as _;
 use crate::spinner::Spinner;
 use crate::theme::ActiveTheme as _;
 
@@ -134,7 +136,8 @@ impl Toast {
         self
     }
 
-    /// Keeps the message to one line, cut short with an ellipsis, rather than wrapping it.
+    /// Keeps the message to one line, which fades out where it has no room for its end, rather
+    /// than wrapping it.
     pub fn single_line(mut self) -> Self {
         self.single_line = true;
         self
@@ -326,8 +329,13 @@ impl RenderOnce for Toast {
                     .min_w_0()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.popover_foreground)
-                    .when(single_line, |message| message.truncate())
-                    .child(with_name_emphasised(&id, message, strong, open)),
+                    .child(with_name_emphasised(
+                        &id,
+                        message,
+                        strong,
+                        open,
+                        single_line,
+                    )),
             )
             .when_some(detail, |text, detail| {
                 text.child(
@@ -359,7 +367,7 @@ impl RenderOnce for Toast {
                 }))
                 .children(action.map(|(label, press)| {
                     Button::new((id.clone(), "action"))
-                        .outline()
+                        .secondary()
                         .small()
                         .label(label)
                         .when_some(action_icon, Button::trailing)
@@ -456,7 +464,7 @@ impl RenderOnce for Toast {
             .when_some(about, |this, detail| this.aria_description(detail))
             .w_full()
             .overflow_hidden()
-            .rounded(corners(theme.radius))
+            .smooth(corners(theme.radius))
             .border(BORDER)
             .border_color(theme.border)
             .bg(dialog_fill(cx))
@@ -477,12 +485,16 @@ fn with_name_emphasised(
     message: SharedString,
     strong: Option<SharedString>,
     open: Option<Open>,
+    single_line: bool,
 ) -> AnyElement {
     let named = strong
         .as_ref()
         .and_then(|name| message.find(name.as_ref()).map(|at| at..at + name.len()));
     let Some(named) = named else {
-        return message.into_any_element();
+        return match single_line {
+            true => ClippedText::new("message", message).into_any_element(),
+            false => message.into_any_element(),
+        };
     };
     let emphasis = HighlightStyle {
         font_weight: Some(FontWeight::BOLD),
@@ -492,6 +504,21 @@ fn with_name_emphasised(
         }),
         ..HighlightStyle::default()
     };
+    if single_line {
+        let text = ClippedText::new("message", message.clone()).highlights([(named, emphasis)]);
+        return match open {
+            // the name moves as the line runs past, so the whole line opens it
+            Some(open) => div()
+                .id((id.clone(), "link"))
+                .role(gpui::accesskit::Role::Link)
+                .aria_label(message)
+                .cursor_pointer()
+                .on_click(move |_, window, cx| open(window, cx))
+                .child(text)
+                .into_any_element(),
+            None => text.into_any_element(),
+        };
+    }
     let text = StyledText::new(message).with_highlights([(named.clone(), emphasis)]);
     let Some(open) = open else {
         return text.into_any_element();

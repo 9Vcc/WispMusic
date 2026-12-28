@@ -10,7 +10,8 @@ use input::WORKSPACE_CONTEXT;
 use state::{AppSettings, Playback, Queue, SideTab, Wisp};
 use ui::{
     Activate, ActiveTheme as _, Deselect, Entrance, PageDown, PageUp, Remove, SelectAllRows,
-    SelectFirst, SelectLast, SelectNext, SelectPrevious, Sprung, Veiled as _, shown_listing,
+    SelectFirst, SelectLast, SelectNext, SelectPrevious, Smooth as _, Sprung, Veiled as _,
+    shown_listing,
 };
 
 use crate::chrome::{
@@ -241,12 +242,12 @@ impl Render for Workspace {
                 .update(cx, |sidebar, cx| sidebar.settle(cx));
         }
         let theme = *cx.theme();
-        let right = self.sidebar_right.read(cx).occupied_width(window);
+        let right = window.pixel_snap(self.sidebar_right.read(cx).occupied_width(window));
         let reserved = self.sidebar_right.read(cx).reserved_width();
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.adapt(reserved, window, cx));
-        let left = self.sidebar.read(cx).occupied_width();
-        let overlay_width = self.sidebar.read(cx).overlay_width();
+        let left = window.pixel_snap(self.sidebar.read(cx).occupied_width());
+        let overlay_width = window.pixel_snap(self.sidebar.read(cx).overlay_width());
         let covered = self.sidebar_right.read(cx).covers_content(window);
         let overlay = self.sidebar.read(cx).overlays();
         let bar_height = PlayerBar::height(window, cx);
@@ -257,8 +258,8 @@ impl Render for Workspace {
             false => Pixels::ZERO,
         };
         Chrome::set_bottom(bottom, bottom, cx);
-        let left_breadth = self.sidebar.read(cx).settled_breadth();
-        let right_breadth = self.sidebar_right.read(cx).settled_breadth();
+        let left_breadth = window.pixel_snap(self.sidebar.read(cx).settled_breadth());
+        let right_breadth = window.pixel_snap(self.sidebar_right.read(cx).settled_breadth());
         // Where each sidebar lands once its slide ends, for a layout packing by width.
         let left_rest = match self.sidebar.read(cx).overlays() {
             true => Pixels::ZERO,
@@ -471,10 +472,10 @@ impl Render for Workspace {
                             // The page paints its own ground even on a see-through window; the
                             // root must not stack another page colour underneath it.
                             .bg(theme.background)
-                            .rounded_tl(corners.top_left)
-                            .rounded_tr(corners.top_right)
-                            .rounded_bl(corners.bottom_left)
-                            .rounded_br(corners.bottom_right)
+                            .smooth_tl(corners.top_left)
+                            .smooth_tr(corners.top_right)
+                            .smooth_bl(corners.bottom_left)
+                            .smooth_br(corners.bottom_right)
                             .when(overlay, |this| this.overflow_hidden())
                             .when(covered, |this| this.hidden())
                             // A two-finger swipe across the page steps through its history,

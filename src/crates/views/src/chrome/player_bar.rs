@@ -17,7 +17,7 @@ use input::{ToggleLyrics, ToggleQueue};
 use state::{AppSettings, Playback, PlayerBarIsland, PlayerBarLayout, Queue, SideTab, Wisp};
 use ui::{
     Artwork, Badge, Button, Flight, InlineLink, Menu, MenuItem, Perch, Pinnable,
-    Popover, Popovers, Popup, Room, Scrollbar, Sprung,
+    Popover, Popovers, Popup, Room, Scrollbar, Smooth as _, Sprung,
 };
 
 use crate::chrome::SpeedButton;
@@ -35,7 +35,7 @@ use crate::shared::volume::{RisingVolume, VolumeHost, rising_volume};
 const SEEK_MAX: f32 = 560.;
 /// The least room an island's classic middle keeps for its transport and slim seek line.
 const ISLAND_SEEK: f32 = 180.;
-/// How wide a small icon button draws: `SMALL_INSET` on each side of a 16 px icon. Every button
+/// How wide `Button::barred` draws: `SMALL_INSET` on each side of a 16 px icon. Every button
 /// on the classic bar's right side is one.
 const ICON_BUTTON: f32 = 32.;
 /// The icon inside one of those buttons.
@@ -233,7 +233,7 @@ impl PlayerBar {
             return;
         }
         self.dwell = None;
-        if self.opening && !self.timeline.read(cx).dragging() {
+        if self.opening && !self.timeline.read(cx).dragging(cx) {
             self.opening = false;
             cx.notify();
         }
@@ -344,6 +344,7 @@ impl PlayerBar {
             Button::new(id)
                 .ghost()
                 .small()
+                .barred()
                 .grow(CONTROL_GROW)
                 .hover_tint(theme.primary)
                 .icon(icon)
@@ -394,6 +395,7 @@ impl PlayerBar {
         let button = Button::new("toggle-fullscreen")
             .ghost()
             .small()
+            .barred()
             .grow(CONTROL_GROW)
             .hover_tint(theme.primary)
             .icon("icons/maximize.svg")
@@ -417,6 +419,7 @@ impl PlayerBar {
         Button::new("player-desktop-lyrics")
             .ghost()
             .small()
+            .barred()
             .grow(CONTROL_GROW)
             .hover_tint(theme.primary)
             .icon("icons/monitor.svg")
@@ -439,6 +442,7 @@ impl PlayerBar {
         Button::new("player-mini")
             .ghost()
             .small()
+            .barred()
             .grow(CONTROL_GROW)
             .hover_tint(theme.primary)
             .icon("icons/picture-in-picture.svg")
@@ -454,6 +458,7 @@ impl PlayerBar {
         let button = Button::new("player-more")
             .ghost()
             .small()
+            .barred()
             .grow(CONTROL_GROW)
             .hover_tint(theme.primary)
             .icon("icons/ellipsis.svg")
@@ -580,7 +585,7 @@ impl PlayerBar {
     }
 
     /// How big the playing cover draws at this width.
-    fn cover_side(window: &Window, cx: &App) -> Pixels {
+    pub(crate) fn cover_side(window: &Window, cx: &App) -> Pixels {
         let theme = cx.theme();
         let layout = Wisp::global(cx).settings.read(cx).player_bar_layout();
         let small = Self::floating(window, cx)
@@ -614,7 +619,7 @@ impl PlayerBar {
             true => t!("song-view-album"),
             false => SharedString::from(track.album.clone()),
         });
-        let radius = Artwork::rounding(cx);
+        let radius = cx.theme().cover_radius(artwork);
         div()
             .id("now-playing-artwork")
             .when_some(track.and_then(|track| track.pin()), Pinnable::pin)
@@ -649,7 +654,7 @@ impl PlayerBar {
                     div()
                         .when(away, |this| this.invisible())
                         .size(artwork)
-                        .rounded(radius)
+                        .smooth(radius)
                         .overflow_hidden()
                         .clip_corners()
                         .child(

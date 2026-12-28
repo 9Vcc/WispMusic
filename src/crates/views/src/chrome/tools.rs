@@ -38,6 +38,7 @@ pub(crate) fn sorts(
     let rank = Rc::new(rank);
 
     Picker::icon(SORTS, group, "icons/arrow-up-down.svg")
+        .barred()
         .tooltip("tool-sort")
         .sticky()
         .tint(match sorted {
@@ -135,6 +136,7 @@ pub(crate) fn filters(
     let reset = filter_fn.clone();
 
     Picker::icon(FILTERS, group, "icons/funnel.svg")
+        .barred()
         .tooltip("tool-filters")
         .sticky()
         .width(Picker::WIDE)
@@ -166,6 +168,7 @@ pub(crate) fn views(
         .icon(next.icon())
         .tooltip(next.key())
         .small()
+        .barred()
         .ghost()
         .on_click(move |_, _, cx| {
             group.close();

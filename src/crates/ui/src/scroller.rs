@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use crate::button::Button;
-use crate::glass::{Glass as _, blurring};
+use crate::glass::Glass as _;
 use crate::hold::{Hold, held};
 use crate::scrollbar::{MiddleScrollTarget, Scrollbar};
 use crate::theme::ActiveTheme as _;
@@ -190,17 +190,17 @@ impl Scroller {
 
     /// Fades content out across a band of `height` at each end that has more to scroll to, so a
     /// region too short for what it holds says so. An end with nothing past it stays crisp.
+    pub fn fade_ends(mut self, height: Pixels) -> Self {
+        self.fade_ends = height.max(Pixels::ZERO);
+        self
+    }
+
     /// Lays `overlay` over the content and under the scrollbar, in the region's own place rather
     /// than the content's, for chrome pinned over what scrolls by. It stays out of the content,
     /// so it neither counts toward the scroll range nor takes a child's place in a hold. It
     /// positions itself absolutely and is clipped to the region.
     pub fn overlay(mut self, overlay: impl IntoElement) -> Self {
         self.overlay = Some(overlay.into_any_element());
-        self
-    }
-
-    pub fn fade_ends(mut self, height: Pixels) -> Self {
-        self.fade_ends = height.max(Pixels::ZERO);
         self
     }
 
@@ -353,8 +353,11 @@ impl RenderOnce for Scroller {
             .size_full()
             .min_h_0()
             .child(
+                // The surface is drawn the last fraction of a pixel along by a glide, its own clip
+                // included, so what holds it still cuts it at the edge.
                 div()
                     .size_full()
+                    .overflow_y_hidden()
                     .when(fade_top > Pixels::ZERO && effects(), |this| {
                         this.fade_edges(fade_top, Pixels::ZERO)
                     })
@@ -412,16 +415,10 @@ pub fn middle_scroll(surface: Div, bar: &Entity<Scrollbar>) -> Div {
         })
 }
 
-/// The shape every control that floats over a scrolling region takes: a round bordered pill,
+/// The shape every control that floats over a scrolling region takes: a round frosted button,
 /// centred along the bottom. It swallows clicks meant for it rather than the rows behind, and
 /// still lets the wheel through. The caller places it with `bottom_*`.
 pub fn perched(button: Button, cx: &App) -> Div {
-    let theme = *cx.theme();
-    let button = match blurring(cx) {
-        true => button.glass(cx),
-        false => button.bg(theme.popover),
-    };
-
     div()
         .absolute()
         .bottom(PERCH)
@@ -429,14 +426,11 @@ pub fn perched(button: Button, cx: &App) -> Div {
         .flex()
         .justify_center()
         .child(
-            div().flex().flex_none().block_mouse_except_scroll().child(
-                button
-                    .ghost()
-                    .small()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(theme.border),
-            ),
+            div()
+                .flex()
+                .flex_none()
+                .block_mouse_except_scroll()
+                .child(button.ghost().small().glass(cx)),
         )
 }
 
@@ -479,7 +473,6 @@ pub fn return_to(
 
     Some(perched(
         Button::new(id)
-            .secondary()
             .icon("icons/undo-2.svg")
             .tooltip(tooltip)
             .on_click(move |_, window, cx| {

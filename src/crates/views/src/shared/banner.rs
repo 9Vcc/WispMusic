@@ -4,7 +4,7 @@ use gpui::{
     linear_gradient, px, relative,
 };
 
-use ui::ActiveTheme as _;
+use ui::{ActiveTheme as _, Smooth as _};
 use ui::{Artwork, contrast, effects};
 
 use crate::chrome::Chrome;
@@ -17,7 +17,7 @@ const RISE_MOST: f32 = 1.;
 const BOX_ASPECT: f32 = 2.7;
 /// The room above the hero when only a washed picture lies behind it. The wash has no
 /// proportions to keep, so it stays this tall at any width.
-const RISE_WASH: f32 = 0.6;
+const RISE_WASH: f32 = 0.45;
 /// The aspect the banner picture is drawn at. Spotify's banners are this wide, and the box is
 /// a little wider still, so the picture loses a strip at its top and bottom but never its sides.
 const ASPECT: f32 = 2.33;
@@ -176,8 +176,8 @@ impl RenderOnce for Banner {
         let opacity = theme.opacity;
         let base = div()
             .h(height)
-            .rounded_tl(corners.top_left)
-            .rounded_tr(corners.top_right);
+            .smooth_tl(corners.top_left)
+            .smooth_tr(corners.top_right);
 
         // The accent banner is one flat colour, so its dim and fade come down to a single
         // dithered gradient into the page, drawn straight into the frame. Inside a layer it would

@@ -1,7 +1,7 @@
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{App, FontWeight, IntoElement, Pixels, RenderOnce, SharedString, Window, div, px};
-use ui::{ActiveTheme as _, Text};
+use ui::{ActiveTheme as _, Smooth as _, Text};
 
 const BADGE: Pixels = px(28.);
 
@@ -41,7 +41,7 @@ impl RenderOnce for Steps {
                     .gap_3()
                     .w_full()
                     .min_w_0()
-                    .rounded(theme.radius)
+                    .smooth(theme.radius)
                     .p_1()
                     .border_color(theme.border)
                     .child(

@@ -17,9 +17,9 @@ use state::{AppSettings, ArtistDetail, Origin, Playback, Shelf, Wisp};
 use ui::ActiveTheme as _;
 use ui::Listing as _;
 use ui::{
-    Artwork, Button, Card, Deck, MIN_CONTENT, Modal, Mode, Pending, Picker, Pin, PinKind, Popovers,
-    Popup, Scrollbar, Scroller, Steady, TableDelegate, TableEvent, TableState, effects, scrolled,
-    snapped, spoken, table,
+    Artwork, Button, CELL_PADDING, Card, Deck, MIN_CONTENT, Modal, Mode, Pending, Picker, Pin,
+    PinKind, Popovers, Popup, Scrollbar, Scroller, Steady, TableDelegate, TableEvent, TableState,
+    effects, scrolled, snapped, spoken, table,
 };
 
 use crate::chrome::tools;
@@ -31,7 +31,7 @@ use crate::shared::cover_viewer::CoverViewer;
 use crate::shared::hero::{HeroMetaStrip, HeroPlayButton, PageHero};
 use crate::shared::menus::{ItemMenu, artist_menu};
 use crate::shared::page::{Page, Seat};
-use crate::shared::picks::{Picks, Shape};
+use crate::shared::picks::Picks;
 use crate::shared::shelves::{Rail, RailSpec};
 use crate::shared::stage::Stage;
 use crate::shared::tracks::{PlaybackStatus, TrackSource, TrackTable as _, Tracks, playback_status};
@@ -50,7 +50,7 @@ const BANNER_RISE_MOST: f32 = 1.;
 const BANNER_BOX: f32 = 2.7;
 /// The room above the hero when only a blurred portrait stands in for the banner. The wash has
 /// no proportions to keep, so it stays this tall at any width.
-const BANNER_RISE_WASH: f32 = 0.6;
+const BANNER_RISE_WASH: f32 = 0.45;
 /// The aspect the banner picture is drawn at. Banners are usually this wide, and the box is a
 /// little wider still, so the picture loses a strip at its top and bottom but never its sides.
 const BANNER_ASPECT: f32 = 2.33;
@@ -131,8 +131,6 @@ pub(crate) struct ArtistView {
     shown: usize,
     mode: Mode,
     popular: Rc<Vec<Track>>,
-    popular_page: usize,
-    popular_columns: usize,
     track_menu: ItemMenu,
     track_context: Option<(usize, Point<Pixels>)>,
     settings: Entity<AppSettings>,
@@ -233,7 +231,6 @@ impl ArtistView {
                 });
             }
             this.popular = Rc::new(detail.read(cx).tracks().to_vec());
-            this.popular_page = 0;
             this.track_menu.reset(cx);
             this.track_context = None;
             this.rebuild(cx);
@@ -293,8 +290,6 @@ impl ArtistView {
             table,
             shown: LISTED,
             mode,
-            popular_page: 0,
-            popular_columns: 0,
             track_menu: ItemMenu::new(playlist_scrollbar, cx),
             track_context: None,
             settings,
@@ -352,6 +347,7 @@ impl ArtistView {
             Picker::icon("artist-overflow", &self.popovers, "icons/ellipsis.svg")
                 .tooltip("common-more")
                 .large()
+                .filled()
                 .left()
                 .menu(artist_menu(artist, self.playback.clone(), true, cx))
         });
@@ -563,7 +559,7 @@ impl ArtistView {
         let saved = library.read(cx).saved_artist(&target.id);
 
         let heart = Button::new("artist-toggle-library")
-            .outline()
+            .secondary()
             .icon(match saved {
                 true => "icons/heart-filled.svg",
                 false => "icons/heart.svg",
@@ -835,7 +831,7 @@ impl ArtistView {
                                 Button::new(filter.id())
                                     .label(filter.label())
                                     .small()
-                                    .outline()
+                                    .secondary()
                                     .selected(self.release_filter == filter)
                                     .aria_toggled(Toggled::from(self.release_filter == filter))
                                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -854,7 +850,11 @@ impl ArtistView {
                     )
                 })
                 .child(releases)
-                .children(self.release_toggle(grid.columns, cx))
+                // The label starts where the covers above it do, with its padding outside them.
+                .children(
+                    self.release_toggle(grid.columns, cx)
+                        .map(|toggle| div().mx(-CELL_PADDING).child(toggle)),
+                )
                 .into_any_element(),
         )
     }
@@ -1005,7 +1005,6 @@ impl ArtistView {
     fn popular(&self, cx: &mut Context<Self>) -> AnyElement {
         let tracks = self.popular.clone();
         let from = self.playing_from(cx);
-        let pages = Shape::new(self.width.get(), tracks.len()).pages;
         let queued = tracks.clone();
         let playback = self.playback.clone();
         let opened = cx.entity().downgrade();
@@ -1015,23 +1014,13 @@ impl ArtistView {
             tracks,
             self.playback.clone(),
             self.width.get(),
-            self.popular_page,
         )
         .title("artist-popular")
         .eyebrow(i18n::lookup("artist-popular-eyebrow", None))
         .vacancy("artist-popular-empty")
         .detailed()
         .loading(self.detail.read(cx).is_loading())
-        .on_previous(cx.listener(|this, _, _, cx| {
-            this.popular_page = this.popular_page.saturating_sub(1);
-            this.track_context = None;
-            cx.notify();
-        }))
-        .on_next(cx.listener(move |this, _, _, cx| {
-            this.popular_page = (this.popular_page + 1).min(pages.saturating_sub(1));
-            this.track_context = None;
-            cx.notify();
-        }))
+        .subject(self.detail.read(cx).id())
         .on_context_menu(move |place, event, _, cx| {
             let Some(view) = opened.upgrade() else {
                 return;
@@ -1316,11 +1305,6 @@ impl Render for ArtistView {
             self.scrollbar
                 .update(cx, |bar, cx| bar.set_max_offset(None, cx));
         }
-        let columns = Shape::new(self.width.get(), self.popular.len()).columns;
-        if self.popular_columns != columns {
-            self.popular_columns = columns;
-            self.popular_page = 0;
-        }
         if self.mode == Mode::List {
             // The popular songs open the second child, under the hero.
             let seat = Seat {
@@ -1349,7 +1333,7 @@ impl Render for ArtistView {
         let listed = self.mode == Mode::List;
         let release_padding = self.release_padding;
         let head = self.header(cx);
-        let cover = theme.metrics.cover;
+        let cover = PageHero::cover_side(window, cx);
         let banner_shown = self
             .detail
             .read(cx)

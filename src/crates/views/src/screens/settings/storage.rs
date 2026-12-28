@@ -55,7 +55,7 @@ impl SettingsView {
                 Button::new("cache-dir-choose")
                     .label(t!("settings-choose-folder"))
                     .small()
-                    .outline()
+                    .secondary()
                     .on_click(move |_, _, cx| choose_cache_dir(playback.clone(), cx)),
             )
             .when(chosen.is_some(), |row| {
@@ -63,7 +63,7 @@ impl SettingsView {
                     Button::new("cache-dir-reset")
                         .label(t!("settings-cache-dir-reset"))
                         .small()
-                        .outline()
+                        .secondary()
                         .on_click(cx.listener(|this, _, _, cx| {
                             let old = this
                                 .playback
@@ -99,7 +99,7 @@ impl SettingsView {
                 Button::new("clear-cache")
                     .label(t!("settings-cache-clear"))
                     .small()
-                    .outline()
+                    .secondary()
                     .disabled(used.is_none_or(|used| used == 0))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.playback

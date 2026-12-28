@@ -59,7 +59,7 @@ impl SettingsView {
         };
         let button = Button::new("check-updates-now")
             .small()
-            .outline()
+            .secondary()
             .label(match checking {
                 true => t!("settings-check-updates-checking"),
                 false => t!("settings-check-updates-now"),

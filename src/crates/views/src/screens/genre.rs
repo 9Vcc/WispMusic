@@ -190,7 +190,7 @@ impl Render for GenreView {
                                         .aria_level(1)
                                         .aria_label(name.clone())
                                         .text_size(theme.text(Text::Display))
-                                        .font_weight(FontWeight::BOLD)
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .child(name),
                                 )
                             })

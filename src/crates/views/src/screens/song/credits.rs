@@ -7,7 +7,7 @@ use i18n::t;
 use music::Credit;
 use router::{Destination, Link as _};
 use state::SongDetail;
-use ui::{ActiveTheme as _, Avatar, Button, Glowing as _, Initials, SMALL_INSET, Tails as _, Text};
+use ui::{ActiveTheme as _, Avatar, Button, Glowing as _, Initials, SMALL_INSET, Smooth as _, Text};
 
 use super::rail::Rail;
 
@@ -152,10 +152,9 @@ impl RenderOnce for Credits {
                 .min_w_0()
                 .px(pad)
                 .pb_1()
-                .truncate()
                 .text_size(theme.text(Text::Small))
                 .text_color(theme.muted_foreground)
-                .child(roles.clone());
+                .child(ui::ClippedText::new("roles", roles.clone()));
             let rows = group.people.into_iter().take(shown).map(|person| {
                 index += 1;
                 credit_row(index, person, &roles, cx)
@@ -220,7 +219,7 @@ fn credit_row(index: usize, person: Person, roles: &SharedString, cx: &App) -> A
         .gap_3()
         .px(cx.theme().metrics.pad)
         .py(cx.theme().metrics.pad / 2.)
-        .rounded(cx.theme().radius)
+        .smooth(cx.theme().radius)
         .aria_label(name.clone())
         .aria_description(roles.clone())
         .child(avatar)
@@ -228,10 +227,8 @@ fn credit_row(index: usize, person: Person, roles: &SharedString, cx: &App) -> A
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .tails()
                 .font_weight(FontWeight::MEDIUM)
-                .child(name),
+                .child(ui::ClippedText::new("name", name)),
         );
     match id {
         Some(id) => row

@@ -1056,7 +1056,7 @@ impl SmartPlaylistEditor {
                         "smart-group-kind-{key}"
                     ))))
                     .small()
-                    .outline()
+                    .secondary()
                     .label(match any {
                         true => t!("smart-rules-match-any"),
                         false => t!("smart-rules-match-all"),
@@ -1285,7 +1285,7 @@ impl SmartPlaylistEditor {
                     "smart-truth-{key}"
                 ))))
                 .small()
-                .outline()
+                .secondary()
                 .label(match set {
                     true => t!("smart-rules-true"),
                     false => t!("smart-rules-false"),

@@ -261,7 +261,7 @@ pub(super) fn chip(
     let named = name != label;
 
     Button::new(id)
-        .outline()
+        .secondary()
         .small()
         .icon(icon)
         .label(label)
