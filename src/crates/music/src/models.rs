@@ -321,13 +321,15 @@ pub struct AlbumDetail {
 /// part alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AlbumCatalogue {
+    /// Other versions of the album, such as a deluxe edition or a remaster, plainest first.
+    pub versions: Vec<Album>,
     pub also_like: Vec<Album>,
     pub similar: Vec<SavedArtist>,
 }
 
 impl AlbumCatalogue {
     pub fn is_empty(&self) -> bool {
-        self.also_like.is_empty() && self.similar.is_empty()
+        self.versions.is_empty() && self.also_like.is_empty() && self.similar.is_empty()
     }
 }
 

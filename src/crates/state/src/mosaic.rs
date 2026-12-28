@@ -1,4 +1,5 @@
 use std::fs;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -13,7 +14,6 @@ pub(crate) const TILES: usize = 4;
 
 const TILE: u32 = 256;
 const SIDE: u32 = TILE * 2;
-const COLUMNS: u32 = 2;
 
 /// Lets one mosaic decode or compose at a time. A library of playlists without art asks for
 /// all of them at once, and each decode briefly holds a full-size cover. Fetches wait outside
@@ -78,6 +78,66 @@ pub(crate) async fn build(
     .await?
 }
 
+/// The picture for the list `key` names out of up to four distinct covers, cached under a hash of
+/// the covers. A single cover stands as its own address; a cover that cannot be read is passed
+/// over.
+pub(crate) async fn collage(
+    http: Arc<dyn HttpClient>,
+    key: &str,
+    covers: Vec<String>,
+) -> Result<String> {
+    let mut seen = std::collections::HashSet::new();
+    let covers: Vec<String> = covers
+        .into_iter()
+        .filter(|cover| seen.insert(cover.clone()))
+        .take(TILES)
+        .collect();
+    if covers.is_empty() {
+        bail!("cannot build a collage from no covers");
+    }
+    if covers.len() == 1 {
+        return Ok(covers.into_iter().next().unwrap());
+    }
+    let mut hasher = DefaultHasher::new();
+    covers.hash(&mut hasher);
+    let path = path(key, hasher.finish() as u32);
+    if path.is_file() {
+        return Ok(located(&path));
+    }
+
+    let mut tiles: Vec<(String, DynamicImage)> = Vec::with_capacity(covers.len());
+    for url in &covers {
+        let bytes = match fetch(&http, url).await {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                log::debug!("mosaic: passing over a cover: {error:#}");
+                continue;
+            }
+        };
+        let _turn = BUILDS.acquire().await.context("cannot queue a mosaic")?;
+        match tokio::task::spawn_blocking(move || tile(&bytes)).await? {
+            Ok(tile) => tiles.push((url.clone(), tile)),
+            Err(error) => log::debug!("mosaic: passing over a cover: {error:#}"),
+        }
+    }
+    match tiles.len() {
+        0 => bail!("cannot read any of the covers"),
+        1 => Ok(tiles.remove(0).0),
+        _ => tokio::task::spawn_blocking(move || {
+            let tiles: Vec<DynamicImage> = tiles.into_iter().map(|(_, tile)| tile).collect();
+            let canvas = compose(&tiles);
+            let parent = path.parent().context("cannot place the mosaic")?;
+            fs::create_dir_all(parent).context("cannot create the mosaic cache")?;
+            canvas
+                .save_with_format(&path, ImageFormat::Png)
+                .context("cannot write the mosaic")?;
+            forget_older(&path);
+            Ok(located(&path))
+        })
+        .await?,
+    }
+}
+
 /// Decodes a cover and cuts it down to one tile, so the full-size frame is gone before the
 /// next cover is fetched.
 fn tile(bytes: &[u8]) -> Result<DynamicImage> {
@@ -86,19 +146,26 @@ fn tile(bytes: &[u8]) -> Result<DynamicImage> {
     Ok(cover.resize_to_fill(TILE, TILE, FilterType::Triangle))
 }
 
+/// Lays up to four covers out side by side over the whole square: four in a two by two grid, and
+/// tiles without a neighbour below them stretched over the full height.
 fn compose(tiles: &[DynamicImage]) -> RgbaImage {
     let mut canvas = RgbaImage::new(SIDE, SIDE);
-    for (index, tile) in tiles.iter().take(TILES).enumerate() {
-        let slot = index as u32;
+    let places: &[(u32, u32, u32)] = match tiles.len() {
+        0 | 1 => &[],
+        2 => &[(0, 0, SIDE), (TILE, 0, SIDE)],
+        3 => &[(0, 0, SIDE), (TILE, 0, TILE), (TILE, TILE, TILE)],
+        _ => &[
+            (0, 0, TILE),
+            (TILE, 0, TILE),
+            (0, TILE, TILE),
+            (TILE, TILE, TILE),
+        ],
+    };
+    for (tile, &(left, top, height)) in tiles.iter().zip(places) {
         let tile = tile
-            .resize_to_fill(TILE, TILE, FilterType::Triangle)
+            .resize_to_fill(TILE, height, FilterType::Triangle)
             .to_rgba8();
-        image::imageops::replace(
-            &mut canvas,
-            &tile,
-            i64::from(slot % COLUMNS * TILE),
-            i64::from(slot / COLUMNS * TILE),
-        );
+        image::imageops::replace(&mut canvas, &tile, i64::from(left), i64::from(top));
     }
 
     canvas

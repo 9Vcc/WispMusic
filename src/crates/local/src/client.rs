@@ -700,6 +700,7 @@ impl MusicApi for LocalClient {
             also_like[from..].sort_by_key(|album| std::cmp::Reverse(album.release_date.clone()));
         }
         Ok(AlbumCatalogue {
+            versions: Vec::new(),
             also_like,
             similar: Vec::new(),
         })

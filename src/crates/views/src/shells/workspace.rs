@@ -256,7 +256,7 @@ impl Render for Workspace {
             true => bar_height,
             false => Pixels::ZERO,
         };
-        Chrome::set_bottom(bottom, cx);
+        Chrome::set_bottom(bottom, bottom, cx);
         let left_breadth = self.sidebar.read(cx).settled_breadth();
         let right_breadth = self.sidebar_right.read(cx).settled_breadth();
         // Where each sidebar lands once its slide ends, for a layout packing by width.

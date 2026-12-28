@@ -216,6 +216,7 @@ impl From<wisp_plugin_api::GenreDetailDto> for crate::GenreDetail {
 impl From<wisp_plugin_api::AlbumCatalogueDto> for crate::AlbumCatalogue {
     fn from(dto: wisp_plugin_api::AlbumCatalogueDto) -> Self {
         Self {
+            versions: dto.versions.into_iter().map(crate::Album::from).collect(),
             also_like: dto.also_like.into_iter().map(crate::Album::from).collect(),
             similar: dto
                 .similar

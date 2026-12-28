@@ -164,11 +164,13 @@ pub(crate) fn frame(
             layout
                 .fade(
                     Scroller::new(id, scrollbar)
-                        .bottom_inset(crate::chrome::Chrome::track_bottom(cx)),
+                        .bottom_inset(crate::chrome::Chrome::track_bottom(cx))
+                        .foot_room(crate::chrome::Chrome::foot_room(Pixels::ZERO, cx)),
                 )
                 .flex()
                 .flex_col()
                 .items_center()
+                .pb(theme.metrics.inset * 2.)
                 .child(
                     div()
                         .flex()
@@ -176,7 +178,6 @@ pub(crate) fn frame(
                         .flex_none()
                         .w(layout.width)
                         .pt(layout.top)
-                        .pb(theme.metrics.inset * 2.)
                         .child(title(destination, named, cx).mb(theme.metrics.inset))
                         .child(body),
                 ),

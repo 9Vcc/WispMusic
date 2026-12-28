@@ -1155,6 +1155,7 @@ impl SearchView {
                 Scroller::new("search-browse", &self.browsing)
                     .hold()
                     .bottom_inset(crate::chrome::Chrome::track_bottom(cx))
+                    .foot_room(crate::chrome::Chrome::foot_room(pad, cx))
                     .fade_top(FADE)
                     .px(gutter)
                     .pb(pad)
@@ -1298,6 +1299,7 @@ impl SearchView {
             .child(
                 Scroller::new(id, bar)
                     .bottom_inset(crate::chrome::Chrome::track_bottom(cx))
+                    .foot_room(crate::chrome::Chrome::foot_room(Pixels::ZERO, cx))
                     .fade_top(FADE)
                     .px(gutter)
                     .pb(theme.metrics.inset)

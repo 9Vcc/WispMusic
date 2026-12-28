@@ -110,6 +110,7 @@ history-clear-title = 清空收听历史
 history-clear-confirm = 此设备上的所有播放记录将被移除。此操作无法撤销。
 filter-library = 筛选音乐库
 filter-album = 筛选专辑歌曲
+filter-artist-songs = 筛选这位歌手的歌曲
 filter-reset = 重置筛选
 filter-duration = 时长
 filter-year = 年份

@@ -12,7 +12,7 @@ use gpui::{
 use crate::chrome::Chrome;
 use crate::shared::blend::Joined;
 use i18n::t;
-use music::{SavedArtist, Track};
+use music::{ReleaseType, SavedArtist, Track};
 use state::{AppSettings, ArtistDetail, Origin, Playback, Shelf, Wisp};
 use ui::ActiveTheme as _;
 use ui::Listing as _;
@@ -40,7 +40,6 @@ use crate::shared::trouble;
 const SECTION: &str = "artist";
 const RELEASE_ROWS: usize = 2;
 const LISTED: usize = 5;
-const LISTED_MAX: usize = 10;
 /// The favorites dialog gives two song columns enough room for titles and controls.
 const FAVORITES_WIDTH: f32 = 5.;
 /// The least and the most room the banner adds above the hero, as shares of the cover's edge.
@@ -100,8 +99,7 @@ struct ArtistTracks {
 
 impl Tracks for ArtistTracks {
     fn tracks<'a>(&self, cx: &'a App) -> Joined<'a, Track> {
-        let tracks = self.detail.read(cx).tracks();
-        tracks[..LISTED_MAX.min(tracks.len())].into()
+        self.detail.read(cx).tracks().into()
     }
 
     fn is_loading(&self, cx: &App) -> bool {
@@ -187,7 +185,10 @@ impl ArtistView {
                 }
             })
             .with_liked(Wisp::global(cx).library.clone())
-            .with_artist(detail.clone());
+            .with_artist({
+                let detail = detail.clone();
+                move |cx| Some(detail.read(cx).artist()?.name.clone())
+            });
             let source = source.table(cx.weak_entity());
             let mut delegate = TableDelegate::new(source, width, cx).without_head();
             delegate.set_limit(Some(LISTED), cx);
@@ -598,13 +599,7 @@ impl ArtistView {
         window: &Window,
         cx: &App,
     ) -> Pixels {
-        let count = self
-            .detail
-            .read(cx)
-            .albums()
-            .iter()
-            .filter(|album| filter.matches(album.release_type))
-            .count();
+        let count = releases_in(self.detail.read(cx), filter).count();
         let visible = match expanded {
             true => count,
             false => count.min(columns * RELEASE_ROWS),
@@ -673,13 +668,7 @@ impl ArtistView {
     /// How many releases the grid lists at a given packing: every one that passes the filter
     /// while it is expanded, and the first two rows of them while it is not.
     fn shown_releases(&self, columns: usize, cx: &App) -> usize {
-        let count = self
-            .detail
-            .read(cx)
-            .albums()
-            .iter()
-            .filter(|album| self.release_filter.matches(album.release_type))
-            .count();
+        let count = releases_in(self.detail.read(cx), self.release_filter).count();
 
         match self.releases_expanded {
             true => count,
@@ -749,7 +738,15 @@ impl ArtistView {
         let local = detail.id().is_some_and(music::is_local_id);
         let filters = match loading {
             true => Vec::new(),
-            false => cards::release_filters(local, albums.iter().map(|album| album.release_type)),
+            false => cards::release_filters(
+                local,
+                albums
+                    .iter()
+                    .filter(|album| {
+                        album.release_type == ReleaseType::Single || !detail.is_repeat(&album.id)
+                    })
+                    .map(|album| album.release_type),
+            ),
         };
 
         let grid = CardGrid::layout(self.width.get(), window, cx);
@@ -770,11 +767,7 @@ impl ArtistView {
                 .into_any_element(),
             false => {
                 let columns = grid.columns.max(1);
-                let shown: Rc<[usize]> = albums
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, album)| self.release_filter.matches(album.release_type))
-                    .map(|(index, _)| index)
+                let shown: Rc<[usize]> = releases_in(detail, self.release_filter)
                     .take(match self.releases_expanded {
                         true => usize::MAX,
                         false => columns * RELEASE_ROWS,
@@ -867,13 +860,7 @@ impl ArtistView {
     }
 
     fn release_toggle(&self, columns: usize, cx: &mut Context<Self>) -> Option<Button> {
-        let count = self
-            .detail
-            .read(cx)
-            .albums()
-            .iter()
-            .filter(|album| self.release_filter.matches(album.release_type))
-            .count();
+        let count = releases_in(self.detail.read(cx), self.release_filter).count();
         if count <= columns * RELEASE_ROWS {
             return None;
         }
@@ -968,26 +955,30 @@ impl ArtistView {
 
     fn listed(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
-        let expanded = self.shown > LISTED;
-        let more = (self.popular.len() > LISTED).then(|| {
+        let detail = self.detail.read(cx);
+        let id = detail.id().map(str::to_owned);
+        let albums = detail.albums();
+        let released: u32 = albums.iter().map(|album| album.track_count).sum();
+        let more = id.filter(|_| {
+            self.popular.len() > LISTED
+                || released as usize > self.popular.len()
+                || albums.iter().any(|album| album.track_count == 0)
+        });
+        let more = more.map(|id| {
             Button::new("artist-popular-more")
-                .label(match expanded {
-                    true => t!("artist-popular-less"),
-                    false => t!("artist-popular-more"),
-                })
-                .trailing(chevron(expanded))
+                .label(t!("artist-popular-more"))
+                .trailing("icons/chevron-right.svg")
                 .small()
                 .ghost()
-                .aria_expanded(expanded)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.show(
-                        match expanded {
-                            true => LISTED,
-                            false => LISTED_MAX,
+                .on_click(move |_, _, cx| {
+                    router::navigate(
+                        router::Destination::ArtistSongs {
+                            id: id.clone().into(),
+                            favorites: false,
                         },
                         cx,
                     );
-                }))
+                })
         });
 
         div()
@@ -1070,6 +1061,7 @@ impl ArtistView {
         if count == 0 {
             return None;
         }
+        let id = id.to_owned();
         Some(
             div()
                 .pb_3()
@@ -1079,11 +1071,15 @@ impl ArtistView {
                         .label(t!("artist-favorite-songs-count", count = count))
                         .trailing("icons/chevron-right.svg")
                         .ghost()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            Modal::rewind("artist-favorites-dialog", cx);
-                            this.favorites_open = true;
-                            cx.notify();
-                        })),
+                        .on_click(move |_, _, cx| {
+                            router::navigate(
+                                router::Destination::ArtistSongs {
+                                    id: id.clone().into(),
+                                    favorites: true,
+                                },
+                                cx,
+                            );
+                        }),
                 )
                 .into_any_element(),
         )
@@ -1382,6 +1378,7 @@ impl Render for ArtistView {
         let rails = self.recommended(window, &notify, cx);
         let page = Scroller::new("artist-page", &self.scrollbar)
             .bottom_inset(crate::chrome::Chrome::track_bottom(cx))
+            .foot_room(crate::chrome::Chrome::foot_room(Pixels::ZERO, cx))
             .px(inset)
             .pt(inset)
             .pb(inset)
@@ -1446,6 +1443,26 @@ fn artist_meta(listeners: Option<SharedString>, followers: Option<SharedString>)
 
 fn release_gap(window: &Window) -> Pixels {
     snapped(window.rem_size() * 1.5, window)
+}
+
+/// Where the releases that pass `filter` stand among the artist's albums, newest first. An album
+/// stands there once, as its plainest version, and the others are on that version's own page. The
+/// whole list leaves out advance singles, which the filter for their own kind still shows.
+fn releases_in(
+    detail: &ArtistDetail,
+    filter: ReleaseFilter,
+) -> impl Iterator<Item = usize> + '_ {
+    detail
+        .albums()
+        .iter()
+        .enumerate()
+        .filter(move |(_, album)| filter.matches(album.release_type))
+        .filter(move |(_, album)| match filter {
+            ReleaseFilter::Singles => true,
+            _ => !detail.is_repeat(&album.id),
+        })
+        .filter(move |(_, album)| filter != ReleaseFilter::All || !detail.is_advance(&album.id))
+        .map(|(index, _)| index)
 }
 
 fn chevron(expanded: bool) -> &'static str {

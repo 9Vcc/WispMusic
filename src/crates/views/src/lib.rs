@@ -14,6 +14,7 @@ pub use chrome::traffic_lights;
 pub use chrome::tray_menu::{MENU_HEIGHT, MENU_WIDTH, TrayMenuClosed, TrayMenuView};
 pub use root::Root;
 use screens::artist::ArtistView;
+use screens::artist_songs::ArtistSongsView;
 use screens::detail::DetailView;
 use screens::equalizer::EqualizerView;
 use screens::genre::GenreView;

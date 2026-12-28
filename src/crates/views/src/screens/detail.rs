@@ -678,9 +678,10 @@ impl DetailView {
             false => t!("album-also-like"),
         };
         let filling = detail.is_filling();
+        let versions = detail.versions().len();
         let albums = detail.also_like().len();
         let artists = detail.similar().len();
-        if albums == 0 && artists == 0 {
+        if versions == 0 && albums == 0 && artists == 0 {
             return match filling {
                 true => vec![Rail::pending(title, card, columns, window, cx)],
                 false => Vec::new(),
@@ -688,6 +689,45 @@ impl DetailView {
         }
 
         let mut rails = Vec::new();
+        if versions > 0 {
+            let opened = self.me.clone();
+            let rail = Rail::open(
+                self.me.entity_id(),
+                ("detail-versions", self.shown.clone()),
+                window,
+                cx,
+            );
+            rail.sync(cx);
+            rails.push(rail.render(
+                RailSpec {
+                    tag: "detail-versions",
+                    place: 0,
+                    title: t!("album-versions"),
+                    count: versions,
+                    tile: card,
+                    columns,
+                },
+                window,
+                cx,
+                notify,
+                move |position, _, cx| {
+                    let Some(view) = opened.upgrade() else {
+                        return div().into_any_element();
+                    };
+                    let held = view.read(cx);
+                    let Some(album) = held.detail.read(cx).versions().get(position) else {
+                        return div().into_any_element();
+                    };
+                    let id = SharedString::from(format!("detail-version-{}", album.id));
+                    cards::album_card(id, album, &held.playback, cx)
+                        .tile(card)
+                        .flat()
+                        .aria_position_in_set(position + 1)
+                        .aria_size_of_set(versions)
+                        .into_any_element()
+                },
+            ));
+        }
         if albums > 0 {
             let opened = self.me.clone();
             let rail = Rail::open(
@@ -700,7 +740,7 @@ impl DetailView {
             rails.push(rail.render(
                 RailSpec {
                     tag: "detail-also-like",
-                    place: 0,
+                    place: 1,
                     title,
                     count: albums,
                     tile: card,
@@ -739,7 +779,7 @@ impl DetailView {
             rails.push(rail.render(
                 RailSpec {
                     tag: "detail-similar",
-                    place: 1,
+                    place: 2,
                     title: t!("album-similar-artists"),
                     count: artists,
                     tile: card,

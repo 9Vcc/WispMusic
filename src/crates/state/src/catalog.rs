@@ -13,6 +13,7 @@ use music::{
 use crate::playlist_pages::{self, PlaylistPages, Stamp};
 
 const ARTISTS: usize = 32;
+const ARTIST_SONGS: usize = 16;
 const ARTIST_PROFILES: usize = 64;
 const ALBUMS: usize = 48;
 const ALBUM_CATALOGUES: usize = 48;
@@ -34,6 +35,10 @@ trait CatalogBackend: Send + Sync {
 
     async fn artist_catalogue(&self, _id: &str, _known: &[Track]) -> Result<ArtistCatalogue> {
         Ok(ArtistCatalogue::default())
+    }
+
+    async fn artist_tracks(&self, _id: &str) -> Result<Vec<Track>> {
+        Ok(Vec::new())
     }
 
     async fn artist_profile(&self, id: &str) -> Result<ArtistProfile>;
@@ -74,6 +79,9 @@ impl CatalogBackend for ApiBackend {
     }
     async fn artist_catalogue(&self, id: &str, known: &[Track]) -> Result<ArtistCatalogue> {
         self.0.artist_catalogue(id, known).await
+    }
+    async fn artist_tracks(&self, id: &str) -> Result<Vec<Track>> {
+        self.0.artist_tracks(id).await
     }
     async fn artist_profile(&self, id: &str) -> Result<ArtistProfile> {
         self.0.artist_profile(id).await
@@ -169,6 +177,7 @@ pub(crate) struct CatalogSource {
     backend: Arc<dyn CatalogBackend>,
     artists: CatalogCache<Artist>,
     catalogues: CatalogCache<ArtistCatalogue>,
+    artist_songs: CatalogCache<Vec<Track>>,
     artist_profiles: CatalogCache<ArtistProfile>,
     albums: CatalogCache<AlbumDetail>,
     album_catalogues: CatalogCache<AlbumCatalogue>,
@@ -189,6 +198,7 @@ impl CatalogSource {
             backend,
             artists: CatalogCache::new(ARTISTS),
             catalogues: CatalogCache::new(ARTISTS),
+            artist_songs: CatalogCache::new(ARTIST_SONGS),
             artist_profiles: CatalogCache::new(ARTIST_PROFILES),
             albums: CatalogCache::new(ALBUMS),
             album_catalogues: CatalogCache::new(ALBUM_CATALOGUES),
@@ -228,6 +238,18 @@ impl CatalogSource {
     pub(crate) async fn invalidate_artist(&self, id: &str) {
         self.artists.invalidate(id).await;
         self.catalogues.invalidate(id).await;
+        self.artist_songs.invalidate(id).await;
+    }
+
+    pub(crate) fn peek_artist_tracks(&self, id: &str) -> Option<Arc<Vec<Track>>> {
+        self.artist_songs.peek(id)
+    }
+
+    /// Every song of the artist, kept whole beside the artist so the page opens with them again.
+    pub(crate) async fn artist_tracks(&self, id: &str) -> Result<Arc<Vec<Track>>> {
+        self.artist_songs
+            .load(id, self.backend.artist_tracks(id))
+            .await
     }
 
     pub(crate) fn peek_artist_catalogue(&self, id: &str) -> Option<Arc<ArtistCatalogue>> {

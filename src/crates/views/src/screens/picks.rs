@@ -1460,7 +1460,9 @@ impl Render for RadioView {
             .size_full()
             .child(
                 Scroller::new("radio-page", &self.scrollbar)
-                    .pb(px(32.) + Chrome::track_bottom(cx))
+                    .bottom_inset(Chrome::track_bottom(cx))
+                    .foot_room(Chrome::foot_room(px(32.), cx))
+                    .pb(px(32.))
                     .child(
                         div().w_full().flex().justify_center().child(
                             div()

@@ -18,7 +18,7 @@ use gpui::{
 use music::{Album, Arrival, ArtistRef, Track};
 use router::Destination;
 use state::{
-    ArtistDetail, Detail, History, Library, LibraryPart, Origin, Playback, Reorder, Shelf, Wisp,
+    Detail, History, Library, LibraryPart, Origin, Playback, Reorder, Shelf, Wisp,
 };
 use ui::{
     Button, Cell, ColumnSpec, Menu, Metrics, Pending, Pin, Playing, ROW_GROUP, RowMoves, Scrollbar,
@@ -249,6 +249,7 @@ fn forget(
 }
 
 type Whence = Rc<dyn Fn(&App) -> Option<Origin>>;
+type Named = Rc<dyn Fn(&App) -> Option<String>>;
 
 pub(crate) struct TrackSource {
     columns: &'static [ColumnSpec<TrackField>],
@@ -263,8 +264,8 @@ pub(crate) struct TrackSource {
     reach: Reach,
     album: Option<Entity<Detail>>,
     playlist: Option<Entity<Detail>>,
-    /// The artist whose page lists the tracks, whose name the rows leave out.
-    artist: Option<Entity<ArtistDetail>>,
+    /// Names the artist whose page lists the tracks, whose name the rows leave out.
+    artist: Option<Named>,
     history: Option<Entity<History>>,
     menu: ItemMenu,
     table: Option<WeakEntity<TableState<TrackSource>>>,
@@ -424,7 +425,7 @@ impl TrackSource {
             return false;
         };
         if !self.shelved {
-            return self.album.is_some() || self.playlist.is_some();
+            return self.album.is_some() || self.playlist.is_some() || self.artist.is_some();
         }
         let library = library.read(cx);
         [Shelf::Streaming, Shelf::Local].into_iter().any(|shelf| {
@@ -520,8 +521,9 @@ impl TrackSource {
         self
     }
 
-    pub(crate) fn with_artist(mut self, detail: Entity<ArtistDetail>) -> Self {
-        self.artist = Some(detail);
+    /// Marks the rows as the songs of one artist, whose name `named` gives once it is known.
+    pub(crate) fn with_artist(mut self, named: impl Fn(&App) -> Option<String> + 'static) -> Self {
+        self.artist = Some(Rc::new(named));
         self
     }
 
@@ -702,12 +704,9 @@ impl TrackSource {
                 .read(cx)
                 .header()
                 .map(|header| (lowered(&header.artist_refs), header.artist.clone())),
-            (None, Some(artist)) => artist.read(cx).artist().map(|artist| {
-                (
-                    BTreeSet::from([artist.name.to_lowercase()]),
-                    Some(artist.name.clone()),
-                )
-            }),
+            (None, Some(named)) => {
+                named(cx).map(|name| (BTreeSet::from([name.to_lowercase()]), Some(name)))
+            }
             (None, None) => None,
         };
         let Some((names, joined)) = page else {

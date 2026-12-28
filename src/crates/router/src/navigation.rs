@@ -53,6 +53,12 @@ impl Navigation {
         self.arrive(cx);
     }
 
+    /// Changes what the page on show is remembered as, without a move, so Back and Forward bring it
+    /// back the way the listener left it.
+    pub fn amend(&mut self, destination: Destination) {
+        self.trail[self.at] = destination;
+    }
+
     pub fn back(&mut self, cx: &mut Context<Self>) {
         if !self.can_go_back() {
             return;

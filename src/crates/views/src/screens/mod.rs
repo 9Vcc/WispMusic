@@ -1,4 +1,5 @@
 pub(crate) mod artist;
+pub(crate) mod artist_songs;
 pub(crate) mod detail;
 pub(crate) mod equalizer;
 pub(crate) mod genre;

@@ -336,6 +336,8 @@ pub struct GenreCoverReply {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AlbumCatalogueDto {
+    /// Other versions of the album, such as a deluxe edition or a remaster, plainest first.
+    pub versions: Vec<AlbumDto>,
     pub also_like: Vec<AlbumDto>,
     pub similar: Vec<SavedArtistDto>,
 }

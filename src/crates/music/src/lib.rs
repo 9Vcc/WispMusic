@@ -3,6 +3,7 @@ pub mod artwork;
 pub mod convert;
 pub mod cover;
 pub mod credentials;
+pub mod editions;
 pub mod escape;
 pub mod external_playlist;
 mod japanese;
@@ -77,8 +78,18 @@ pub fn is_local_id(id: &str) -> bool {
 }
 
 pub fn distinct_covers(tracks: &[Track], wanted: usize) -> Vec<String> {
+    distinct_cover_urls(
+        tracks.iter().filter_map(|track| track.cover.as_deref()),
+        wanted,
+    )
+}
+
+pub fn distinct_cover_urls<'a>(
+    urls: impl IntoIterator<Item = &'a str>,
+    wanted: usize,
+) -> Vec<String> {
     let mut covers: Vec<String> = Vec::with_capacity(wanted);
-    for cover in tracks.iter().filter_map(|track| track.cover.as_deref()) {
+    for cover in urls {
         if covers.len() == wanted {
             break;
         }
@@ -86,7 +97,6 @@ pub fn distinct_covers(tracks: &[Track], wanted: usize) -> Vec<String> {
             covers.push(cover.to_owned());
         }
     }
-
     covers
 }
 

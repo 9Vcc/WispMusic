@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{App, ElementId, PathPromptOptions};
+use gpui::{App, ElementId, PathPromptOptions, Pixels};
 use i18n::t;
 use music::Playlist;
 use state::{Outcome, Toasts, Wisp};
@@ -22,7 +22,7 @@ pub(crate) fn unconfigured(id: impl Into<ElementId>, cx: &App) -> Vacancy {
     let id: ElementId = id.into();
     Vacancy::new(t!("library-local-unconfigured"))
         .size_full()
-        .pb(Chrome::bottom(cx))
+        .pb(Chrome::foot_room(Pixels::ZERO, cx))
         .spoken((id.clone(), "caption"))
         .icon("icons/folder-plus.svg")
         .action(choose_button(id).outline())

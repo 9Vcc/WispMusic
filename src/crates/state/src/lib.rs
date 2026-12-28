@@ -1,6 +1,7 @@
 mod accent;
 mod ahead;
 mod artist;
+mod artist_songs;
 mod autostart;
 mod catalog;
 mod climax;
@@ -46,6 +47,7 @@ mod window_shape;
 
 pub use ahead::{Ahead, Peek, Spot};
 pub use artist::{ArtistDetail, ArtistDetailEvent};
+pub use artist_songs::ArtistSongs;
 pub use autostart::Autostart;
 pub use climax::Climax;
 pub use control::Control;

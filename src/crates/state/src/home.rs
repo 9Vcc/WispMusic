@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{App, Context, Entity, Task};
-use music::{GenreItem, GenreSection, HomeFeed, MusicApi, Track};
+use music::{GenreItem, GenreSection, HomeFeed, MusicApi, Playlist, Track};
 
 use crate::{Io, Library, LibraryPart, LibraryState, Network, Session, SessionEvent, Shelf, join};
 
@@ -36,6 +36,10 @@ struct Kept {
 /// How many of the provider's recent items lead Quick picks at most, whatever the provider
 /// lists.
 const RECENT_LIMIT: usize = 10;
+/// How many smart playlists the home shelf shows.
+const SMART_LIMIT: usize = 20;
+/// How long the rules of one playlist may take before it is passed over.
+const SMART_WAIT: Duration = Duration::from_secs(6);
 
 pub struct Home {
     library: Entity<Library>,
@@ -51,6 +55,11 @@ pub struct Home {
     quick_picks: Rc<Vec<GenreItem>>,
     picks_seed: u64,
     sections: Rc<Vec<GenreSection>>,
+    /// Smart playlists the provider confirmed, shown as a shelf of their own on home.
+    smart: Rc<Vec<Playlist>>,
+    /// Whether the smart playlists of the current provider have been read.
+    smart_scanned: bool,
+    smart_task: Option<Task<()>>,
     /// The provider whose feed is on screen and the feeds other providers left behind.
     provider: Option<String>,
     kept: HashMap<String, Kept>,
@@ -94,7 +103,12 @@ impl Home {
         })
         .detach();
 
-        cx.observe(&library, |this, _, cx| this.mix(cx)).detach();
+        cx.observe(&library, |this, _, cx| {
+            this.mix(cx);
+            this.load_smart(cx);
+            cx.notify();
+        })
+        .detach();
         // A restore that ends offline sends no event of its own, and Quick picks wait for it.
         cx.observe(&session, |this, _, cx| {
             this.mix(cx);
@@ -111,6 +125,9 @@ impl Home {
             quick_picks: Rc::new(Vec::new()),
             picks_seed,
             sections: Rc::new(Vec::new()),
+            smart: Rc::new(Vec::new()),
+            smart_scanned: false,
+            smart_task: None,
             provider: None,
             kept: HashMap::new(),
             epoch: 0,
@@ -127,7 +144,23 @@ impl Home {
     }
 
     pub fn sections(&self) -> Rc<Vec<GenreSection>> {
-        self.sections.clone()
+        if self.smart.is_empty() {
+            return self.sections.clone();
+        }
+        let items: Vec<GenreItem> = self
+            .smart
+            .iter()
+            .cloned()
+            .map(GenreItem::Playlist)
+            .collect();
+        let mut sections = Vec::with_capacity(self.sections.len() + 1);
+        sections.push(GenreSection {
+            title: "home-smart-playlists".to_owned(),
+            items,
+            more: None,
+        });
+        sections.extend(self.sections.iter().cloned());
+        Rc::new(sections)
     }
 
     pub fn is_feeding(&self) -> bool {
@@ -229,6 +262,7 @@ impl Home {
         } else {
             self.fetch(true, cx);
         }
+        self.load_smart(cx);
         cx.notify();
     }
 
@@ -239,6 +273,9 @@ impl Home {
         self.picks = Rc::new(Vec::new());
         self.quick_picks = Rc::new(Vec::new());
         self.sections = Rc::new(Vec::new());
+        self.smart = Rc::new(Vec::new());
+        self.smart_scanned = false;
+        self.smart_task = None;
         self.feeding = false;
         self.error = None;
         self.failures = 0;
@@ -437,6 +474,7 @@ impl Home {
     fn fed(&mut self, cx: &mut Context<Self>) {
         self.feeding = false;
         self.mix(cx);
+        self.load_smart(cx);
         if self.sections.is_empty() && self.recent.is_empty() {
             if let Some(&after) = RETRIES.get(self.failures) {
                 self.failures += 1;
@@ -507,6 +545,74 @@ impl Home {
         self.session.read(cx).is_pending()
             || (self.feeding && self.quick_picks.is_empty())
             || self.library.read(cx).loading(shelf, LibraryPart::Tracks)
+    }
+
+    /// Reads the rules of the provider's read-only playlists, once per provider and library, and
+    /// keeps those the provider confirms as smart playlists for the home shelf.
+    fn load_smart(&mut self, cx: &mut Context<Self>) {
+        if self.smart_scanned || self.smart_task.is_some() {
+            return;
+        }
+        let shelf = self.shelf(cx);
+        if !self.session.read(cx).capabilities_of(shelf).smart_playlists {
+            return;
+        }
+        let Some(client) = self.client(cx) else {
+            return;
+        };
+        let candidates: Vec<Playlist> = match self.library.read(cx).state(shelf) {
+            LibraryState::Ready(library) => library
+                .playlists
+                .iter()
+                .filter(|playlist| playlist.read_only && !playlist.name.is_empty())
+                .cloned()
+                .collect(),
+            _ => return,
+        };
+        if candidates.is_empty() {
+            self.smart_scanned = true;
+            return;
+        }
+        let epoch = self.epoch;
+        let io = self.io.clone();
+        self.smart_task = Some(cx.spawn(async move |this, cx| {
+            let found = io
+                .spawn(async move {
+                    let mut found = Vec::new();
+                    for playlist in candidates.into_iter().take(SMART_LIMIT) {
+                        let read = client.smart_playlist(&playlist.id);
+                        match tokio::time::timeout(SMART_WAIT, read).await {
+                            Ok(Ok(detail)) if detail.rules.is_some() => found.push(playlist),
+                            Ok(Ok(_)) => {}
+                            Ok(Err(error)) => {
+                                log::warn!(
+                                    "home: cannot read the rules of {}: {error:#}",
+                                    playlist.name
+                                );
+                            }
+                            Err(_) => {
+                                log::warn!(
+                                    "home: timed out reading the rules of {}",
+                                    playlist.name
+                                );
+                            }
+                        }
+                    }
+                    found
+                })
+                .await;
+            let found = found.unwrap_or_default();
+            this.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                this.smart = Rc::new(found);
+                this.smart_scanned = true;
+                this.smart_task = None;
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// Mixes picks from the library, but only in place of a provider's that never came: not

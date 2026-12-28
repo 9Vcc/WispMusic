@@ -364,6 +364,7 @@ impl Shelves {
                             .gap_2()
                             .when(self.home, |this| {
                                 let destination = match &section.more {
+                                    _ if recently_played(&section.title) => Destination::History,
                                     Some(id) => Destination::Genre(SharedString::from(id.clone())),
                                     None => Destination::HomeSection(SharedString::from(
                                         section.title.clone(),
@@ -857,6 +858,16 @@ fn sideways(event: &ScrollEvent, window: &Window) -> bool {
             .pixel_delta(px(1.), window.viewport_size())
             .x
             != Pixels::ZERO
+}
+
+/// Whether a shelf under `title` shows what was played lately. Providers title theirs in English
+/// or in the app's own language.
+fn recently_played(title: &str) -> bool {
+    let title = title.trim();
+    ["recently played", "continue streaming", "continue listening"]
+        .iter()
+        .any(|name| title.eq_ignore_ascii_case(name))
+        || matches!(title, "最近播放" | "继续播放" | "继续收听")
 }
 
 /// A shelf or rail title as a level two heading, so screen readers can jump from one shelf to
