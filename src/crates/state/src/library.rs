@@ -1,10 +1,11 @@
-use std::cell::OnceCell;
-use std::rc::Rc;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, Context, Entity, SharedString, Task};
@@ -106,6 +107,9 @@ struct Held {
     /// provider. The part's real rows replace them once they have all arrived.
     stale: HashSet<LibraryPart>,
     starred: Starred,
+    /// Favorite membership and dates by id, built on first use from the lists that hold this
+    /// shelf's favorites and rebuilt when any of those lists changes.
+    likes: RefCell<Option<Likes>>,
     /// The favorite changes to tracks made while a load could still replace the favorites, in
     /// the order they were made: the track for a favorite, nothing for one taken back. Each
     /// track keeps only its latest change. The load puts them back over the rows it reads in
@@ -124,6 +128,7 @@ impl Held {
             expected: HashMap::new(),
             stale: HashSet::new(),
             starred: Starred::default(),
+            likes: RefCell::new(None),
             edits: Vec::new(),
             tasks: Vec::new(),
         }
@@ -175,23 +180,29 @@ impl Held {
         }
     }
 
-    /// The favorites of each kind, wherever the shape keeps them.
-    fn favorites(&self) -> Option<Favorites<'_>> {
+    /// The favorite lists of each kind, wherever the shape keeps them.
+    fn favorite_rows(&self) -> Option<(&Rows<Track>, &Rows<Album>, &Rows<SavedArtist>)> {
         match self.shape {
             Shape::Saved => {
                 let ready = self.ready()?;
-                Some(Favorites {
-                    tracks: &ready.tracks,
-                    albums: &ready.albums,
-                    artists: &ready.artists,
-                })
+                Some((&ready.tracks, &ready.albums, &ready.artists))
             }
-            Shape::Catalog(_) => Some(Favorites {
-                tracks: &self.starred.tracks,
-                albums: &self.starred.albums,
-                artists: &self.starred.artists,
-            }),
+            Shape::Catalog(_) => Some((
+                &self.starred.tracks,
+                &self.starred.albums,
+                &self.starred.artists,
+            )),
         }
+    }
+
+    /// The favorites of each kind, wherever the shape keeps them.
+    fn favorites(&self) -> Option<Favorites<'_>> {
+        let (tracks, albums, artists) = self.favorite_rows()?;
+        Some(Favorites {
+            tracks: tracks.as_slice(),
+            albums: albums.as_slice(),
+            artists: artists.as_slice(),
+        })
     }
 
     fn favorites_mut(&mut self) -> Option<FavoritesMut<'_>> {
@@ -204,15 +215,32 @@ impl Held {
                     artists: &mut ready.artists,
                 })
             }
-            Shape::Catalog(_) => {
-                self.starred.dates.take();
-                Some(FavoritesMut {
-                    tracks: &mut self.starred.tracks,
-                    albums: &mut self.starred.albums,
-                    artists: &mut self.starred.artists,
-                })
-            }
+            Shape::Catalog(_) => Some(FavoritesMut {
+                tracks: &mut self.starred.tracks,
+                albums: &mut self.starred.albums,
+                artists: &mut self.starred.artists,
+            }),
         }
+    }
+
+    /// Favorite membership and dates by id for this shelf's current shape. The cache follows
+    /// the stamps of the lists it was built from, so any change to them rebuilds it lazily.
+    fn likes(&self) -> Option<std::cell::Ref<'_, Likes>> {
+        let (tracks, albums, artists) = self.favorite_rows()?;
+        let stamp = LikeStamp {
+            shape: self.shape,
+            tracks: tracks.stamp(),
+            albums: albums.stamp(),
+            artists: artists.stamp(),
+        };
+        let mut cached = self.likes.borrow_mut();
+        if !cached.as_ref().is_some_and(|likes| likes.stamp == stamp) {
+            *cached = Some(Likes::build(stamp, tracks.iter(), albums.iter(), artists.iter()));
+        }
+        drop(cached);
+        Some(std::cell::Ref::map(self.likes.borrow(), |cached| {
+            cached.as_ref().expect("likes are built just above")
+        }))
     }
 }
 
@@ -221,43 +249,49 @@ struct Starred {
     tracks: Rows<Track>,
     albums: Rows<Album>,
     artists: Rows<SavedArtist>,
-    /// When each favorite above was made, read from the rows on first use. Whatever changes the
-    /// rows empties it.
-    dates: OnceCell<Dates>,
 }
 
-impl Starred {
-    fn dates(&self) -> &Dates {
-        self.dates.get_or_init(|| Dates {
-            tracks: dated(
-                self.tracks
-                    .iter()
-                    .map(|track| (track.id.as_deref(), track.added_at)),
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RowStamp {
+    id: u64,
+    revision: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LikeStamp {
+    shape: Shape,
+    tracks: RowStamp,
+    albums: RowStamp,
+    artists: RowStamp,
+}
+
+/// Favorite membership and the day each favorite was made, by id and kind. Ids of two kinds
+/// may collide on a provider that numbers them, so each kind has its own map.
+struct Likes {
+    stamp: LikeStamp,
+    tracks: HashMap<String, Option<i64>>,
+    albums: HashMap<String, Option<i64>>,
+    artists: HashMap<String, Option<i64>>,
+}
+
+impl Likes {
+    fn build<'a>(
+        stamp: LikeStamp,
+        tracks: impl Iterator<Item = &'a Track>,
+        albums: impl Iterator<Item = &'a Album>,
+        artists: impl Iterator<Item = &'a SavedArtist>,
+    ) -> Self {
+        Self {
+            stamp,
+            tracks: dated_likes(tracks.map(|track| (track.id.as_deref(), track.added_at))),
+            albums: dated_likes(albums.map(|album| (Some(album.id.as_str()), album.added_at))),
+            artists: dated_likes(
+                artists.map(|artist| (Some(artist.id.as_str()), artist.added_at)),
             ),
-            albums: dated(
-                self.albums
-                    .iter()
-                    .map(|album| (Some(album.id.as_str()), album.added_at)),
-            ),
-            artists: dated(
-                self.artists
-                    .iter()
-                    .map(|artist| (Some(artist.id.as_str()), artist.added_at)),
-            ),
-        })
+        }
     }
-}
 
-/// The day each favorite of a catalog shelf was made, by id and kind, since ids of two kinds
-/// may collide on a provider that numbers them.
-struct Dates {
-    tracks: HashMap<String, i64>,
-    albums: HashMap<String, i64>,
-    artists: HashMap<String, i64>,
-}
-
-impl Dates {
-    fn of(&self, part: LibraryPart) -> Option<&HashMap<String, i64>> {
+    fn of(&self, part: LibraryPart) -> Option<&HashMap<String, Option<i64>>> {
         match part {
             LibraryPart::Tracks => Some(&self.tracks),
             LibraryPart::Albums => Some(&self.albums),
@@ -733,7 +767,6 @@ fn settle(
 /// the listener's own whatever its shape, so there is no second set to load and no
 /// `saved_playlists` on `MusicApi` to load it from.
 fn star(held: &mut Held, landed: Landed) -> bool {
-    held.starred.dates.take();
     match landed {
         Landed::Tracks(result) => hold("tracks", result, &mut held.starred.tracks),
         Landed::Albums(result) => hold("albums", result, &mut held.starred.albums),
@@ -755,10 +788,19 @@ fn hold<T>(what: &str, result: anyhow::Result<Vec<T>>, into: &mut Rows<T>) -> bo
     }
 }
 
-/// Maps each dated row with an id to its date.
-fn dated<'a>(rows: impl Iterator<Item = (Option<&'a str>, Option<i64>)>) -> HashMap<String, i64> {
-    rows.filter_map(|(id, at)| Some((id?.to_owned(), at?)))
-        .collect()
+/// Maps each row with an id to the day the listener favorited it, keeping the first row when an
+/// id repeats.
+fn dated_likes<'a>(
+    rows: impl Iterator<Item = (Option<&'a str>, Option<i64>)>,
+) -> HashMap<String, Option<i64>> {
+    let mut dates = HashMap::new();
+    for (id, at) in rows {
+        let Some(id) = id else {
+            continue;
+        };
+        dates.entry(id.to_owned()).or_insert(at);
+    }
+    dates
 }
 
 fn stamp() -> i64 {
@@ -1332,32 +1374,57 @@ pub struct Ready {
 
 /// One list a shelf holds. A snapshot write shares it instead of copying every row, and a
 /// change made while such a write still holds the list copies it once first.
-pub struct Rows<T>(Arc<Vec<T>>);
+pub struct Rows<T> {
+    rows: Arc<Vec<T>>,
+    revision: u64,
+    id: u64,
+}
+
+/// Distinguishes one list from another, including a list that replaced the same field.
+static NEXT_ROWS: AtomicU64 = AtomicU64::new(1);
 
 impl<T> Rows<T> {
     /// The rows as they stand, shared rather than copied.
     fn share(&self) -> Arc<Vec<T>> {
-        Arc::clone(&self.0)
+        Arc::clone(&self.rows)
+    }
+
+    /// When this list last changed, paired with the list's identity so a replaced list never
+    /// reads as the same one.
+    fn stamp(&self) -> RowStamp {
+        RowStamp {
+            id: self.id,
+            revision: self.revision,
+        }
     }
 
     /// Empties the list. Rows a snapshot write still holds are left to it rather than copied.
     fn clear(&mut self) {
-        match Arc::get_mut(&mut self.0) {
+        self.revision = self.revision.wrapping_add(1);
+        match Arc::get_mut(&mut self.rows) {
             Some(rows) => rows.clear(),
-            None => self.0 = Arc::default(),
+            None => self.rows = Arc::default(),
         }
     }
 }
 
 impl<T> Default for Rows<T> {
     fn default() -> Self {
-        Self(Arc::default())
+        Self {
+            rows: Arc::default(),
+            revision: 0,
+            id: NEXT_ROWS.fetch_add(1, Ordering::Relaxed),
+        }
     }
 }
 
 impl<T> From<Vec<T>> for Rows<T> {
     fn from(rows: Vec<T>) -> Self {
-        Self(Arc::new(rows))
+        Self {
+            rows: Arc::new(rows),
+            revision: 0,
+            id: NEXT_ROWS.fetch_add(1, Ordering::Relaxed),
+        }
     }
 }
 
@@ -1365,13 +1432,14 @@ impl<T> Deref for Rows<T> {
     type Target = Vec<T>;
 
     fn deref(&self) -> &Vec<T> {
-        &self.0
+        &self.rows
     }
 }
 
 impl<T: Clone> DerefMut for Rows<T> {
     fn deref_mut(&mut self) -> &mut Vec<T> {
-        Arc::make_mut(&mut self.0)
+        self.revision = self.revision.wrapping_add(1);
+        Arc::make_mut(&mut self.rows)
     }
 }
 
@@ -1687,7 +1755,6 @@ impl Library {
                     tracks: starred_tracks.into(),
                     albums: starred_albums.into(),
                     artists: starred_artists.into(),
-                    dates: OnceCell::new(),
                 };
                 held.state = LibraryState::Ready(Ready {
                     tracks: tracks.into(),
@@ -1905,7 +1972,8 @@ impl Library {
         if !held.shape.is_catalog() {
             return None;
         }
-        held.starred.dates().of(part)?.get(id).copied()
+        let likes = held.likes()?;
+        *likes.of(part)?.get(id)?
     }
 
     /// Whether a catalog shelf knows the day any favorite of `part` was made, so a Date liked
@@ -1914,11 +1982,11 @@ impl Library {
         [Shelf::Streaming, Shelf::Local].into_iter().any(|shelf| {
             let held = self.held(shelf);
             held.shape.is_catalog()
-                && held
-                    .starred
-                    .dates()
-                    .of(part)
-                    .is_some_and(|by_id| !by_id.is_empty())
+                && held.likes().is_some_and(|likes| {
+                    likes
+                        .of(part)
+                        .is_some_and(|dates| dates.values().any(Option::is_some))
+                })
         })
     }
 
@@ -1979,7 +2047,6 @@ impl Library {
                     .retain(|track| !track.id.as_ref().is_some_and(|id| ids.contains(id)));
                 removed |= ready.tracks.len() != before;
             }
-            held.starred.dates.take();
             let before = held.starred.tracks.len();
             held.starred
                 .tracks
@@ -2026,20 +2093,14 @@ impl Library {
     /// When the listener favorited the track `id`, on whichever kind of shelf it is kept.
     /// `None` for a track that is no favorite and for one whose day the provider does not tell.
     pub fn track_saved_at(&self, id: &str) -> Option<i64> {
-        self.favorites(id)?
-            .tracks
-            .iter()
-            .find(|track| track.id.as_deref() == Some(id))?
-            .added_at
+        let held = self.held(Shelf::of(id));
+        *held.likes()?.tracks.get(id)?
     }
 
     pub fn saved(&self, track_id: &str) -> bool {
-        self.favorites(track_id).is_some_and(|favorites| {
-            favorites
-                .tracks
-                .iter()
-                .any(|track| track.id.as_deref() == Some(track_id))
-        })
+        self.held(Shelf::of(track_id))
+            .likes()
+            .is_some_and(|likes| likes.tracks.contains_key(track_id))
     }
 
     fn favorites(&self, id: &str) -> Option<Favorites<'_>> {
@@ -2227,8 +2288,9 @@ impl Library {
     }
 
     pub fn saved_album(&self, album_id: &str) -> bool {
-        self.favorites(album_id)
-            .is_some_and(|favorites| favorites.albums.iter().any(|album| album.id == album_id))
+        self.held(Shelf::of(album_id))
+            .likes()
+            .is_some_and(|likes| likes.albums.contains_key(album_id))
     }
 
     pub fn pending_album(&self, album_id: &str) -> bool {
@@ -2262,12 +2324,9 @@ impl Library {
     }
 
     pub fn saved_artist(&self, artist_id: &str) -> bool {
-        self.favorites(artist_id).is_some_and(|favorites| {
-            favorites
-                .artists
-                .iter()
-                .any(|artist| artist.id == artist_id)
-        })
+        self.held(Shelf::of(artist_id))
+            .likes()
+            .is_some_and(|likes| likes.artists.contains_key(artist_id))
     }
 
     pub fn pending_artist(&self, artist_id: &str) -> bool {
