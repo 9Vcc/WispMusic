@@ -3534,13 +3534,15 @@ impl AppSettings {
         }));
     }
 
+    /// Records the window frame and debounces its write without waking observers, which do not
+    /// draw from it.
     fn keep_frame(&mut self, window: &Window, cx: &mut Context<Self>) {
         let frame = Frame::of(window);
         if !frame.sane() || self.state.window == Some(frame) {
             return;
         }
         self.state.window = Some(frame);
-        self.schedule_state_save(cx);
+        self.save_state_quietly(cx);
     }
 
     /// Wakes observers and debounces a `settings.json` write.
