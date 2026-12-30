@@ -110,6 +110,10 @@ struct Held {
     /// Favorite membership and dates by id, built on first use from the lists that hold this
     /// shelf's favorites and rebuilt when any of those lists changes.
     likes: RefCell<Option<Likes>>,
+    /// Listed track rows by id, built on first use and rebuilt when the rows change.
+    track_lookup: RefCell<Option<TrackLookup>>,
+    /// Listed and starred albums by id, built on first use and rebuilt when either list changes.
+    album_lookup: RefCell<Option<AlbumLookup>>,
     /// The favorite changes to tracks made while a load could still replace the favorites, in
     /// the order they were made: the track for a favorite, nothing for one taken back. Each
     /// track keeps only its latest change. The load puts them back over the rows it reads in
@@ -129,6 +133,8 @@ impl Held {
             stale: HashSet::new(),
             starred: Starred::default(),
             likes: RefCell::new(None),
+            track_lookup: RefCell::new(None),
+            album_lookup: RefCell::new(None),
             edits: Vec::new(),
             tasks: Vec::new(),
         }
@@ -257,6 +263,49 @@ impl Held {
             at: 0,
         }
     }
+
+    /// A listed track by id, from the lookup built for the current rows.
+    fn track(&self, id: &str) -> Option<&Track> {
+        let ready = self.ready()?;
+        let stamp = ready.tracks.stamp();
+        let row = {
+            let mut cached = self.track_lookup.borrow_mut();
+            if !cached.as_ref().is_some_and(|lookup| lookup.stamp == stamp) {
+                *cached = Some(TrackLookup::build(stamp, ready.tracks.iter()));
+            }
+            *cached
+                .as_ref()
+                .expect("the track lookup is built just above")
+                .rows
+                .get(id)?
+        };
+        ready.tracks.get(row)
+    }
+
+    /// A listed or starred album by id, preferring the listed row when both hold it.
+    fn album(&self, id: &str) -> Option<&Album> {
+        let listed = self.state.albums();
+        let starred = self.starred.albums.as_slice();
+        let stamp = AlbumStamp {
+            listed: self.ready().map(|ready| ready.albums.stamp()),
+            starred: self.starred.albums.stamp(),
+        };
+        let row = {
+            let mut cached = self.album_lookup.borrow_mut();
+            if !cached.as_ref().is_some_and(|lookup| lookup.stamp == stamp) {
+                *cached = Some(AlbumLookup::build(stamp, listed, starred));
+            }
+            *cached
+                .as_ref()
+                .expect("the album lookup is built just above")
+                .rows
+                .get(id)?
+        };
+        match row.checked_sub(listed.len()) {
+            Some(index) => starred.get(index),
+            None => listed.get(row),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -270,6 +319,47 @@ struct Starred {
 struct RowStamp {
     id: u64,
     revision: u64,
+}
+
+/// Listed track rows by id, with the stamp of the rows they were built from.
+struct TrackLookup {
+    stamp: RowStamp,
+    rows: HashMap<String, usize>,
+}
+
+impl TrackLookup {
+    fn build<'a>(stamp: RowStamp, tracks: impl Iterator<Item = &'a Track>) -> Self {
+        let mut rows = HashMap::new();
+        for (index, track) in tracks.enumerate() {
+            if let Some(id) = track.id.as_deref() {
+                rows.entry(id.to_owned()).or_insert(index);
+            }
+        }
+        Self { stamp, rows }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AlbumStamp {
+    listed: Option<RowStamp>,
+    starred: RowStamp,
+}
+
+/// Listed and starred album rows by id, with the stamps of the lists they were built from.
+/// Indices count the listed rows first and the starred rows after them.
+struct AlbumLookup {
+    stamp: AlbumStamp,
+    rows: HashMap<String, usize>,
+}
+
+impl AlbumLookup {
+    fn build(stamp: AlbumStamp, listed: &[Album], starred: &[Album]) -> Self {
+        let mut rows = HashMap::new();
+        for (index, album) in listed.iter().chain(starred).enumerate() {
+            rows.entry(album.id.clone()).or_insert(index);
+        }
+        Self { stamp, rows }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3063,10 +3153,8 @@ impl Library {
     /// favorite the shelf lists and no request is changing can leave.
     fn favorite(&self, track_id: &str) -> Option<Track> {
         let track = self
-            .state(Shelf::Streaming)
-            .tracks()
-            .iter()
-            .find(|track| track.id.as_deref() == Some(track_id))
+            .held(Shelf::Streaming)
+            .track(track_id)
             .filter(|_| self.saved(track_id) && !self.pending(track_id))
             .cloned();
         if track.is_none() {
@@ -3912,12 +4000,12 @@ impl Library {
 
     /// A listed album, from the shelf's pages or its favorites.
     pub fn album(&self, id: &str) -> Option<&Album> {
-        let held = self.held(Shelf::of(id));
-        held.state
-            .albums()
-            .iter()
-            .chain(held.starred.albums.iter())
-            .find(|album| album.id == id)
+        self.held(Shelf::of(id)).album(id)
+    }
+
+    /// A listed track, from the shelf's pages.
+    pub fn track(&self, id: &str) -> Option<&Track> {
+        self.held(Shelf::of(id)).track(id)
     }
 
     pub fn holds(&self, playlist_id: &str, track_id: &str) -> Option<bool> {
@@ -4739,6 +4827,20 @@ mod tests {
         }
     }
 
+    fn named(id: &str, name: &str) -> Track {
+        let mut track = credited(id, &[]);
+        track.name = name.to_owned();
+        track
+    }
+
+    fn album(id: &str, name: &str) -> Album {
+        Album {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            ..Default::default()
+        }
+    }
+
     fn saved(tracks: Vec<Track>) -> Held {
         let mut held = Held::empty(Shape::Saved);
         held.state = LibraryState::Ready(Ready {
@@ -4784,5 +4886,57 @@ mod tests {
         });
         held.starred.tracks = Rows::from(vec![credited("starred", &[Some("a")])]);
         assert_eq!(ids(&held, "a"), ["starred"]);
+    }
+
+    #[test]
+    fn track_lookup_prefers_the_first_listed_row_and_follows_changes() {
+        let mut held = saved(vec![
+            named("same", "first"),
+            named("other", "other"),
+            named("same", "second"),
+        ]);
+        assert_eq!(held.track("same").map(|track| track.name.as_str()), Some("first"));
+        assert_eq!(held.track("other").map(|track| track.name.as_str()), Some("other"));
+        assert!(held.track("missing").is_none());
+
+        held.ready_mut().unwrap().tracks.remove(0);
+        assert_eq!(held.track("same").map(|track| track.name.as_str()), Some("second"));
+        assert_eq!(held.track("other").map(|track| track.name.as_str()), Some("other"));
+
+        held.state = LibraryState::Ready(Ready {
+            tracks: Rows::from(vec![named("fresh", "fresh")]),
+            ..Default::default()
+        });
+        assert!(held.track("same").is_none());
+        assert!(held.track("fresh").is_some());
+
+        held.state = LibraryState::Empty;
+        assert!(held.track("fresh").is_none());
+    }
+
+    #[test]
+    fn album_lookup_checks_listed_then_starred_rows_and_follows_changes() {
+        let mut held = Held::empty(Shape::Catalog(Catalog::Fixed));
+        held.state = LibraryState::Ready(Ready {
+            albums: Rows::from(vec![album("both", "listed"), album("listed", "listed")]),
+            ..Default::default()
+        });
+        held.starred.albums =
+            Rows::from(vec![album("both", "starred"), album("starred", "starred")]);
+        assert_eq!(held.album("both").map(|album| album.name.as_str()), Some("listed"));
+        assert_eq!(held.album("listed").map(|album| album.name.as_str()), Some("listed"));
+        assert_eq!(held.album("starred").map(|album| album.name.as_str()), Some("starred"));
+        assert!(held.album("missing").is_none());
+
+        held.ready_mut().unwrap().albums.remove(0);
+        assert_eq!(held.album("both").map(|album| album.name.as_str()), Some("starred"));
+
+        held.starred.albums.push(album("later", "later"));
+        assert_eq!(held.album("later").map(|album| album.name.as_str()), Some("later"));
+
+        held.starred.albums.clear();
+        assert!(held.album("starred").is_none());
+        assert!(held.album("both").is_none());
+        assert_eq!(held.album("listed").map(|album| album.name.as_str()), Some("listed"));
     }
 }

@@ -1428,14 +1428,7 @@ fn media_kind(kind: PinKind) -> MediaKind {
 }
 
 fn saved_track(id: &str, cx: &App) -> Option<Track> {
-    Wisp::global(cx)
-        .library
-        .read(cx)
-        .state(Shelf::of(id))
-        .tracks()
-        .iter()
-        .find(|track| track.id.as_deref() == Some(id))
-        .cloned()
+    Wisp::global(cx).library.read(cx).track(id).cloned()
 }
 
 /// The Copy link item. The link is asked for on click, away from the drawing thread: a

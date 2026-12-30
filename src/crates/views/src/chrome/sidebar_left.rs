@@ -662,10 +662,7 @@ impl SidebarLeft {
             Wisp::global(cx)
                 .library
                 .read(cx)
-                .state(Shelf::of(&pin.id))
-                .tracks()
-                .iter()
-                .find(|track| track.id.as_deref() == Some(pin.id.as_str()))
+                .track(&pin.id)
                 .cloned()
                 // [wisp] 曲库没有缓存这首歌时也要播原曲：从固定条目本身构造。
                 // 之前回退 toggle_origin 会被 From<&Pin> 映射成电台，放不相干的歌。
@@ -827,7 +824,6 @@ impl SidebarLeft {
         let shelf = Shelf::of(clicked);
         let pins = self.pins.read(cx).entries(cx);
         let library = self.library.read(cx);
-        let known = library.state(shelf).tracks();
         let mut tracks = Vec::new();
         let mut at = 0;
         for pin in pins
@@ -837,9 +833,8 @@ impl SidebarLeft {
             if pin.id == clicked {
                 at = tracks.len();
             }
-            let track = known
-                .iter()
-                .find(|track| track.id.as_deref() == Some(pin.id.as_str()))
+            let track = library
+                .track(&pin.id)
                 .cloned()
                 .unwrap_or_else(|| music::Track {
                     id: Some(pin.id.clone()),
