@@ -1,5 +1,7 @@
+use std::collections::hash_map::DefaultHasher;
 use std::env;
 use std::fs;
+use std::hash::Hasher as _;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
@@ -40,16 +42,27 @@ fn fonts() {
     for item in embed::folder(&assets, "ttf") {
         let bytes = fs::read(&item.file)
             .unwrap_or_else(|error| panic!("cannot read {}: {error}", item.file.display()));
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
-        encoder
-            .write_all(&bytes)
-            .unwrap_or_else(|error| panic!("cannot compress {}: {error}", item.file.display()));
         let compressed = out_dir.join(format!("{}.gz", item.name));
-        fs::write(
-            &compressed,
-            encoder.finish().expect("cannot finish the font stream"),
-        )
-        .expect("cannot write a compressed font");
+        let stamp_file = out_dir.join(format!("{}.stamp", item.name));
+        // The script reruns when HEAD moves as well as when the fonts change; keep the compressed
+        // copy while its source bytes still hash the same so best compression is not paid again.
+        let mut hasher = DefaultHasher::new();
+        hasher.write(&bytes);
+        let stamp = format!("{:016x}:{}", hasher.finish(), bytes.len());
+        let fresh = compressed.exists()
+            && fs::read_to_string(&stamp_file).ok().as_deref() == Some(stamp.as_str());
+        if !fresh {
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+            encoder
+                .write_all(&bytes)
+                .unwrap_or_else(|error| panic!("cannot compress {}: {error}", item.file.display()));
+            fs::write(
+                &compressed,
+                encoder.finish().expect("cannot finish the font stream"),
+            )
+            .expect("cannot write a compressed font");
+            fs::write(&stamp_file, stamp).expect("cannot write the font stamp");
+        }
         let path = compressed.to_str().expect("a utf-8 output path");
         rows.push_str(&format!(
             "    (\"fonts/{}.ttf\", include_bytes!({path:?}).as_slice()),\n",
