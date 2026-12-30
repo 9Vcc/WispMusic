@@ -12,11 +12,12 @@ pub use self::equalizer::equalizer_profile_label;
 pub use self::themes::{ThemeFamily, ThemeOffer, ThemeVariant};
 pub(crate) use self::themes::{is_own_link, read_link as read_theme_link};
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -42,7 +43,7 @@ use crate::equalizer::DeviceRule;
 use crate::pins::PinSort;
 use crate::queue::{Resume, gap_target};
 use crate::updates::Channel;
-use crate::{Hit, Outcome, Repeat, Toasts, Wisp};
+use crate::{Hit, Io, Outcome, Repeat, Toasts, Wisp};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -867,6 +868,83 @@ enum SettingsSave {
     Retry(String),
 }
 
+/// One `settings.json` write as snapshotted on the entity thread.
+struct SaveJob {
+    revision: u64,
+    writable: bool,
+    path: PathBuf,
+    values: Values,
+    disk: Option<Vec<u8>>,
+    epoch: u64,
+    current_epoch: Arc<AtomicU64>,
+}
+
+/// What a blocking `settings.json` write reports back to the entity thread.
+enum SaveOutcome {
+    /// Nothing was written, and no retry can change that.
+    Complete,
+    /// `settings.json` now holds these bytes.
+    Saved(Vec<u8>),
+    /// Another program changed the file since it was last read or written.
+    Conflict { overwrites: bool },
+    /// A transient failure worth retrying.
+    Retry(String),
+    /// Another program's reload superseded this write while it ran.
+    Canceled,
+}
+
+impl SaveJob {
+    fn run(self) -> SaveOutcome {
+        if !self.writable {
+            return SaveOutcome::Complete;
+        }
+        if self.current_epoch.load(Ordering::Acquire) != self.epoch {
+            return SaveOutcome::Canceled;
+        }
+        let Some(parent) = self.path.parent() else {
+            return SaveOutcome::Complete;
+        };
+        if let Err(error) = fs::create_dir_all(parent) {
+            log::error!("settings: cannot create {}: {error}", parent.display());
+            return SaveOutcome::Retry(error.to_string());
+        }
+
+        let bytes = match serde_json::to_vec_pretty(&self.values) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                log::error!("settings: cannot serialize values: {error}");
+                return SaveOutcome::Complete;
+            }
+        };
+        let current = match fs::read(&self.path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                log::warn!("settings: cannot read {}: {error}", self.path.display());
+                return SaveOutcome::Retry(error.to_string());
+            }
+        };
+        if current != self.disk {
+            log::warn!(
+                "settings: not saving {}, file changed on disk",
+                self.path.display()
+            );
+            let overwrites = current
+                .as_deref()
+                .is_some_and(|current| overrides(current, &bytes));
+            return SaveOutcome::Conflict { overwrites };
+        }
+        if self.current_epoch.load(Ordering::Acquire) != self.epoch {
+            return SaveOutcome::Canceled;
+        }
+        if let Err(error) = save_settings(&self.path, &bytes, current.as_deref()) {
+            log::error!("settings: cannot write {}: {error:#}", self.path.display());
+            return SaveOutcome::Retry(format!("{error:#}"));
+        }
+        SaveOutcome::Saved(bytes)
+    }
+}
+
 impl Default for Values {
     fn default() -> Self {
         Self {
@@ -1132,23 +1210,27 @@ impl StateValues {
 /// The `runtime` row of the `app_state` table: one JSON blob, replaced whole on every save.
 /// Every call goes through one kept connection, because playback saves every few seconds and
 /// opening the database again parses its whole schema each time.
+#[derive(Clone)]
 struct StateStore {
     database: Database,
-    connection: RefCell<Option<rusqlite::Connection>>,
+    connection: Arc<Mutex<Option<rusqlite::Connection>>>,
 }
 
 impl StateStore {
     fn new(database: Database) -> Self {
         Self {
             database,
-            connection: RefCell::new(None),
+            connection: Arc::new(Mutex::new(None)),
         }
     }
 
     /// Runs `work` on the kept connection, opening one when there is none. A failure drops the
     /// connection, so the next call starts from a fresh one.
     fn with<T>(&self, work: impl FnOnce(&rusqlite::Connection) -> Result<T>) -> Result<T> {
-        let mut kept = self.connection.borrow_mut();
+        let mut kept = self
+            .connection
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let connection = match kept.take() {
             Some(connection) => connection,
             None => self.database.open()?,
@@ -1260,7 +1342,16 @@ pub struct AppSettings {
     system_accent_colour: Option<Hsla>,
     store: StateStore,
     save: Option<Task<()>>,
+    save_running: bool,
+    save_revision: u64,
+    saved_revision: u64,
+    /// Bumped when another program's settings replace ours, so an in-flight save discards its
+    /// result instead of overwriting them.
+    save_epoch: Arc<AtomicU64>,
     save_state: Option<Task<()>>,
+    save_state_running: bool,
+    state_revision: u64,
+    saved_state_revision: u64,
     watch: Option<Subscription>,
     writable: bool,
     /// What `settings.json` held when it was last read or written, so the watcher can tell our
@@ -1333,7 +1424,14 @@ impl AppSettings {
             system_accent_colour: None,
             store,
             save: None,
+            save_running: false,
+            save_revision: 0,
+            saved_revision: 0,
+            save_epoch: Arc::new(AtomicU64::new(0)),
             save_state: None,
+            save_state_running: false,
+            state_revision: 0,
+            saved_state_revision: 0,
             watch: None,
             writable,
             disk,
@@ -3451,24 +3549,154 @@ impl AppSettings {
         self.save_quietly(cx);
     }
 
-    /// Debounces a `settings.json` write. Replacing the task restarts the delay.
+    /// Marks the values dirty and starts the saver if it is not already running. A write that
+    /// has begun keeps running; later changes are picked up once they hold still for
+    /// `SAVE_DELAY`, so a slider drag still lands as one write.
     fn save_quietly(&mut self, cx: &mut Context<Self>) {
+        self.save_revision = self.save_revision.wrapping_add(1);
+        if self.save_running {
+            return;
+        }
+        self.save_running = true;
+        let io = Io::global(cx);
         self.save = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SAVE_DELAY).await;
-            for attempt in 0..=SAVE_RETRIES {
-                let Ok(result) = this.update(cx, |this, cx| this.save_now(cx)) else {
-                    break;
+            'run: loop {
+                let Some(mut revision) = this
+                    .update(cx, |this, _| this.pending_save())
+                    .ok()
+                    .flatten()
+                else {
+                    match this.update(cx, |this, _| this.finish_save()) {
+                        Ok(true) => break 'run,
+                        Ok(false) => continue 'run,
+                        Err(_) => return,
+                    }
                 };
-                let SettingsSave::Retry(error) = result else {
-                    break;
-                };
-                if attempt == SAVE_RETRIES {
-                    this.update(cx, |this, cx| this.give_up(error, cx)).ok();
-                    break;
+                loop {
+                    cx.background_executor().timer(SAVE_DELAY).await;
+                    match this.update(cx, |this, _| this.pending_save()) {
+                        Ok(Some(now)) if now == revision => break,
+                        Ok(Some(now)) => revision = now,
+                        Ok(None) => continue 'run,
+                        Err(_) => return,
+                    }
                 }
-                cx.background_executor().timer(SAVE_RETRY_DELAY).await;
+
+                let mut attempt = 0;
+                loop {
+                    let Some(job) = this.update(cx, |this, _| this.save_job()).ok().flatten()
+                    else {
+                        continue 'run;
+                    };
+                    let (revision, epoch) = (job.revision, job.epoch);
+                    let outcome = match io.spawn_blocking(move || job.run()).await {
+                        Ok(outcome) => outcome,
+                        Err(error) => {
+                            log::error!("settings: save task failed: {error:#}");
+                            SaveOutcome::Retry(error.to_string())
+                        }
+                    };
+                    match this
+                        .update(cx, |this, cx| {
+                            this.apply_save(revision, epoch, outcome, cx)
+                        }) {
+                        Ok(SettingsSave::Complete) => continue 'run,
+                        Ok(SettingsSave::Retry(error)) => {
+                            if attempt == SAVE_RETRIES {
+                                this.update(cx, |this, cx| {
+                                    this.give_up(error, cx);
+                                    this.discard_save(revision);
+                                })
+                                .ok();
+                                continue 'run;
+                            }
+                            attempt += 1;
+                            cx.background_executor().timer(SAVE_RETRY_DELAY).await;
+                            // Restart the debounce when newer values arrive while waiting.
+                            let newer = this
+                                .update(cx, |this, _| {
+                                    this.save_revision > revision && this.pending_save().is_some()
+                                })
+                                .unwrap_or(false);
+                            if newer {
+                                continue 'run;
+                            }
+                        }
+                        Err(_) => return,
+                    }
+                }
             }
         }));
+    }
+
+    fn pending_save(&self) -> Option<u64> {
+        (self.save_revision > self.saved_revision).then_some(self.save_revision)
+    }
+
+    fn save_job(&self) -> Option<SaveJob> {
+        let revision = self.pending_save()?;
+        let epoch = self.save_epoch.load(Ordering::Acquire);
+        Some(SaveJob {
+            revision,
+            writable: self.writable,
+            path: self.path.clone(),
+            values: self.values.clone(),
+            disk: self.disk.clone(),
+            epoch,
+            current_epoch: self.save_epoch.clone(),
+        })
+    }
+
+    fn apply_save(
+        &mut self,
+        revision: u64,
+        epoch: u64,
+        outcome: SaveOutcome,
+        cx: &mut App,
+    ) -> SettingsSave {
+        if self.save_epoch.load(Ordering::Acquire) != epoch {
+            return SettingsSave::Complete;
+        }
+        match outcome {
+            SaveOutcome::Saved(bytes) => {
+                self.disk = Some(bytes);
+                self.failing = false;
+                self.saved_revision = self.saved_revision.max(revision);
+                SettingsSave::Complete
+            }
+            SaveOutcome::Complete | SaveOutcome::Canceled => {
+                self.saved_revision = self.saved_revision.max(revision);
+                SettingsSave::Complete
+            }
+            SaveOutcome::Conflict { overwrites } => {
+                if overwrites {
+                    Toasts::show(Outcome::Warning, "toast-settings-overwritten", cx);
+                }
+                self.saved_revision = self.saved_revision.max(revision);
+                SettingsSave::Complete
+            }
+            SaveOutcome::Retry(error) => SettingsSave::Retry(error),
+        }
+    }
+
+    fn discard_save(&mut self, revision: u64) {
+        self.saved_revision = self.saved_revision.max(revision);
+    }
+
+    /// Clears the saver once no unsaved revision is left. Returns `false` when a change raced
+    /// in, so the saver loop keeps going instead of dropping it.
+    fn finish_save(&mut self) -> bool {
+        if self.pending_save().is_some() {
+            return false;
+        }
+        self.save_running = false;
+        true
+    }
+
+    /// Drops any pending save and makes an in-flight write discard its result.
+    fn cancel_save(&mut self) {
+        self.saved_revision = self.save_revision;
+        self.save_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Wakes observers and debounces a `state.sqlite` write.
@@ -3477,18 +3705,72 @@ impl AppSettings {
         self.save_state_quietly(cx);
     }
 
-    /// Debounces a `state.sqlite` write without waking settings observers.
+    /// Marks runtime state dirty and starts the saver if it is not already running. The write
+    /// itself blocks on the shared Tokio runtime, never the UI thread.
     fn save_state_quietly(&mut self, cx: &mut Context<Self>) {
+        self.state_revision = self.state_revision.wrapping_add(1);
+        if self.save_state_running {
+            return;
+        }
+        self.save_state_running = true;
+        let store = self.store.clone();
+        let io = Io::global(cx);
         self.save_state = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SAVE_DELAY).await;
-            this.update(cx, |this, _| this.save_state_now()).ok();
+            'run: loop {
+                let Some(mut revision) = this
+                    .update(cx, |this, _| this.pending_state_save())
+                    .ok()
+                    .flatten()
+                else {
+                    match this.update(cx, |this, _| this.finish_state_save()) {
+                        Ok(true) => break 'run,
+                        Ok(false) => continue 'run,
+                        Err(_) => return,
+                    }
+                };
+                loop {
+                    cx.background_executor().timer(SAVE_DELAY).await;
+                    match this.update(cx, |this, _| this.pending_state_save()) {
+                        Ok(Some(now)) if now == revision => break,
+                        Ok(Some(now)) => revision = now,
+                        Ok(None) => continue 'run,
+                        Err(_) => return,
+                    }
+                }
+                let Some((state, revision)) = this
+                    .update(cx, |this, _| {
+                        this.pending_state_save()
+                            .map(|revision| (this.state.clone(), revision))
+                    })
+                    .ok()
+                    .flatten()
+                else {
+                    continue 'run;
+                };
+                let store = store.clone();
+                match io.spawn_blocking(move || store.save(&state)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => log::error!("settings: cannot save app state: {error:#}"),
+                    Err(error) => log::error!("settings: app state save task failed: {error:#}"),
+                }
+                this.update(cx, |this, _| {
+                    this.saved_state_revision = this.saved_state_revision.max(revision);
+                })
+                .ok();
+            }
         }));
     }
 
-    fn save_state_now(&self) {
-        if let Err(error) = self.store.save(&self.state) {
-            log::error!("settings: cannot save app state: {error:#}");
+    fn pending_state_save(&self) -> Option<u64> {
+        (self.state_revision > self.saved_state_revision).then_some(self.state_revision)
+    }
+
+    fn finish_state_save(&mut self) -> bool {
+        if self.pending_state_save().is_some() {
+            return false;
         }
+        self.save_state_running = false;
+        true
     }
 
     /// Tells the user that `settings.json` could not be written, once per run of failed saves.
@@ -3503,57 +3785,6 @@ impl AppSettings {
             error,
             cx,
         );
-    }
-
-    /// Writes `settings.json` now, or logs why it cannot. A save skipped because another
-    /// program changed the file warns the user when the reload that follows drops their change.
-    fn save_now(&mut self, cx: &mut App) -> SettingsSave {
-        if !self.writable {
-            return SettingsSave::Complete;
-        }
-        let Some(parent) = self.path.parent() else {
-            return SettingsSave::Complete;
-        };
-        if let Err(error) = fs::create_dir_all(parent) {
-            log::error!("settings: cannot create {}: {error}", parent.display());
-            return SettingsSave::Retry(error.to_string());
-        }
-
-        let bytes = match serde_json::to_vec_pretty(&self.values) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                log::error!("settings: cannot serialize values: {error}");
-                return SettingsSave::Complete;
-            }
-        };
-        let current = match fs::read(&self.path) {
-            Ok(bytes) => Some(bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => {
-                log::warn!("settings: cannot read {}: {error}", self.path.display());
-                return SettingsSave::Retry(error.to_string());
-            }
-        };
-        if current != self.disk {
-            log::warn!(
-                "settings: not saving {}, file changed on disk",
-                self.path.display()
-            );
-            if current
-                .as_deref()
-                .is_some_and(|current| overrides(current, &bytes))
-            {
-                Toasts::show(Outcome::Warning, "toast-settings-overwritten", cx);
-            }
-            return SettingsSave::Complete;
-        }
-        if let Err(error) = save_settings(&self.path, &bytes, current.as_deref()) {
-            log::error!("settings: cannot write {}: {error:#}", self.path.display());
-            return SettingsSave::Retry(format!("{error:#}"));
-        }
-        self.disk = Some(bytes);
-        self.failing = false;
-        SettingsSave::Complete
     }
 
     /// Watches the config and themes folders for changes made by another program.
@@ -3724,7 +3955,7 @@ impl AppSettings {
                 self.writable = true;
                 self.broken = None;
                 if changed {
-                    self.save = None;
+                    self.cancel_save();
                 }
                 return SettingsReload::Unchanged;
             }
@@ -3751,7 +3982,7 @@ impl AppSettings {
                 let newly_broken = self.broken != Some(error.line());
                 self.writable = false;
                 self.broken = Some(error.line());
-                self.save = None;
+                self.cancel_save();
                 if newly_broken {
                     self.report_broken(cx);
                 }
@@ -3764,7 +3995,7 @@ impl AppSettings {
         self.disk = Some(bytes);
         self.writable = true;
         self.broken = None;
-        self.save = None;
+        self.cancel_save();
         self.push_globals(&previous, cx);
         SettingsReload::Changed
     }
