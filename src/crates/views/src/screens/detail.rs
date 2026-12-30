@@ -90,6 +90,24 @@ impl Tracks for DetailTracks {
             .capabilities_of(shelf)
             .playlist_arrival
     }
+
+    /// A provider that lists playlists in the order songs were added dates none of their rows,
+    /// so the loading page keeps no room for a Date added column it would drop on arrival.
+    fn dates_rows(&self, cx: &App) -> bool {
+        let detail = self.0.read(cx);
+        if detail.kind() != Some(Collection::Playlist) {
+            return true;
+        }
+        let Some(id) = detail.id() else {
+            return true;
+        };
+        Wisp::global(cx)
+            .session
+            .read(cx)
+            .capabilities_of(Shelf::of(id))
+            .playlist_arrival
+            .is_none()
+    }
 }
 
 pub(crate) struct DetailView {
@@ -317,6 +335,15 @@ impl DetailView {
                 table.rebuild(cx);
             }
         });
+    }
+
+    /// Deals the Random sort a new order, so a refresh of the page reshuffles it.
+    pub(crate) fn reshuffle(&mut self, cx: &mut Context<Self>) {
+        self.table.update(cx, |table, _| {
+            table.delegate_mut().source_mut().reshuffle();
+        });
+        self.rebuild(cx);
+        cx.notify();
     }
 
     /// Rebuilds the rows with nothing picked, except the rows the listener just moved, which

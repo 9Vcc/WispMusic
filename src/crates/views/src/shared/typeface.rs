@@ -148,6 +148,36 @@ pub(crate) fn lyrics() -> Font {
     }
 }
 
+/// The font lyrics are set in: the bundled lyric face for [`SYSTEM_FONT`], otherwise the chosen
+/// family when it can be measured safely and the bundled face when it cannot.
+pub(crate) fn lyrics_font(chosen: &str, text_system: &TextSystem) -> Font {
+    if chosen == SYSTEM_FONT {
+        return lyrics();
+    }
+    let usable = {
+        static CHECKED: std::sync::Mutex<Option<(String, bool)>> = std::sync::Mutex::new(None);
+        let mut checked = CHECKED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match checked.as_ref() {
+            Some((name, usable)) if name == chosen => *usable,
+            _ => {
+                let usable = draws(text_system, chosen);
+                *checked = Some((chosen.to_owned(), usable));
+                usable
+            }
+        }
+    };
+    if !usable {
+        log::warn!("ui: lyrics font {chosen:?} cannot be measured, drawing in {LYRICS_FONT:?}");
+        return lyrics();
+    }
+    Font {
+        fallbacks: Some(scripts()),
+        ..font(SharedString::from(chosen.to_owned()))
+    }
+}
+
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::*;

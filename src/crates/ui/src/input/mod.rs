@@ -834,9 +834,11 @@ impl Input {
         self.erase(|text, _| text.len(), window, cx);
     }
 
+    /// Copies the selected text and says whether it did. A masked field never gives its text away,
+    /// so neither copying nor cutting takes anything from it.
     fn write_selection(&self, cx: &mut Context<Self>) -> bool {
         let range = clamp_range(&self.content, &self.selected_range);
-        if range.is_empty() {
+        if self.masked || range.is_empty() {
             return false;
         }
         cx.write_clipboard(

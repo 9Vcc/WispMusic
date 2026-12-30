@@ -180,6 +180,7 @@ trouble-failed-detail = 请稍后重试
 toast-playlist-reorder-unsupported = 该服务不允许 Wisp 调整歌单顺序
 toast-playlist-reorder-ruled = 该歌单按其规则排序，请在「智能规则」中修改
 toast-playlist-ruled = 该歌单通过规则自动挑选歌曲
+toast-playlist-not-yours = 你无法更改他人的歌单
 toast-track-moved = 已移动到 { $name }
 toast-session-invalidated = 你的 { $name } 会话已失效
 toast-sign-in = 登录

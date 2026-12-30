@@ -38,7 +38,6 @@ use crate::chrome::player_bar::PlayerBar;
 use crate::chrome::{Chrome, section_label};
 use crate::shared::menus::ItemMenu;
 use crate::shared::pins::Pinned as _;
-use crate::shared::typeface;
 use crate::shared::{effects, quiet};
 
 const QUEUE: &str = "queue";

@@ -14,6 +14,7 @@ use ui::{
     Popovers, Spin, Submit, text_width,
 };
 
+use crate::BuildBranch;
 use crate::chrome::SidebarRight;
 use i18n::t;
 use input::{Refresh, SEARCH_CONTEXT};
@@ -29,12 +30,6 @@ const SEARCH_MIN: Pixels = px(150.);
 const SEARCH_MAX: Pixels = px(340.);
 /// The rule between the current screen's controls and the account and sidebar segment.
 const SEGMENT_RULE: Pixels = px(1.);
-/// The branch a debug build was compiled from, as `build.rs` found it, or `None` when it found none.
-/// An empty `WISP_BRANCH` set for the build reaches rustc as it is, so it counts as none.
-const BRANCH: Option<&str> = match option_env!("WISP_BRANCH") {
-    Some(branch) if !branch.is_empty() => Some(branch),
-    _ => None,
-};
 
 /// Tells whether the page a refresh reloaded is still waiting for its data.
 pub(crate) type Busy = Box<dyn Fn(&App) -> bool>;
@@ -669,7 +664,7 @@ impl Render for TitleBar {
                     .gap_1()
                     .items_center()
                     .when(navigation, |this| this.child(self.history(window, cx)))
-                    .when(dev_badge_shown(), |this| this.child(dev_badge()))
+                    .when(dev_badge_shown(), |this| this.child(dev_badge(cx)))
                     .child(div().flex_1())
                     .map(|this| match (navigation, content) {
                         (true, Some(content)) => this.child(content).child(Self::segment_rule(cx)),
@@ -775,8 +770,8 @@ fn dev_badge_shown() -> bool {
 /// The tag a debug build carries in its title bar, so it is never mistaken for a release. It names
 /// the branch the build came from, or says "dev" when the build saw no branch. A long branch is cut
 /// off at the badge's edge, which gives way before the bar's other controls do.
-fn dev_badge() -> impl IntoElement {
-    let (label, text) = match BRANCH {
+fn dev_badge(cx: &App) -> impl IntoElement {
+    let (label, text) = match cx.try_global::<BuildBranch>().map(|branch| branch.0) {
         Some(branch) => (
             t!("app-dev-build-branch", branch = branch),
             SharedString::new_static(branch),

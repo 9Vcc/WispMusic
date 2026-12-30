@@ -13,8 +13,6 @@ use std::sync::{Arc, RwLock};
 use gpui::{App, AppContext as _};
 use usvg::fontdb::Database;
 
-use super::typeface::LYRICS_FONT;
-
 /// 内嵌的三张脸，按回退查找的先后排：歌词字体、界面字体、Hangul 子集。
 const BUNDLED: [&str; 3] = [
     "fonts/AlimamaDongFangDaKai-Regular.ttf",
@@ -231,9 +229,10 @@ fn gather_system(cx: &mut App) {
 }
 
 /// 一行文字的轮廓。缺字的回退由 usvg 自己到库里找，找不到就跳过这个字。
-pub(crate) fn outline(text: &str, size: f32, faces: &Faces) -> Outline {
+pub(crate) fn outline(text: &str, size: f32, family: &str, faces: &Faces) -> Outline {
+    let family = escape_xml(&format!("'{}'", css_family(family)));
     let svg = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\"><text x=\"0\" y=\"0\" font-family=\"'{LYRICS_FONT}'\" font-size=\"{size:.2}\" font-weight=\"400\" xml:space=\"preserve\">{}</text></svg>",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><text x=\"0\" y=\"0\" font-family=\"{family}\" font-size=\"{size:.2}\" font-weight=\"400\" xml:space=\"preserve\">{}</text></svg>",
         escape_xml(text)
     );
     let options = usvg::Options {
@@ -280,6 +279,25 @@ fn escape_xml(text: &str) -> String {
     escaped
 }
 
+/// Escapes a font family for a single-quoted CSS font-family string. XML escaping runs after
+/// this and turns any apostrophe back into a character the CSS parser sees as escaped.
+fn css_family(family: &str) -> String {
+    let mut escaped = String::with_capacity(family.len());
+    for character in family.chars() {
+        match character {
+            '\\' | '\'' => {
+                escaped.push('\\');
+                escaped.push(character);
+            }
+            '\u{0}'..='\u{1f}' | '\u{7f}' => {
+                escaped.push_str(&format!("\\{:x} ", character as u32));
+            }
+            _ => escaped.push(character),
+        }
+    }
+    escaped
+}
+
 /// 测试没有 AssetSource，字体直接从磁盘读。
 #[cfg(all(test, target_os = "windows"))]
 pub(crate) mod testing {
@@ -310,10 +328,11 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::faces;
     use super::*;
+    use crate::shared::typeface::LYRICS_FONT;
 
     #[test]
     fn a_line_of_cjk_lands_on_its_baseline_at_full_width() {
-        let outline = outline("你按照轮流发言", 42., &faces());
+        let outline = outline("你按照轮流发言", 42., LYRICS_FONT, &faces());
         assert!(!outline.is_empty());
         assert!((outline.width() - 290.).abs() < 4., "{:?}", outline.bounds);
         // 字身坐在基线之上，底下只留一点点。
@@ -333,23 +352,23 @@ mod tests {
     #[test]
     fn a_wider_size_stretches_the_same_line() {
         let faces = faces();
-        let small = outline("Hello world 123", 20., &faces);
-        let large = outline("Hello world 123", 40., &faces);
+        let small = outline("Hello world 123", 20., LYRICS_FONT, &faces);
+        let large = outline("Hello world 123", 40., LYRICS_FONT, &faces);
         assert!((large.width() / small.width() - 2.).abs() < 0.05);
     }
 
     #[test]
     fn nothing_in_and_nothing_out() {
         let faces = faces();
-        assert!(outline("", 42., &faces).is_empty());
-        assert!(outline("   ", 42., &faces).is_empty());
+        assert!(outline("", 42., LYRICS_FONT, &faces).is_empty());
+        assert!(outline("   ", 42., LYRICS_FONT, &faces).is_empty());
     }
 
     #[test]
     fn xml_specials_and_stray_controls_survive_shaping() {
         let faces = faces();
         for text in ["<&\">'", "a\u{0}b", "\u{1}"] {
-            let outline = outline(text, 42., &faces);
+            let outline = outline(text, 42., LYRICS_FONT, &faces);
             if !text.trim_matches(['\u{0}', '\u{1}']).is_empty() {
                 assert!(!outline.is_empty(), "{text:?}");
             }
@@ -358,7 +377,7 @@ mod tests {
 
     #[test]
     fn the_hangul_subset_answers_for_korean() {
-        let outline = outline("안녕하세요", 30., &faces());
+        let outline = outline("안녕하세요", 30., LYRICS_FONT, &faces());
         assert!(!outline.is_empty());
         assert!(outline.width() > 100.);
     }

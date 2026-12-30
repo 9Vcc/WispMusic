@@ -92,11 +92,12 @@ pub(in crate::screens::settings) fn preview(
     };
     let sizes = verse_sizes(false, settings.fullscreen_lyrics_scale(), &theme);
     let on = settings.lyrics_enabled();
+    let font = typeface::lyrics_font(settings.lyrics_font(), &cx.text_system());
     let sheet = div()
         .relative()
         .w_full()
         .h(height)
-        .font(typeface::lyrics())
+        .font(font)
         .bg(theme.background)
         .children(field)
         .child(lines(look, sizes, height, &theme))

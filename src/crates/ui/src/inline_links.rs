@@ -151,6 +151,12 @@ impl InlineLinks {
         self.handlers.pin = Some(Rc::new(pin));
         self
     }
+
+    /// Leaves a drag from a link to whatever holds the line, for a row that is itself dragged.
+    pub fn without_pin(mut self) -> Self {
+        self.handlers.pin = None;
+        self
+    }
 }
 
 impl Styled for InlineLinks {

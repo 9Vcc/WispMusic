@@ -81,6 +81,7 @@ impl Aside {
                         track.artists.clone(),
                         theme.muted_foreground,
                     )
+                    .without_pin()
                     .text_size(theme.text(Text::Small))
                     .map(|links| match current {
                         true => links.marquee(),
@@ -684,7 +685,7 @@ impl Aside {
                 s.stroke_lyrics(),
                 s.fan_lyrics(),
                 s.lyrics_blur_amount(),
-                font_key(s.font()),
+                font_key(s.lyrics_font()),
             )
         };
         let mut flags = 0u32;
@@ -767,6 +768,22 @@ impl Aside {
 impl Aside {
 /// Draws the sheet from scratch: the rows, the scroller and the credit under them.
 pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    let font = crate::shared::typeface::lyrics_font(
+        self.settings.read(cx).lyrics_font(),
+        &cx.text_system(),
+    );
+    // The sheet measures its words as it draws them, so the lyric font has to be the window's
+    // text style before any row is laid out.
+    let typed = StyleRefinement::default().font(font.clone()).text;
+    window.with_text_style(Some(typed), |window| self.build_sheet_with(font, window, cx))
+}
+
+fn build_sheet_with(
+    &mut self,
+    font: Font,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+) -> gpui::AnyElement {
         if self.tab == SideTab::Lyrics
             && self.settings.read(cx).stroke_lyrics()
             && self
@@ -779,6 +796,7 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                 .w_full()
                 .flex_1()
                 .min_h_0()
+                .font(font)
                 .child(self.stroke.clone())
                 .into_any_element();
         }
@@ -792,6 +810,7 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                 .w_full()
                 .flex_1()
                 .min_h_0()
+                .font(font)
                 .child(self.fan.clone())
                 .into_any_element();
         }
@@ -1069,7 +1088,7 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
         if rewrapped {
             self.lyrics_wrap_width = Some(wrap_width);
             self.lyrics_wrap_size = Some(wrap_size);
-            self.lyrics_wrap_font = Some(wrap_font);
+            self.lyrics_wrap_font = Some(wrap_font.clone());
             self.forget_measurements();
             self.reflowed = true;
             // The hold keeps the followed line where it stood while the rows take their new
@@ -1088,7 +1107,7 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
             scripts: romanization_scripts,
             rem: window.rem_size(),
             scale: window.scale_factor(),
-            font: font_key(self.settings.read(cx).font()),
+            font: font_key(&wrap_font.family),
         };
         let laid = self.laid.replace(false);
         let measured = laid && self.sheet_layout == Some(layout);
@@ -1327,7 +1346,10 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.seek_verse(notes_row, instrumental_start, cx);
-                                    }));
+                                    }))
+                                    .when(notes_touch.waking, |this| {
+                                        this.child(Self::unlit(Warm::Break(index), cx))
+                                    });
                                 // The gap below the row closes with it, here on the scroller's own
                                 // child where the column lays it out.
                                 placed.push(
@@ -1666,7 +1688,7 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
         let hold = !self.pinned || kept.is_some();
 
         let sheet = Scroller::new("lyrics", &self.verse_bar)
-            .font(typeface::lyrics())
+            .font(font)
             .hold_while(hold)
             .keep(kept)
             .keys(body.keys)
@@ -1923,7 +1945,10 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.seek_verse(row, seek, cx);
             }))
-            .child(content);
+            .child(content)
+            .when(look.touch.waking, |this| {
+                this.child(Self::unlit(Warm::Verse(index), cx))
+            });
 
         let softness = look.softness;
         let distance_scale = match (self.settings.read(cx).distance_scale_lyrics(), softness > 0.) {
@@ -1944,6 +1969,28 @@ pub(super) fn build_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>
                     _ => this,
                 }
             })
+    }
+
+    /// An empty element over a highlighted row that clears the highlight when the pointer is not
+    /// over the row. A row whose element was created again, as when fullscreen reopens or a sung
+    /// row leaves its own view, has no hover state of its own and never reports the pointer leaving.
+    fn unlit(spot: Warm, cx: &mut Context<Self>) -> impl IntoElement {
+        let sheet = cx.entity().downgrade();
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+            move |_, hitbox, window, cx| {
+                if hitbox.is_hovered(window) {
+                    return;
+                }
+                window.defer(cx, move |_, cx| {
+                    sheet
+                        .update(cx, |sheet, cx| sheet.set_hovered(spot, false, cx))
+                        .ok();
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
     }
 
     /// An empty element that marks the sheet as laid out once the frame it renders in has been.

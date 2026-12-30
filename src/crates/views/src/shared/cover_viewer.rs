@@ -73,6 +73,9 @@ struct Open {
     /// eases its corners from round.
     round: bool,
     full: Option<SharedString>,
+    /// Whether the cover's address can be handed to someone else. The address of a server of the
+    /// listener's own signs whoever has it in to their account.
+    public: bool,
     /// When the large cover and the original were first decoded at the viewer's size, which
     /// starts each one fading in over the copy below it.
     large_at: Option<Instant>,
@@ -242,6 +245,7 @@ impl CoverViewer {
             Some(id) if is_local_id(id) => session.local_client(),
             _ => session.client(),
         };
+        let public = session.public_art();
         let full = client
             .and_then(|client| client.cover_original(&large))
             .filter(|full| full != &large)
@@ -256,6 +260,7 @@ impl CoverViewer {
             large,
             round,
             full,
+            public,
             large_at: None,
             full_at: None,
             zoom: 1.,
@@ -555,7 +560,9 @@ impl Render for CoverViewer {
         let large = open.large.clone();
         let full = open.full.clone();
         // The best copy's web address, for the copy button. A local cover has none to share.
-        let address = Some(full.as_ref().unwrap_or(&large).to_string())
+        let address = open
+            .public
+            .then(|| full.as_ref().unwrap_or(&large).to_string())
             .filter(|url| url.starts_with("http://") || url.starts_with("https://"));
         let large_in = fade_in(
             &mut open.large_at,

@@ -153,6 +153,7 @@ search-saved =
 song-eyebrow = Song
 song-view-album = View album
 song-on-album = On { $album }
+song-show-full-album = Show full album
 song-yours = Yours
 song-yours-plays = { $count ->
     [one] Played once

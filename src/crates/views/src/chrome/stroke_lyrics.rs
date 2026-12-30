@@ -1028,6 +1028,8 @@ impl Render for StrokeLyrics {
             window.request_animation_frame();
         }
         let theme = *cx.theme();
+        let fallback_font =
+            typeface::lyrics_font(self.settings.read(cx).lyrics_font(), &cx.text_system());
         let stage = self.stage.clone();
         let stage_height = Rc::new(Cell::new(self.stage_height));
         let mut stage_view = div().relative().size_full();
@@ -1077,7 +1079,7 @@ impl Render for StrokeLyrics {
                             .opacity(fallback_alpha)
                             .text_size(cell * 0.9)
                             .text_color(color)
-                            .font(typeface::lyrics())
+                            .font(fallback_font.clone())
                             .child(SharedString::from(char.timing.text.to_string()))
                             .into_any_element(),
                     };

@@ -14,8 +14,10 @@ use ui::{ActiveTheme as _, Button, Tails as _, Text, clock, tabular};
 
 use crate::shared::track_card::{ContextHandler, StartHandler, TrackCard};
 
-/// How many songs the list shows at most. A longer album shows this many around the open song,
-/// which stands in their middle unless it is near either end.
+/// The longest album the list shows whole.
+const WHOLE: usize = 14;
+/// How many songs of a longer album the list shows around the open one, which stands in their
+/// middle unless it is near either end.
 const SHOWN: usize = 9;
 
 /// The songs of an album around one of them, which is marked, under a heading that opens the
@@ -75,8 +77,10 @@ impl RenderOnce for Place {
                 });
             })
         };
-        let album = self.album;
-        let rows = shown(self.at, self.tracks.len()).map(|place| {
+        let full = Destination::Album(self.album.clone().into());
+        let shown = shown(self.at, self.tracks.len());
+        let cut = shown.len() < self.tracks.len();
+        let rows = shown.map(|place| {
             let track = &self.tracks[place];
             let number = match track.track_number {
                 0 => place + 1,
@@ -149,18 +153,32 @@ impl RenderOnce for Place {
                             .small()
                             .icon("icons/external-link.svg")
                             .label(t!("song-view-album"))
-                            .on_click(move |_, _, cx| {
-                                router::navigate(Destination::Album(album.clone().into()), cx)
+                            .on_click({
+                                let full = full.clone();
+                                move |_, _, cx| router::navigate(full.clone(), cx)
                             }),
                     ),
             )
             .child(div().flex().flex_col().gap_1().mx(-pad).children(rows))
+            .when(cut, |this| {
+                // as wide as the rows, with its label under the heading
+                let button = Button::new("song-place-album")
+                    .label(t!("song-show-full-album"))
+                    .trailing("icons/chevron-right.svg")
+                    .small()
+                    .ghost()
+                    .row()
+                    .px(pad)
+                    .on_click(move |_, _, cx| router::navigate(full.clone(), cx));
+                this.child(div().mx(-pad).pt_2().child(button))
+            })
     }
 }
 
-/// Which of `count` songs the list shows around the one at `at`.
+/// Which of `count` songs the list shows for the one at `at`: all of them up to [`WHOLE`], else the
+/// [`SHOWN`] around it.
 fn shown(at: usize, count: usize) -> Range<usize> {
-    if count <= SHOWN {
+    if count <= WHOLE {
         return 0..count;
     }
     let start = at.saturating_sub(SHOWN / 2).min(count - SHOWN);
@@ -169,11 +187,11 @@ fn shown(at: usize, count: usize) -> Range<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SHOWN, shown};
+    use super::{SHOWN, WHOLE, shown};
 
     #[test]
     fn a_short_album_shows_whole() {
-        assert_eq!(shown(3, SHOWN), 0..SHOWN);
+        assert_eq!(shown(5, WHOLE), 0..WHOLE);
         assert_eq!(shown(0, 1), 0..1);
     }
 

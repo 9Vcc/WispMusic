@@ -18,7 +18,7 @@ use gpui::{
 use music::{Album, Arrival, ArtistRef, Track};
 use router::Destination;
 use state::{
-    Detail, History, Library, LibraryPart, Origin, Playback, Reorder, Shelf, Wisp,
+    Detail, History, Library, Origin, Playback, Reorder, Shelf, Wisp,
 };
 use ui::{
     Button, Cell, ColumnSpec, Menu, Metrics, Pending, Pin, Playing, ROW_GROUP, RowMoves, Scrollbar,
@@ -64,6 +64,11 @@ pub(crate) trait Tracks: 'static {
     /// that has dates or comes in some other order.
     fn arrival(&self, _cx: &App) -> Option<Arrival> {
         None
+    }
+
+    /// Whether rows of this list can carry a Date added at all, asked while it has no rows yet.
+    fn dates_rows(&self, _cx: &App) -> bool {
+        true
     }
 
     /// When a row was added, as the Date added column shows and sorts it. A list may leave out
@@ -503,12 +508,12 @@ impl TrackSource {
             .any(|track| !self.starred(track, cx) && self.kept(track, cx))
     }
 
-    /// The day the listener favorited a track, when a catalog shelf knows it.
+    /// The day the listener favorited a track, when the library knows it.
     fn liked_at(&self, track: &Track, cx: &App) -> Option<i64> {
         let (Some(library), Some(id)) = (&self.is_liked, track.id.as_deref()) else {
             return None;
         };
-        library.read(cx).liked_at(LibraryPart::Tracks, id)
+        library.read(cx).track_saved_at(id)
     }
 
     pub(crate) fn with_playlist(mut self, detail: Entity<Detail>) -> Self {
@@ -802,14 +807,12 @@ impl TableSource for TrackSource {
         if field == TrackField::Random {
             return false;
         }
-        if field == TrackField::LikedAt {
-            return self
-                .is_liked
-                .as_ref()
-                .is_some_and(|library| library.read(cx).dates_likes(LibraryPart::Tracks));
-        }
         if rows.is_empty() {
-            return true;
+            return match field {
+                TrackField::AddedAt => self.provider.dates_rows(cx),
+                TrackField::LikedAt => false,
+                _ => true,
+            };
         }
 
         let tracks = self.provider.tracks(cx);
@@ -819,6 +822,7 @@ impl TableSource for TrackSource {
             TrackField::Album => shown.any(|track| !track.album.is_empty()),
             TrackField::Genre => shown.any(|track| !track.tags.is_empty()),
             TrackField::AddedAt => shown.any(|track| self.provider.added_at(track, cx).is_some()),
+            TrackField::LikedAt => shown.any(|track| self.liked_at(track, cx).is_some()),
             TrackField::PlayedAt => shown.any(|track| track.added_at.is_some()),
             TrackField::AddedBy => shown.any(|track| track.added_by.is_some()),
             TrackField::Plays => shown.any(|track| track.playcount.is_some()),

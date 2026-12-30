@@ -34,3 +34,8 @@ use shells::fullscreen::FullscreenView;
 /// Shows or closes the mini player from outside the interface, for the tray and the
 /// second-instance hand-off, which both work on the main window instead.
 pub use shells::mini::{dismiss as dismiss_mini, reveal as reveal_mini};
+
+/// The binary supplies the debug badge's branch so a new checkout can reuse the compiled views.
+pub struct BuildBranch(pub &'static str);
+
+impl gpui::Global for BuildBranch {}

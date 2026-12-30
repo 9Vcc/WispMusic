@@ -114,6 +114,10 @@ fn main() -> ExitCode {
     app.on_reopen(show_window);
 
     app.run(move |cx: &mut App| {
+        #[cfg(debug_assertions)]
+        if let Some(branch) = option_env!("WISP_BRANCH").filter(|name| !name.is_empty()) {
+            cx.set_global(views::BuildBranch(branch));
+        }
         if let Err(error) = assets::Assets.load_fonts(cx) {
             log::error!("wisp: cannot load bundled fonts: {error:#}");
         }

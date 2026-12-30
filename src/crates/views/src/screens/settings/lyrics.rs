@@ -12,6 +12,7 @@ use ui::{
     drop_gap, drop_marker, grip, tabular,
 };
 
+use super::appearance::Typeface;
 use super::rows::{chip, drill};
 use super::{Group, SettingsView, Slot};
 
@@ -38,6 +39,7 @@ impl SettingsView {
                     Slot::Karaoke,
                     Slot::KaraokeCoverColor,
                     Slot::Romanized,
+                    Slot::LyricsFont,
                     Slot::PanelLyricsSize,
                     Slot::FullscreenLyricsSize,
                 ])
@@ -346,6 +348,11 @@ impl SettingsView {
         }));
 
         self.row(title, control.into_any_element())
+    }
+
+    pub(super) fn lyrics_font_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let picker = self.typeface_picker(Typeface::Lyrics, cx);
+        self.row(Typeface::Lyrics.title(), picker)
     }
 
     pub(super) fn panel_lyrics_size_row(&self, cx: &mut Context<Self>) -> AnyElement {

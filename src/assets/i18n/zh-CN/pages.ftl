@@ -120,6 +120,7 @@ search-saved =
 song-eyebrow = 歌曲
 song-view-album = 查看专辑
 song-on-album = 收录于 { $album }
+song-show-full-album = 显示完整专辑
 song-yours = 与你有关
 song-yours-plays = { $count ->
     [one] 播放过 1 次

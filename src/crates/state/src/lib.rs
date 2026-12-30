@@ -87,7 +87,7 @@ pub use scan::Scan;
 pub use scrobble::Scrobbling;
 pub use search::{AlbumHit, ArtistHit, Hit, Kind, PlaylistHit, Search, hit_name};
 pub use seeking::{Place, Scrub};
-pub use session::{Failure, ProviderInfo, Session, SessionEvent, SessionState};
+pub use session::{AccountRemoved, Failure, ProviderInfo, Session, SessionEvent, SessionState};
 pub use settings::{
     AppSettings, DESKTOP_LYRICS_FONT_MAX, DESKTOP_LYRICS_FONT_MIN, DESKTOP_LYRICS_STROKE_SCALE_MAX,
     DESKTOP_LYRICS_STROKE_SCALE_MIN, FAN_ANGLE_MAX, FAN_ANGLE_MIN, FAN_ARC_SCALE_MAX,

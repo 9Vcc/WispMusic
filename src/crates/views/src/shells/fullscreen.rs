@@ -2997,22 +2997,23 @@ impl Render for FullscreenView {
             true => theme.tint.map(|tint| theme.primary_of(tint)),
             false => None,
         };
-        // A panel must stay above the visualizer, so the spectrum is drawn before it in the row
-        // while the cover column keeps its controls above both. There it is anchored to the
-        // root's own place in the window, which no panel moves, so it stands where it stood
-        // behind. The canvas behind `root_bounds` has no insets of its own and
-        // starts inside the root's padding, so only its size is the root's and the corner
-        // comes from `root_origin`.
+        // The queue paints above the backdrop blur so its rows stay sharp. Over lyrics the
+        // visualizer sits between the sheet and the cover column, with the controls above it.
+        // Anchor it to the root so it stays in place as the panel moves. The canvas behind
+        // `root_bounds` starts inside the root's padding, so take only its size and use
+        // `root_origin` for the corner.
         let root = Bounds::new(self.root_origin.get(), self.root_bounds.get().size);
-        let over =
-            self.panel.is_some() && visualizer_presence > 0. && root.size.height > Pixels::ZERO;
+        let over = self.panel == Some(SideTab::Lyrics)
+            && visualizer_presence > 0.
+            && root.size.height > Pixels::ZERO;
         let colored = self.settings.read(cx).visualizer_colored();
         let mut spectrum: Vec<AnyElement> = Vec::new();
         // Painted before the spectrum and under the controls: the band still blurs the backdrop
-        // behind the transport, while the bars painted after it stay crisp. The band fades with
-        // the controls, so a hidden set takes it along, and with the spectrum, so it lasts for
-        // as long as bars still show under the controls.
-        let veiled = match narrow {
+        // behind the transport, while the bars painted after it stay crisp. The band follows
+        // the spectrum and stays at full strength with Lyrics or Queue open, or below
+        // `Room::Wide` where the title and cover stay in place. On the wide artwork screen it
+        // also follows the controls.
+        let veiled = match narrow || matches!(self.panel, Some(SideTab::Lyrics | SideTab::Queue)) {
             true => 1.,
             false => 1. - hide,
         };
@@ -3189,9 +3190,8 @@ impl Render for FullscreenView {
                 .top_0()
                 .left_0()
             })
+            .children(behind)
             // A panel the pill closed fades out where it stood while the cover takes the middle.
-            // It goes under the visualizer and its band, which blur and cover it as they did
-            // while it was open.
             .when_some(leaving.filter(|_| self.panel.is_none()), |this, left| {
                 let at = self.panel_bounds.get();
                 let origin = at.origin - self.root_origin.get();
@@ -3206,7 +3206,6 @@ impl Render for FullscreenView {
                         .child(self.aside.clone()),
                 )
             })
-            .children(behind)
             .child({
                 let column = staged.then(|| {
                     div()

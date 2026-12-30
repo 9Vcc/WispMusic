@@ -554,6 +554,9 @@ struct Values {
     language: String,
     #[serde(default = "system_font")]
     font: String,
+    /// The font lyrics are set in, or `auto` for the bundled lyric face.
+    #[serde(default = "system_font")]
+    lyrics_font: String,
     startup: String,
     /// [wisp] 首启是否播放应用标记动画。
     startup_animation: bool,
@@ -956,6 +959,7 @@ impl Default for Values {
             taskbar_progress: true,
             language: i18n::AUTO.to_owned(),
             font: system_font(),
+            lyrics_font: system_font(),
             startup: DEFAULT_STARTUP.to_owned(),
             startup_animation: true,
             launch_at_login: false,
@@ -1903,6 +1907,11 @@ impl AppSettings {
 
     pub fn font(&self) -> &str {
         &self.values.font
+    }
+
+    /// The font picked for the lyrics, or [`SYSTEM_FONT`] while they use the bundled lyric face.
+    pub fn lyrics_font(&self) -> &str {
+        &self.values.lyrics_font
     }
 
     pub fn provider(&self) -> &str {
@@ -2952,6 +2961,17 @@ impl AppSettings {
             return;
         }
         self.values.font = font;
+        cx.refresh_windows();
+        self.schedule_save(cx);
+    }
+
+    /// Sets the lyrics in `font`, or in the bundled lyric face when it is [`SYSTEM_FONT`].
+    pub fn set_lyrics_font(&mut self, font: impl Into<String>, cx: &mut Context<Self>) {
+        let font = font.into();
+        if self.values.lyrics_font == font {
+            return;
+        }
+        self.values.lyrics_font = font;
         cx.refresh_windows();
         self.schedule_save(cx);
     }

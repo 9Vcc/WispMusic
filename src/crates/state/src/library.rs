@@ -14,7 +14,7 @@ use music::{
 };
 use tokio::sync::{Semaphore, oneshot};
 
-use crate::session::folder_name;
+use crate::session::{AccountRemoved, folder_name};
 use crate::snapshot::{Kind, Remembered, Snapshots};
 use crate::{
     Io, Network, Outcome, Session, SessionEvent, SessionState, Target, Toast, Toasts, join, mosaic,
@@ -1471,6 +1471,11 @@ impl Library {
         cache: storage::Cache,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.subscribe(&session, |this, _, AccountRemoved(slug), _| {
+            let (snapshots, slug) = (this.snapshots.clone(), *slug);
+            drop(this.io.spawn_blocking(move || snapshots.forget(slug)));
+        })
+        .detach();
         cx.subscribe(&session, |this, session, event, cx| match event {
             SessionEvent::SignedIn => {
                 this.epochs[Shelf::Streaming.slot()] += 1;
@@ -1727,13 +1732,18 @@ impl Library {
         }));
     }
 
-    /// Drops what a shelf remembered, so signing out of a provider takes its library with it.
+    /// Drops what a shelf remembered once its account is gone. The session may already be on
+    /// another account that is still stored, and that one keeps its library.
     fn forget(&mut self, shelf: Shelf, cx: &App) {
         let Some(provider) = self.provider_of(shelf, cx) else {
             return;
         };
         self.priming[shelf.slot()] = None;
         self.primed[shelf.slot()] = true;
+        let account = self.session.read(cx).account(provider);
+        if account.is_some_and(|(_, stored)| stored) {
+            return;
+        }
         let snapshots = self.snapshots.clone();
         drop(self.io.spawn_blocking(move || snapshots.forget(provider)));
     }

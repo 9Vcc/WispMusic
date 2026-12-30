@@ -8135,6 +8135,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "qrcodegen",
  "serde",
+ "tempfile",
  "unicode-bidi",
  "unicode-normalization",
  "unicode-segmentation",

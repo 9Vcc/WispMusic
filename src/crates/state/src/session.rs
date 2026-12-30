@@ -106,6 +106,11 @@ pub enum SessionEvent {
     LocalChanged,
 }
 
+/// Sent with the slug of an account that was signed out, in use or not, so what was kept for it
+/// on disk goes with it. [`SessionEvent::SignedOut`] is heard once the session may already be on
+/// another account, so it cannot name the one that ended.
+pub struct AccountRemoved(pub &'static str);
+
 #[derive(Clone, Copy)]
 enum SecretInput {
     Browser,
@@ -204,6 +209,7 @@ pub struct Session {
 }
 
 impl EventEmitter<SessionEvent> for Session {}
+impl EventEmitter<AccountRemoved> for Session {}
 
 impl Session {
     pub fn new(
@@ -514,8 +520,18 @@ impl Session {
         if self.active == Some(index) {
             return self.sign_out(cx);
         }
-        self.providers[index].sign_out();
+        if self.awaiting == Some(index) {
+            self.cancel_sign_in(cx);
+        }
+        self.remove_account(index, cx);
         cx.notify();
+    }
+
+    /// Signs the account at `index` out and has everything kept for it dropped.
+    fn remove_account(&mut self, index: usize, cx: &mut Context<Self>) {
+        let provider = &self.providers[index];
+        provider.sign_out();
+        cx.emit(AccountRemoved(provider.slug()));
     }
 
     pub fn switch(&mut self, slug: &str, cx: &mut Context<Self>) {
@@ -785,6 +801,13 @@ impl Session {
 
     pub fn authenticated(&self) -> bool {
         self.authenticated
+    }
+
+    /// Whether the current provider's artwork urls can be handed to someone else. A
+    /// self-hosted server's cannot, since they carry the credentials that fetch them.
+    pub fn public_art(&self) -> bool {
+        self.active
+            .is_some_and(|index| self.providers[index].public_art())
     }
 
     /// Whether the active session is an anonymous guest session rather than an authenticated account.
@@ -1292,10 +1315,15 @@ impl Session {
     }
 
     pub fn sign_out(&mut self, cx: &mut Context<Self>) {
-        if let Some(active) = self.active {
-            let slug = self.providers[active].slug();
-            self.providers[active].sign_out();
+        let target = self.active.or(self.awaiting);
+        let pending = self.awaiting;
+        if let Some(awaiting) = pending.filter(|index| Some(*index) != target) {
+            self.providers[awaiting].abandon();
+        }
+        if let Some(index) = target {
+            let slug = self.providers[index].slug();
             self.sessions.remove(slug);
+            self.remove_account(index, cx);
         }
         self.release(cx);
         if let Some(index) = self.remaining() {
@@ -1326,13 +1354,17 @@ impl Session {
         let active = self.active == Some(index)
             && matches!(self.state, SessionState::SignedIn(_));
         if !active {
-            if self.providers[index].stored() {
+            let stored = self.providers[index].stored();
+            if stored {
                 log::warn!(
                     "session: dropping stored sign-in for {} rejected by the provider",
                     self.providers[index].name()
                 );
             }
-            self.providers[index].sign_out();
+            match stored {
+                true => self.remove_account(index, cx),
+                false => self.providers[index].sign_out(),
+            }
             cx.notify();
             return;
         }
@@ -1351,7 +1383,7 @@ impl Session {
         let name = self.providers[index].name().to_owned();
         log::warn!("session: the {name} session was invalidated by the provider");
         // Remove the dead sign-in so it cannot be restored or saved again.
-        self.providers[index].sign_out();
+        self.remove_account(index, cx);
         self.release(cx);
         let toast = Toast::new(Outcome::Failed, "toast-session-invalidated")
             .name(name)

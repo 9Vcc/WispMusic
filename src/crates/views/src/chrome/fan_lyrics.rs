@@ -22,7 +22,7 @@ use std::{
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, FillOptions, FillRule, FocusHandle, Hsla,
+    AnyElement, App, Bounds, ClickEvent, Context, FillOptions, FillRule, FocusHandle, Font, Hsla,
     IntoElement, LayerFilter, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
     PathStyle, Pixels, Point, Render, ScrollEvent, SharedString, Size, Styled, Task, TextStyle, Window,
     WindowTextSystem, accesskit::Role, canvas, div, linear_color_stop, linear_gradient, point, px,
@@ -346,6 +346,7 @@ fn head(
     text: &str,
     size: f32,
     available: f32,
+    font: &Font,
     text_system: &WindowTextSystem,
     outlines: &mut HashMap<(String, u32), Rc<Outline>>,
     faces: &Faces,
@@ -355,7 +356,7 @@ fn head(
     let mut used = text.len();
     for _ in 0..5 {
         let mut run = TextStyle::default().to_run(text.len());
-        run.font = typeface::lyrics();
+        run.font = font.clone();
         let shaped = text_system.shape_text(
             SharedString::from(text.to_owned()),
             px(size),
@@ -386,7 +387,7 @@ fn head(
         if row.is_empty() {
             break;
         }
-        let right = outline_of(outlines, &row, size, faces).right();
+        let right = outline_of(outlines, &row, size, faces, font.family.as_ref()).right();
         if right <= available || width <= 1. {
             break;
         }
@@ -401,6 +402,7 @@ fn wrap(
     size: f32,
     available: f32,
     limit: usize,
+    font: &Font,
     text_system: &WindowTextSystem,
     outlines: &mut HashMap<(String, u32), Rc<Outline>>,
     faces: &Faces,
@@ -408,7 +410,7 @@ fn wrap(
     let mut rows = Vec::new();
     let mut rest = text.trim();
     while !rest.is_empty() && rows.len() < limit {
-        let (row, used) = head(rest, size, available, text_system, outlines, faces);
+        let (row, used) = head(rest, size, available, font, text_system, outlines, faces);
         rows.push(row);
         rest = rest[used.min(rest.len())..].trim_start();
     }
@@ -424,6 +426,7 @@ fn outline_of(
     text: &str,
     size: f32,
     faces: &Faces,
+    family: &str,
 ) -> Rc<Outline> {
     let key = (text.to_owned(), size.to_bits());
     if let Some(outline) = outlines.get(&key) {
@@ -432,7 +435,7 @@ fn outline_of(
     if outlines.len() >= OUTLINE_CACHE_LIMIT {
         outlines.clear();
     }
-    let outline = Rc::new(glyphs::outline(text, size, faces));
+    let outline = Rc::new(glyphs::outline(text, size, family, faces));
     outlines.insert(key, outline.clone());
     outline
 }
@@ -447,6 +450,7 @@ fn fit_text(
     faces: &Faces,
     text_system: &WindowTextSystem,
     outlines: &mut HashMap<(String, u32), Rc<Outline>>,
+    font: &Font,
 ) -> LinePlan {
     let available = (width - PAD_X * 2.).max(24.);
     let mut size = cap.max(MIN_SIZE);
@@ -457,17 +461,26 @@ fn fit_text(
             true => usize::MAX,
             false => MAX_ROWS,
         };
-        let (wrapped, complete) = wrap(text, size, available, limit, text_system, outlines, faces);
+        let (wrapped, complete) = wrap(
+            text,
+            size,
+            available,
+            limit,
+            font,
+            text_system,
+            outlines,
+            faces,
+        );
         rows = wrapped
             .iter()
-            .map(|row| outline_of(outlines, row, size, faces))
+            .map(|row| outline_of(outlines, row, size, faces, font.family.as_ref()))
             .collect();
         let widest = rows.iter().map(|row| row.right()).fold(0., f32::max);
         if unlimited || (complete && widest <= available) {
             break;
         }
         // 排不下就按比例缩字号：先按整句的墨迹估一个上限，再按多出来的段数收紧。
-        let whole = outline_of(outlines, text.trim(), size, faces)
+        let whole = outline_of(outlines, text.trim(), size, faces, font.family.as_ref())
             .width()
             .max(1.);
         let by_width = MAX_ROWS as f32 * available / whole;
@@ -475,7 +488,7 @@ fn fit_text(
         let next = size * by_width.min(by_rows) * 0.9;
         size = (next.max(MIN_SIZE).min(size - 0.5) * 2.).round() / 2.;
     }
-    let font_id = text_system.resolve_font(&typeface::lyrics());
+    let font_id = text_system.resolve_font(font);
     let ascent = text_system.ascent(font_id, px(size)).as_f32();
     let descent = text_system.descent(font_id, px(size)).as_f32().abs();
     let left = rows
@@ -649,6 +662,8 @@ pub(crate) struct FanLyrics {
     outlines: HashMap<(String, u32), Rc<Outline>>,
     /// 排版时用的那一轮字体；系统字体到位后换一轮，排过的行全部重来。
     generation: u64,
+    /// 上次排轮廓用的歌词字体家族；切换歌词字体后排过的行全部重来。
+    font: Option<String>,
     cover: Option<String>,
     accent_dark: Option<bool>,
     accent: Option<Hsla>,
@@ -698,6 +713,7 @@ impl FanLyrics {
             plans: HashMap::new(),
             outlines: HashMap::new(),
             generation: 0,
+            font: None,
             cover: None,
             accent_dark: None,
             accent: None,
@@ -778,6 +794,7 @@ impl FanLyrics {
         width: f32,
         faces: &Faces,
         text_system: &WindowTextSystem,
+        font: &Font,
     ) -> Rc<LinePlan> {
         let key = format!("{:08x}:{:08x}:{text}", cap.to_bits(), width.to_bits());
         if let Some(plan) = self.plans.get(&key) {
@@ -793,6 +810,7 @@ impl FanLyrics {
             faces,
             text_system,
             &mut self.outlines,
+            font,
         ));
         self.plans.insert(key, plan.clone());
         plan
@@ -1105,6 +1123,16 @@ impl Render for FanLyrics {
         self.scale = self.current_scale(window, cx);
         self.sync_accent(cx);
         let theme = *cx.theme();
+        let font = typeface::lyrics_font(
+            self.settings.read(cx).lyrics_font(),
+            &cx.text_system(),
+        );
+        let family = font.family.to_string();
+        if self.font.as_deref() != Some(family.as_str()) {
+            self.font = Some(family);
+            self.plans.clear();
+            self.outlines.clear();
+        }
         let (
             fan_angle,
             fan_gap,
@@ -1303,6 +1331,7 @@ impl Render for FanLyrics {
                     width,
                     &faces,
                     &text_system,
+                    &font,
                 );
                 // 缩过字号的行按自己缩过的尺寸算邻行的比例，免得长句到邻行时小得看不清。
                 let ratio = match plan.size < current_size {
@@ -1741,6 +1770,7 @@ mod tests {
                 size,
                 width,
                 limit,
+                &typeface::lyrics(),
                 &text_system(),
                 &mut HashMap::new(),
                 &testing::faces(),
@@ -1757,6 +1787,7 @@ mod tests {
                 &testing::faces(),
                 &text_system(),
                 &mut HashMap::new(),
+                &typeface::lyrics(),
             )
         }
 

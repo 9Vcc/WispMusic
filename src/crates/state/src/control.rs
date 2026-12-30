@@ -418,7 +418,7 @@ impl Control {
                     .library
                     .read(cx)
                     .playlist(id)
-                    .is_some_and(|playlist| playlist.read_only)
+                    .is_some_and(|playlist| !playlist.takes_tracks())
                 {
                     reply.send(Reply::Failed(Failure::ReadOnlyPlaylist)).ok();
                     return;
