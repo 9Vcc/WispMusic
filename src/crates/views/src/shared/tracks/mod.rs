@@ -4,7 +4,6 @@ mod sort;
 
 use i18n::t;
 use std::cell::RefCell;
-use std::collections::BTreeSet;
 use std::hash::{BuildHasher as _, DefaultHasher, Hash as _, Hasher as _, RandomState};
 use std::rc::Rc;
 use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis, RangeAxis, Unit};
@@ -715,24 +714,34 @@ impl TrackSource {
     /// Whether a track credits exactly the artists its page is about, an album's own artists or the
     /// artist whose page lists it, so naming them on its row would only repeat the page.
     fn credits_page_artists(&self, track: &Track, cx: &App) -> bool {
-        let page = match (&self.album, &self.artist) {
-            (Some(album), _) => album
-                .read(cx)
-                .header()
-                .map(|header| (lowered(&header.artist_refs), header.artist.clone())),
+        match (&self.album, &self.artist) {
+            (Some(album), _) => {
+                let Some(header) = album.read(cx).header() else {
+                    return false;
+                };
+                if header.artist_refs.is_empty() || track.artist_refs.is_empty() {
+                    header
+                        .artist
+                        .as_deref()
+                        .is_some_and(|artist| same_name(artist, &track.artists))
+                } else {
+                    same_credit(&header.artist_refs, &track.artist_refs)
+                }
+            }
             (None, Some(named)) => {
-                named(cx).map(|name| (BTreeSet::from([name.to_lowercase()]), Some(name)))
+                let Some(name) = named(cx) else {
+                    return false;
+                };
+                if track.artist_refs.is_empty() {
+                    same_name(&name, &track.artists)
+                } else {
+                    track
+                        .artist_refs
+                        .iter()
+                        .all(|artist| same_name(&artist.name, &name))
+                }
             }
-            (None, None) => None,
-        };
-        let Some((names, joined)) = page else {
-            return false;
-        };
-        match names.is_empty() || track.artist_refs.is_empty() {
-            true => {
-                joined.is_some_and(|joined| joined.to_lowercase() == track.artists.to_lowercase())
-            }
-            false => names == lowered(&track.artist_refs),
+            (None, None) => false,
         }
     }
 
@@ -1185,12 +1194,21 @@ impl TableSource for TrackSource {
     }
 }
 
-/// The lowercased names of a credit, to compare credits regardless of capitalisation and order.
-fn lowered(artists: &[ArtistRef]) -> BTreeSet<String> {
-    artists
-        .iter()
-        .map(|artist| artist.name.to_lowercase())
-        .collect()
+/// Whether two names match regardless of capitalisation, without allocating for ASCII names.
+fn same_name(left: &str, right: &str) -> bool {
+    match (left.is_ascii(), right.is_ascii()) {
+        (true, true) => left.eq_ignore_ascii_case(right),
+        _ => left.to_lowercase() == right.to_lowercase(),
+    }
+}
+
+/// Whether two credits name the same artists, regardless of order and capitalisation.
+fn same_credit(left: &[ArtistRef], right: &[ArtistRef]) -> bool {
+    let covered = |from: &[ArtistRef], by: &[ArtistRef]| {
+        from.iter()
+            .all(|artist| by.iter().any(|other| same_name(&artist.name, &other.name)))
+    };
+    covered(left, right) && covered(right, left)
 }
 
 #[cfg(test)]
@@ -1207,5 +1225,38 @@ mod fixture {
             explicit,
             ..Default::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use music::ArtistRef;
+
+    use super::*;
+
+    fn artist(name: &str) -> ArtistRef {
+        ArtistRef {
+            name: name.to_owned(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn credits_compare_regardless_of_order_and_capitalisation() {
+        let left = [artist("Alpha"), artist("Beta")];
+        let right = [artist("beta"), artist("ALPHA")];
+        assert!(same_credit(&left, &right));
+        assert!(same_credit(&left, &[artist("Alpha"), artist("Alpha"), artist("Beta")]));
+        assert!(!same_credit(&left, &[artist("Alpha")]));
+        assert!(!same_credit(&left, &[artist("Alpha"), artist("Gamma")]));
+    }
+
+    #[test]
+    fn names_match_without_allocating_and_support_unicode_case() {
+        assert!(same_name("Artist", "artist"));
+        assert!(same_name("Ärtist", "ärTIST"));
+        assert!(!same_name("artist", "artists"));
+        assert!(!same_name("", "artist"));
+        assert!(same_name("", ""));
     }
 }
