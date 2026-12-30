@@ -5,7 +5,7 @@ mod sort;
 use i18n::t;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::hash::{BuildHasher as _, RandomState};
+use std::hash::{BuildHasher as _, DefaultHasher, Hash as _, Hasher as _, RandomState};
 use std::rc::Rc;
 use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis, RangeAxis, Unit};
 
@@ -276,6 +276,8 @@ pub(crate) struct TrackSource {
     table: Option<WeakEntity<TableState<TrackSource>>>,
     sieve: TrackSieve,
     spread: RefCell<Option<Spread>>,
+    /// The first row the playing track sits on, kept for the rows and the track it was found for.
+    playing: RefCell<Option<(Stamp, String, Option<usize>)>>,
     /// Keys the Random sort, so the shuffle holds still until the page is opened again or
     /// refreshed.
     seed: RandomState,
@@ -284,6 +286,34 @@ pub(crate) struct TrackSource {
 struct Spread {
     stamp: usize,
     extent: Option<(f32, f32)>,
+}
+
+/// What tells one list of rows from another without reading them all: how many there are,
+/// where the first and the last sit and what their ids hash to. A list that is replaced, grows,
+/// shrinks or takes a new first or last row reads differently.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    rows: usize,
+    first: *const Track,
+    last: *const Track,
+    ends: u64,
+}
+
+impl Stamp {
+    fn of(tracks: Joined<'_, Track>) -> Self {
+        let first = tracks.first();
+        let last = tracks.get(tracks.len().saturating_sub(1));
+        let mut hasher = DefaultHasher::new();
+        first.map(|track| &track.id).hash(&mut hasher);
+        last.map(|track| &track.id).hash(&mut hasher);
+        let at = |track: Option<&Track>| track.map_or(std::ptr::null(), std::ptr::from_ref);
+        Self {
+            rows: tracks.len(),
+            first: at(first),
+            last: at(last),
+            ends: hasher.finish(),
+        }
+    }
 }
 
 /// What the number at the head of a row counts.
@@ -332,6 +362,7 @@ impl TrackSource {
             table: None,
             sieve: TrackSieve::default(),
             spread: RefCell::new(None),
+            playing: RefCell::new(None),
             seed: RandomState::new(),
         }
     }
@@ -768,9 +799,30 @@ impl TrackSource {
         let current = playback.track()?.id.as_deref()?;
         let playing = playback.control()?;
         let tracks = self.provider.tracks(cx);
-        let sole = tracks
-            .iter()
-            .position(|track| track.id.as_deref() == Some(current))?;
+        // where the playing track first sits is found once per list, and found again once a
+        // reorder in place has put another track there
+        let stamp = Stamp::of(tracks);
+        let kept = self
+            .playing
+            .borrow()
+            .as_ref()
+            .filter(|(seen, id, _)| *seen == stamp && id.as_str() == current)
+            .map(|(_, _, sole)| *sole)
+            .filter(|sole| {
+                sole.and_then(|sole| tracks.get(sole))
+                    .is_none_or(|track| track.id.as_deref() == Some(current))
+            });
+        let sole = match kept {
+            Some(sole) => sole,
+            None => {
+                let sole = tracks
+                    .iter()
+                    .position(|track| track.id.as_deref() == Some(current));
+                *self.playing.borrow_mut() = Some((stamp, current.to_owned(), sole));
+                sole
+            }
+        }?;
+
         Some((sole, playing))
     }
 
