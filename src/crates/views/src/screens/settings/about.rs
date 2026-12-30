@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, SharedString, div};
 use i18n::t;
-use state::{Channel, CheckFeedback, Wisp};
+use state::{Channel, CheckFeedback, Io, Wisp};
 use ui::{ActiveTheme as _, Button, Spinner, Text};
 
 use super::rows::{Row, outward, segmented};
@@ -114,14 +114,17 @@ impl SettingsView {
 
         outward("open-log", t!("settings-log-open"), None, cx)
             .disabled(path.is_none())
-            .on_click(move |_, _, _| {
-                let Some(path) = &path else { return };
-                if let Err(error) = snapshot(path).and_then(open::that_detached) {
-                    log::warn!(
-                        "settings: cannot open a copy of {}: {error}",
-                        path.display()
-                    );
-                }
+            .on_click(move |_, _, cx| {
+                let Some(path) = path.clone() else { return };
+                let io = Io::global(cx);
+                drop(io.spawn_blocking(move || {
+                    if let Err(error) = snapshot(&path).and_then(open::that_detached) {
+                        log::warn!(
+                            "settings: cannot open a copy of {}: {error}",
+                            path.display()
+                        );
+                    }
+                }));
             })
             .into_any_element()
     }
