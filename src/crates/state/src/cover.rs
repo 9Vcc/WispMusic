@@ -6,6 +6,9 @@ use music::{CoverSize, MusicApi};
 
 use crate::{Io, Playback, Session, SessionEvent, join};
 
+/// How many albums keep their cover links in memory before the cache starts over.
+const KEPT_ALBUMS: usize = 256;
+
 /// The artwork of one album: the large cover, and the full-resolution one when the provider
 /// serves something bigger.
 #[derive(Clone)]
@@ -201,6 +204,9 @@ impl Cover {
                         let Some(art) = art else {
                             return;
                         };
+                        if this.cache.len() >= KEPT_ALBUMS {
+                            this.cache.clear();
+                        }
                         this.cache.insert(id.clone(), art.clone());
                         if this.album.as_deref() == Some(id.as_str()) && this.large.is_none() {
                             this.large = Some(art.large);
