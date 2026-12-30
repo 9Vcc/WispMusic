@@ -242,6 +242,21 @@ impl Held {
             cached.as_ref().expect("likes are built just above")
         }))
     }
+
+    /// Favorite tracks credited to `artist_id`, including collaborations, in favorites order.
+    fn favorites_by_artist<'a>(&'a self, artist_id: &'a str) -> ArtistFavorites<'a> {
+        let tracks: &'a [Track] = self
+            .favorite_rows()
+            .map_or(&[], |(tracks, _, _)| tracks.as_slice());
+        let rows = self
+            .likes()
+            .and_then(|likes| likes.tracks_by_artist.get(artist_id).cloned());
+        ArtistFavorites {
+            tracks,
+            rows,
+            at: 0,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -272,6 +287,8 @@ struct Likes {
     tracks: HashMap<String, Option<i64>>,
     albums: HashMap<String, Option<i64>>,
     artists: HashMap<String, Option<i64>>,
+    /// Indices of the favorite tracks credited to each artist, in favorites order.
+    tracks_by_artist: HashMap<String, Arc<[usize]>>,
 }
 
 impl Likes {
@@ -281,13 +298,34 @@ impl Likes {
         albums: impl Iterator<Item = &'a Album>,
         artists: impl Iterator<Item = &'a SavedArtist>,
     ) -> Self {
+        let mut track_dates = HashMap::new();
+        let mut tracks_by_artist: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, track) in tracks.enumerate() {
+            if let Some(id) = track.id.as_deref() {
+                track_dates.entry(id.to_owned()).or_insert(track.added_at);
+            }
+            for artist in &track.artist_refs {
+                let Some(id) = artist.id.as_deref() else {
+                    continue;
+                };
+                let rows = tracks_by_artist.entry(id.to_owned()).or_default();
+                // A track crediting the same artist twice still appears once for them.
+                if rows.last() != Some(&index) {
+                    rows.push(index);
+                }
+            }
+        }
         Self {
             stamp,
-            tracks: dated_likes(tracks.map(|track| (track.id.as_deref(), track.added_at))),
+            tracks: track_dates,
             albums: dated_likes(albums.map(|album| (Some(album.id.as_str()), album.added_at))),
             artists: dated_likes(
                 artists.map(|artist| (Some(artist.id.as_str()), artist.added_at)),
             ),
+            tracks_by_artist: tracks_by_artist
+                .into_iter()
+                .map(|(id, rows)| (id, Arc::from(rows)))
+                .collect(),
         }
     }
 
@@ -298,6 +336,37 @@ impl Likes {
             LibraryPart::Artists => Some(&self.artists),
             LibraryPart::Playlists => None,
         }
+    }
+}
+
+/// The favorite tracks credited to one artist, in favorites order. It keeps its own share of
+/// the row index so no cache borrow stays open while the caller walks the tracks.
+struct ArtistFavorites<'a> {
+    tracks: &'a [Track],
+    rows: Option<Arc<[usize]>>,
+    at: usize,
+}
+
+impl<'a> Iterator for ArtistFavorites<'a> {
+    type Item = &'a Track;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let rows = self.rows.as_ref()?;
+        let index = *rows.get(self.at)?;
+        self.at += 1;
+        Some(&self.tracks[index])
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self
+            .rows
+            .as_ref()
+            .map_or(0, |rows| rows.len().saturating_sub(self.at));
+        (left, Some(left))
+    }
+
+    fn count(self) -> usize {
+        self.size_hint().0
     }
 }
 
@@ -1161,7 +1230,11 @@ impl Savable for Track {
     }
 
     fn saved_now(library: &Library, id: &str) -> Option<Self> {
-        let favorites = library.favorites(id)?;
+        let held = library.held(Shelf::of(id));
+        if !held.likes()?.tracks.contains_key(id) {
+            return None;
+        }
+        let favorites = held.favorites()?;
         favorites
             .tracks
             .iter()
@@ -1228,7 +1301,11 @@ impl Savable for Album {
     }
 
     fn saved_now(library: &Library, id: &str) -> Option<Self> {
-        let favorites = library.favorites(id)?;
+        let held = library.held(Shelf::of(id));
+        if !held.likes()?.albums.contains_key(id) {
+            return None;
+        }
+        let favorites = held.favorites()?;
         favorites
             .albums
             .iter()
@@ -1274,7 +1351,11 @@ impl Savable for SavedArtist {
     }
 
     fn saved_now(library: &Library, id: &str) -> Option<Self> {
-        let favorites = library.favorites(id)?;
+        let held = library.held(Shelf::of(id));
+        if !held.likes()?.artists.contains_key(id) {
+            return None;
+        }
+        let favorites = held.favorites()?;
         favorites
             .artists
             .iter()
@@ -2079,15 +2160,8 @@ impl Library {
         &'a self,
         artist_id: &'a str,
     ) -> impl Iterator<Item = &'a Track> {
-        self.favorites(artist_id)
-            .into_iter()
-            .flat_map(|favorites| favorites.tracks)
-            .filter(move |track| {
-                track
-                    .artist_refs
-                    .iter()
-                    .any(|artist| artist.id.as_deref() == Some(artist_id))
-            })
+        self.held(Shelf::of(artist_id))
+            .favorites_by_artist(artist_id)
     }
 
     /// When the listener favorited the track `id`, on whichever kind of shelf it is kept.
@@ -2101,10 +2175,6 @@ impl Library {
         self.held(Shelf::of(track_id))
             .likes()
             .is_some_and(|likes| likes.tracks.contains_key(track_id))
-    }
-
-    fn favorites(&self, id: &str) -> Option<Favorites<'_>> {
-        self.held(Shelf::of(id)).favorites()
     }
 
     /// Whether a favorite change of the track is out with the provider. A removal its toast
@@ -4646,4 +4716,73 @@ where
         }
     }
     Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use music::ArtistRef;
+
+    use super::*;
+
+    fn credited(id: &str, artists: &[Option<&str>]) -> Track {
+        Track {
+            id: Some(id.to_owned()),
+            name: id.to_owned(),
+            artist_refs: artists
+                .iter()
+                .map(|id| ArtistRef {
+                    id: id.map(str::to_owned),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn saved(tracks: Vec<Track>) -> Held {
+        let mut held = Held::empty(Shape::Saved);
+        held.state = LibraryState::Ready(Ready {
+            tracks: Rows::from(tracks),
+            ..Default::default()
+        });
+        held
+    }
+
+    fn ids(held: &Held, artist: &str) -> Vec<String> {
+        held.favorites_by_artist(artist)
+            .map(|track| track.id.clone().expect("test tracks have ids"))
+            .collect()
+    }
+
+    #[test]
+    fn favorites_by_artist_indexes_credits_and_follows_changes_to_the_favorites() {
+        let mut held = saved(vec![
+            credited("one", &[Some("a")]),
+            credited("duet", &[Some("a"), Some("b")]),
+            credited("same", &[Some("a"), Some("a")]),
+            credited("anonymous", &[None, Some("b")]),
+        ]);
+        assert_eq!(ids(&held, "a"), ["one", "duet", "same"]);
+        assert_eq!(ids(&held, "b"), ["duet", "anonymous"]);
+        assert_eq!(held.favorites_by_artist("a").count(), 3);
+        assert_eq!(ids(&held, "missing"), Vec::<String>::new());
+
+        held.ready_mut()
+            .unwrap()
+            .tracks
+            .push(credited("later", &[Some("a")]));
+        assert_eq!(ids(&held, "a"), ["one", "duet", "same", "later"]);
+        assert_eq!(held.favorites_by_artist("a").count(), 4);
+    }
+
+    #[test]
+    fn a_catalog_shelf_reads_favorites_by_artist_from_its_starred_tracks() {
+        let mut held = Held::empty(Shape::Catalog(Catalog::Fixed));
+        held.state = LibraryState::Ready(Ready {
+            tracks: Rows::from(vec![credited("catalog", &[Some("a")])]),
+            ..Default::default()
+        });
+        held.starred.tracks = Rows::from(vec![credited("starred", &[Some("a")])]);
+        assert_eq!(ids(&held, "a"), ["starred"]);
+    }
 }
