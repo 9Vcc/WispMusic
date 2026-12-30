@@ -3,6 +3,9 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Entity, Render, ScrollHandle, SharedString, WeakEntity, Window, div,
 };
+use std::cell::Cell;
+use std::time::Duration;
+
 use i18n::t;
 use music::{ArtistRef, Track};
 use router::{Destination, amend};
@@ -48,6 +51,8 @@ pub(crate) struct ArtistSongsView {
     songs: Entity<ArtistSongs>,
     playback: Entity<Playback>,
     playback_status: PlaybackStatus,
+    /// The listed duration is reused until the table rebuilds its rows.
+    duration: Cell<Option<(u64, Duration)>>,
     table: Entity<TableState<TrackSource>>,
     scrollbar: Entity<Scrollbar>,
     toolbar: Entity<Toolbar>,
@@ -149,6 +154,7 @@ impl ArtistSongsView {
             songs,
             playback,
             playback_status: current_playback,
+            duration: Cell::new(None),
             table,
             scrollbar,
             toolbar,
@@ -207,11 +213,19 @@ impl ArtistSongsView {
         if favorites || !songs.is_loading() {
             let kept = delegate.kept();
             let count = kept.len();
-            let duration = total(
-                kept.iter()
-                    .filter_map(|&row| source.peek(row, cx))
-                    .map(|track| track.duration),
-            );
+            let revision = delegate.revision();
+            let duration = match self.duration.get() {
+                Some((cached, duration)) if cached == revision => duration,
+                _ => {
+                    let duration = total(
+                        kept.iter()
+                            .filter_map(|&row| source.peek(row, cx))
+                            .map(|track| track.duration),
+                    );
+                    self.duration.set(Some((revision, duration)));
+                    duration
+                }
+            };
             strip = strip.text(t!("count-songs", count = count));
             if !duration.is_zero() {
                 strip = strip.text(runtime(duration));

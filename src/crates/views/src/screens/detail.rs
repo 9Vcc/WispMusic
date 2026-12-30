@@ -5,7 +5,7 @@ use gpui::{
     SharedString, WeakEntity, Window, div,
 };
 
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use i18n::t;
 use music::{Album, Arrival, Playlist, ReleaseType, Track};
@@ -114,6 +114,8 @@ pub(crate) struct DetailView {
     detail: Entity<Detail>,
     playback: Entity<Playback>,
     playback_status: PlaybackStatus,
+    /// The listed duration is reused until the table rebuilds its rows.
+    duration: Cell<Option<(u64, Duration)>>,
     width: Pixels,
     scrollbar: Entity<Scrollbar>,
     table: Entity<TableState<TrackSource>>,
@@ -301,6 +303,7 @@ impl DetailView {
             detail,
             playback,
             playback_status: current_playback,
+            duration: Cell::new(None),
             width,
             scrollbar,
             table,
@@ -476,8 +479,16 @@ impl DetailView {
         let release_date = header.and_then(|header| header.release_date.as_deref());
         let owner_name = header.and_then(|header| header.owner_name.clone());
         let track_count = header.map(|header| header.track_count).unwrap_or(0);
-        let listed = self.detail.read(cx).tracks();
-        let duration = total(listed.iter().map(|track| track.duration));
+        let revision = self.table.read(cx).delegate().revision();
+        let duration = match self.duration.get() {
+            Some((cached, duration)) if cached == revision => duration,
+            _ => {
+                let listed = self.detail.read(cx).tracks();
+                let duration = total(listed.iter().map(|track| track.duration));
+                self.duration.set(Some((revision, duration)));
+                duration
+            }
+        };
         let eyebrow = match kind {
             Collection::Playlist => t!("detail-playlist"),
             Collection::Album => i18n::lookup(cards::release_key(release), None),

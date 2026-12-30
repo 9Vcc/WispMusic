@@ -3,6 +3,9 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Entity, Render, ScrollHandle, SharedString, Window, div,
 };
+use std::cell::Cell;
+use std::time::Duration;
+
 use i18n::t;
 use music::Track;
 use state::{History, HistoryState, Playback, Wisp};
@@ -32,6 +35,8 @@ impl Tracks for HistoryTracks {
 
 pub(crate) struct HistoryView {
     history: Entity<History>,
+    /// The listed duration is reused until the table rebuilds its rows.
+    duration: Cell<Option<(u64, Duration)>>,
     scrollbar: Entity<Scrollbar>,
     table: Entity<TableState<TrackSource>>,
     toolbar: Entity<Toolbar>,
@@ -96,6 +101,7 @@ impl HistoryView {
         let toolbar = Toolbar::searchable(&cx.entity(), cx);
         Self {
             history,
+            duration: Cell::new(None),
             scrollbar,
             table,
             toolbar,
@@ -119,11 +125,16 @@ impl HistoryView {
     }
 
     fn header(&self, cx: &mut Context<Self>) -> PageHero {
-        let (count, duration) = {
-            let history = self.history.read(cx);
-            let tracks = history.tracks();
-            let duration = total(tracks.iter().map(|track| track.duration));
-            (tracks.len(), duration)
+        let count = self.history.read(cx).tracks().len();
+        let revision = self.table.read(cx).delegate().revision();
+        let duration = match self.duration.get() {
+            Some((cached, duration)) if cached == revision => duration,
+            _ => {
+                let history = self.history.read(cx);
+                let duration = total(history.tracks().iter().map(|track| track.duration));
+                self.duration.set(Some((revision, duration)));
+                duration
+            }
         };
         let mut strip = HeroMetaStrip::new().text(t!("count-songs", count = count));
         if !duration.is_zero() {
