@@ -3,8 +3,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    Bounds, ContentMask, Hsla, PathBuilder, Pixels, Point, Window, canvas, div, point, px, rgb,
-    size,
+    Bounds, ContentMask, Hsla, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, Point,
+    StrokeOptions, Window, canvas, div, fill, point, px, rgb, size,
 };
 
 const TILE: u32 = 0x17191B;
@@ -96,32 +96,13 @@ fn color(value: u32, alpha: f32) -> Hsla {
     color
 }
 
-fn fill_polygon(window: &mut Window, points: &[Point<Pixels>], color: Hsla) {
-    let mut path = PathBuilder::fill();
-    path.add_polygon(points, true);
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color);
-    }
-}
-
-fn dot(window: &mut Window, center: Point<Pixels>, radius: Pixels, color: Hsla) {
-    let mut points = Vec::with_capacity(32);
-    for step in 0..32 {
-        let angle = step as f32 / 32. * std::f32::consts::TAU;
-        points.push(point(
-            center.x + radius * angle.cos(),
-            center.y + radius * angle.sin(),
-        ));
-    }
-    fill_polygon(window, &points, color);
-}
-
-fn stroke(window: &mut Window, points: &[Point<Pixels>], width: Pixels, color: Hsla) {
-    let mut path = PathBuilder::stroke(width);
-    path.add_polygon(points, false);
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color);
-    }
+fn round_stroke_style(width: Pixels) -> PathStyle {
+    PathStyle::Stroke(StrokeOptions {
+        line_width: width.into(),
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Default::default()
+    })
 }
 
 fn draw_arc(
@@ -136,75 +117,125 @@ fn draw_arc(
         return;
     }
     let steps = (((to_deg - from_deg).abs() / 3.).ceil() as usize).max(2);
-    let mut points = Vec::with_capacity(steps + 1);
+    let width = px(7. * scale);
+    let mut path = PathBuilder::stroke(width)
+        .with_capacity(steps + 1, steps)
+        .with_style(round_stroke_style(width));
     for step in 0..=steps {
         let angle = (from_deg + (to_deg - from_deg) * step as f32 / steps as f32).to_radians();
-        points.push(at(512. + 340. * angle.cos(), 512. + 340. * angle.sin()));
+        let (sin, cos) = angle.sin_cos();
+        let point = at(512. + 340. * cos, 512. + 340. * sin);
+        if step == 0 {
+            path.move_to(point);
+        } else {
+            path.line_to(point);
+        }
     }
-    stroke(window, &points, px(7. * scale), color);
-    dot(window, points[0], px(3.5 * scale), color);
-    if let Some(last) = points.last() {
-        dot(window, *last, px(3.5 * scale), color);
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
     }
 }
 
-/// The W's visited points up to `p` along its path.
-fn w_polyline(p: f32) -> Vec<(f32, f32)> {
-    let points: Vec<(f32, f32)> = W_POINTS
-        .iter()
-        .map(|&(x, y)| (512. + (x - 512.) * W_SCALE, 512. + (y - 512.) * W_SCALE))
-        .collect();
-    let total: f32 = (0..4)
-        .map(|i| {
-            let (a, b) = (points[i], points[i + 1]);
+/// The W's visited points up to `p` along its path, written into `out`.
+fn w_polyline(p: f32, out: &mut [(f32, f32); 5]) -> usize {
+    let points = W_POINTS.map(|(x, y)| (512. + (x - 512.) * W_SCALE, 512. + (y - 512.) * W_SCALE));
+    let total: f32 = points
+        .windows(2)
+        .map(|pair| {
+            let (a, b) = (pair[0], pair[1]);
             ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt()
         })
         .sum();
     let mut remaining = total * p.clamp(0., 1.);
-    let mut out = vec![points[0]];
-    for i in 0..4 {
-        let (a, b) = (points[i], points[i + 1]);
-        let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+    out[0] = points[0];
+    let mut used = 1;
+    if remaining <= 0. {
+        return used;
+    }
+    for pair in points.windows(2) {
+        if used == out.len() {
+            break;
+        }
+        let (a, b) = (pair[0], pair[1]);
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len = (dx * dx + dy * dy).sqrt();
         if remaining >= len {
-            out.push(b);
+            out[used] = b;
+            used += 1;
             remaining -= len;
+            if remaining <= 0. {
+                break;
+            }
         } else {
-            let t = remaining / len;
-            out.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+            let t = (remaining / len).clamp(0., 1.);
+            out[used] = (a.0 + dx * t, a.1 + dy * t);
+            used += 1;
             break;
         }
     }
-    out
+    used
 }
 
-/// Draws the W as capsules between visited points plus round joins, so the silhouette keeps the
-/// icon's round caps without relying on gpui's mitered stroke joins.
+fn paint_disc(
+    window: &mut Window,
+    center: Point<Pixels>,
+    radius: Pixels,
+    color: Hsla,
+) {
+    let bounds = Bounds::from_corners(
+        point(center.x - radius, center.y - radius),
+        point(center.x + radius, center.y + radius),
+    );
+    window.paint_quad(fill(bounds, color).corner_radii(radius));
+}
+
+/// Draws the W as one round-capped, round-joined stroke, split at the window centre so each
+/// half takes its own colour.
 fn draw_w(
     window: &mut Window,
     at: &impl Fn(f32, f32) -> Point<Pixels>,
     scale: f32,
+    bounds: Bounds<Pixels>,
     points: &[(f32, f32)],
-    color: Hsla,
+    left: Hsla,
+    right: Hsla,
 ) {
-    for pair in points.windows(2) {
-        let ((x1, y1), (x2, y2)) = (pair[0], pair[1]);
-        let (dx, dy) = (x2 - x1, y2 - y1);
-        let len = (dx * dx + dy * dy).sqrt();
-        if len < 0.001 {
-            continue;
-        }
-        let (nx, ny) = (-dy / len * W_HALF, dx / len * W_HALF);
-        let corners = [
-            at(x1 + nx, y1 + ny),
-            at(x2 + nx, y2 + ny),
-            at(x2 - nx, y2 - ny),
-            at(x1 - nx, y1 - ny),
-        ];
-        fill_polygon(window, &corners, color);
+    let Some(&(x, y)) = points.first() else {
+        return;
+    };
+    if points.len() == 1 {
+        // A zero-length stroke has no cap to paint; the first point sits left of the centre.
+        let color = if x < 512. { left } else { right };
+        paint_disc(window, at(x, y), px(W_HALF * scale), color);
+        return;
     }
-    for &(x, y) in points {
-        dot(window, at(x, y), px(W_HALF * scale), color);
+    let width = px(2. * W_HALF * scale);
+    let mut path = PathBuilder::stroke(width)
+        .with_capacity(points.len(), points.len() - 1)
+        .with_style(round_stroke_style(width));
+    let first = at(points[0].0, points[0].1);
+    path.move_to(first);
+    for &(x, y) in &points[1..] {
+        path.line_to(at(x, y));
     }
+    let Ok(path) = path.build() else {
+        return;
+    };
+    let half = bounds.size.width / 2.;
+    let left_bounds = Bounds {
+        origin: bounds.origin,
+        size: size(half, bounds.size.height),
+    };
+    let right_bounds = Bounds {
+        origin: point(bounds.origin.x + half, bounds.origin.y),
+        size: size(half, bounds.size.height),
+    };
+    window.with_content_mask(Some(ContentMask { bounds: left_bounds }), |window| {
+        window.paint_path(path.clone(), left);
+    });
+    window.with_content_mask(Some(ContentMask { bounds: right_bounds }), |window| {
+        window.paint_path(path, right);
+    });
 }
 
 fn capsule(
@@ -216,27 +247,16 @@ fn capsule(
     bottom: f32,
     color: Hsla,
 ) {
-    if bottom - top > 2. * BAR_HALF {
-        let corners = [
-            at(center_x - BAR_HALF, top + BAR_HALF),
-            at(center_x + BAR_HALF, top + BAR_HALF),
-            at(center_x + BAR_HALF, bottom - BAR_HALF),
-            at(center_x - BAR_HALF, bottom - BAR_HALF),
-        ];
-        fill_polygon(window, &corners, color);
+    let height = bottom - top;
+    if height <= 0. {
+        return;
     }
-    dot(
-        window,
-        at(center_x, top + BAR_HALF),
-        px(BAR_HALF * scale),
-        color,
+    let bounds = Bounds::from_corners(
+        at(center_x - BAR_HALF, top),
+        at(center_x + BAR_HALF, bottom),
     );
-    dot(
-        window,
-        at(center_x, bottom - BAR_HALF),
-        px(BAR_HALF * scale),
-        color,
-    );
+    let radius = px(BAR_HALF.min(height / 2.) * scale);
+    window.paint_quad(fill(bounds, color).corner_radii(radius));
 }
 
 fn draw_pip(
@@ -252,11 +272,11 @@ fn draw_pip(
         return;
     }
     let angle = angle_deg.to_radians();
-    let x = 512. + 340. * angle.cos();
-    let y = 512. + 340. * angle.sin();
-    dot(
+    let (sin, cos) = angle.sin_cos();
+    let center = at(512. + 340. * cos, 512. + 340. * sin);
+    paint_disc(
         window,
-        at(x, y),
+        center,
         px(24. * radius_scale * scale),
         faded(tint, alpha),
     );
@@ -277,7 +297,10 @@ pub(crate) fn paint_mark(
     };
 
     let faint = 0.22 * phase(t, 0., 0.20);
-    if faint > 0.001 {
+    let p = phase(t, 0.18, 1.95);
+    let rest = phase(t, 1.95, 2.40);
+    let ring_complete = rest > 0.001 && p >= 1. && palette.ring.a >= 1.;
+    if faint > 0.001 && !ring_complete {
         draw_arc(
             window,
             &at,
@@ -288,33 +311,24 @@ pub(crate) fn paint_mark(
         );
     }
 
-    let p = phase(t, 0.18, 1.95);
     let pip_deg = RING_FROM + (PIP_ANGLE - RING_FROM) * p;
+    let arc_end = if rest > 0.001 { RING_TO } else { pip_deg };
     if p > 0.001 {
-        draw_arc(window, &at, scale, RING_FROM, pip_deg, palette.ring);
-    }
-    let rest = phase(t, 1.95, 2.40);
-    if rest > 0.001 {
-        draw_arc(window, &at, scale, pip_deg, RING_TO, palette.ring);
+        draw_arc(window, &at, scale, RING_FROM, arc_end, palette.ring);
     }
 
     if p > 0.001 {
-        let points = w_polyline(p);
-        let half = bounds.size.width / 2.;
-        let left = Bounds {
-            origin: bounds.origin,
-            size: size(half, bounds.size.height),
-        };
-        let right = Bounds {
-            origin: point(bounds.origin.x + half, bounds.origin.y),
-            size: size(half, bounds.size.height),
-        };
-        window.with_content_mask(Some(ContentMask { bounds: left }), |window| {
-            draw_w(window, &at, scale, &points, palette.left);
-        });
-        window.with_content_mask(Some(ContentMask { bounds: right }), |window| {
-            draw_w(window, &at, scale, &points, palette.right);
-        });
+        let mut points = [(0., 0.); 5];
+        let count = w_polyline(p, &mut points);
+        draw_w(
+            window,
+            &at,
+            scale,
+            bounds,
+            &points[..count],
+            palette.left,
+            palette.right,
+        );
     }
 
     let breathe = (std::f32::consts::PI * phase(t, 2.30, 2.65)).sin();
@@ -412,6 +426,28 @@ mod tests {
         assert_eq!(palette.left, theme.foreground);
         assert_eq!(palette.right, theme.muted_foreground);
         assert_eq!(palette.accent, color(BLUE, 1.));
+    }
+
+    #[test]
+    fn the_w_trace_follows_the_whole_stroke() {
+        let mut out = [(0., 0.); 5];
+        assert_eq!(w_polyline(0., &mut out), 1);
+        assert_eq!(
+            out[0],
+            (
+                512. + (W_POINTS[0].0 - 512.) * W_SCALE,
+                512. + (W_POINTS[0].1 - 512.) * W_SCALE,
+            )
+        );
+        assert_eq!(w_polyline(0.5, &mut out), 3);
+        assert_eq!(w_polyline(1., &mut out), 5);
+        assert_eq!(
+            out[4],
+            (
+                512. + (W_POINTS[4].0 - 512.) * W_SCALE,
+                512. + (W_POINTS[4].1 - 512.) * W_SCALE,
+            )
+        );
     }
 
     #[test]
