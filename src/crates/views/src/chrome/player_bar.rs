@@ -1147,9 +1147,7 @@ impl Render for PlayerBar {
         };
         // The compact row is too low for the seek bar's bubble to stand its usual height over it.
         let low = layout == PlayerBarLayout::Compact && !stacked;
-        self.timeline
-            .update(cx, |timeline, cx| timeline.spread(opened, low, cx));
-        let seek = self.timeline.clone();
+        let seek = Timeline::in_bar(&self.timeline, opened, low, window, cx);
 
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         let radius = crate::chrome::window_radius(self.settings.read(cx), cx, window);
