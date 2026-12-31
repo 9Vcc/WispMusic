@@ -4,7 +4,7 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, div};
 use ui::{
-    ActiveTheme as _, Button, Filter, FilterChange, MenuItem, Mode, Picker, Popovers,
+    ActiveTheme as _, Button, Filter, FilterChange, MenuItem, Mode, Offer, Picker, Popovers,
     RangeScrubber, RangeState, Sort, SortAxis, Text, eyebrow,
 };
 
@@ -75,7 +75,7 @@ pub(crate) fn filters(
     let narrowed = axes.iter().any(|axis| axis.narrowed());
     let filter_fn = Rc::new(filter_fn);
 
-    let offered = axes.iter().filter(|axis| !axis.idle());
+    let offered = axes.iter().filter(|axis| axis.offer() != Offer::Hidden);
     let items = offered.map(|axis| match axis {
         Filter::Range(axis) => {
             let key = axis.key;
@@ -125,10 +125,12 @@ pub(crate) fn filters(
         Filter::Flag(axis) => {
             let key = axis.key;
             let on = axis.on;
+            let idle = axis.offer == Offer::Idle;
             let filter_fn = filter_fn.clone();
 
             MenuItem::new(key, axis.label.clone())
                 .selected(on)
+                .when(idle, MenuItem::disabled)
                 .on_click(move |_, _, cx| filter_fn(FilterChange::Flag(key, !on), cx))
         }
     });
@@ -148,6 +150,7 @@ pub(crate) fn filters(
         .item(MenuItem::separator("filters-end"))
         .item(
             MenuItem::new("filters-reset", i18n::t!("filter-reset"))
+                .when(!narrowed, MenuItem::disabled)
                 .on_click(move |_, _, cx| reset(FilterChange::Reset, cx)),
         )
         .into_any_element()

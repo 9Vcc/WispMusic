@@ -6,7 +6,7 @@ use i18n::t;
 use std::cell::RefCell;
 use std::hash::{BuildHasher as _, DefaultHasher, Hash as _, Hasher as _, RandomState};
 use std::rc::Rc;
-use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis, RangeAxis, Unit};
+use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis, Offer, RangeAxis, Unit};
 
 use crate::shared::menus::{Item, ItemMenu, TrackColumns};
 use gpui::prelude::FluentBuilder as _;
@@ -529,13 +529,14 @@ impl TrackSource {
         true
     }
 
-    /// Whether the other filters leave a track that is not a favorite, so Favorites only has
-    /// something to drop.
-    fn unstarred(&self, cx: &App) -> bool {
-        self.provider
-            .tracks(cx)
-            .iter()
-            .any(|track| !self.starred(track, cx) && self.kept(track, cx))
+    /// How the menu lists Favorites only, which drops the tracks that are no favorites.
+    fn favorites_offer(&self, cx: &App) -> Offer {
+        if self.sieve.favorites {
+            return Offer::Active;
+        }
+        let tracks = self.provider.tracks(cx);
+        let unstarred = tracks.iter().filter(|track| !self.starred(track, cx));
+        Offer::over(unstarred, |track| self.kept(track, cx))
     }
 
     /// The day the listener favorited a track, when the library knows it.
@@ -932,14 +933,14 @@ impl TableSource for TrackSource {
             key: "filter-hide-explicit",
             label: t!("filter-hide-explicit"),
             on: self.sieve.hide_explicit,
-            idle: false,
+            offer: Offer::Active,
         }));
         if self.starrable(cx) {
             axes.push(Filter::Flag(FlagAxis {
                 key: "filter-favorites",
                 label: t!("filter-favorites"),
                 on: self.sieve.favorites,
-                idle: !self.sieve.favorites && !self.unstarred(cx),
+                offer: self.favorites_offer(cx),
             }));
         }
         if self.shelved {

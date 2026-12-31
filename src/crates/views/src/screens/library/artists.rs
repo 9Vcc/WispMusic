@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 use std::hash::{BuildHasher as _, RandomState};
-use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis};
+use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis, Offer};
 
 use gpui::{AnyElement, IntoElement as _, App, Entity, SharedString};
 use i18n::t;
@@ -142,13 +142,17 @@ impl ArtistSource {
         self.reach.keeps(&artist.id)
     }
 
-    /// Whether the other filters leave an artist that is not a favorite, so Favorites only has
-    /// something to drop.
-    fn unstarred(&self, cx: &App) -> bool {
+    /// How the menu lists Favorites only, which drops the artists that are no favorites.
+    fn favorites_offer(&self, cx: &App) -> Offer {
+        if self.starred {
+            return Offer::Active;
+        }
         let library = self.library.read(cx);
-        self.artists(cx)
+        let artists = self.artists(cx);
+        let unstarred = artists
             .iter()
-            .any(|artist| !library.saved_artist(&artist.id) && self.kept(artist, cx))
+            .filter(|artist| !library.saved_artist(&artist.id));
+        Offer::over(unstarred, |artist| self.kept(artist, cx))
     }
 
     /// The day the listener favorited an artist, when a catalog shelf knows it.
@@ -185,7 +189,7 @@ impl TableSource for ArtistSource {
                 key: "filter-favorites",
                 label: t!("filter-favorites"),
                 on: self.starred,
-                idle: !self.starred && !self.unstarred(cx),
+                offer: self.favorites_offer(cx),
             }));
         }
         axes.extend(self.reach.axes(self.artists(cx).mixed()));

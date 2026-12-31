@@ -1,6 +1,6 @@
 use i18n::t;
 use state::{Library, Shelf};
-use ui::{Filter, FilterChange, FlagAxis};
+use ui::{Filter, FilterChange, FlagAxis, Offer};
 
 const LOCAL_ONLY: &str = "filter-local-only";
 const STREAMING_ONLY: &str = "filter-streaming-only";
@@ -119,13 +119,13 @@ impl Reach {
                 key: LOCAL_ONLY,
                 label: t!("filter-local-only"),
                 on: self.0 == Some(Shelf::Local),
-                idle: false,
+                offer: Offer::Active,
             }),
             Filter::Flag(FlagAxis {
                 key: STREAMING_ONLY,
                 label: t!("filter-streaming-only"),
                 on: self.0 == Some(Shelf::Streaming),
-                idle: false,
+                offer: Offer::Active,
             }),
         ]
     }

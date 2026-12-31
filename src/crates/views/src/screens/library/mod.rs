@@ -23,7 +23,7 @@ use state::{
     Addition, AppSettings, Library, LibraryPart, LibraryState, Origin, Playback, Scan, Shelf, Wisp,
 };
 use ui::{
-    ActiveTheme as _, Button, Card, Deck, Filter, FilterChange, LEADING, Menu, Mode, Pin, Pinnable,
+    ActiveTheme as _, Button, Card, Deck, FilterChange, LEADING, Menu, Mode, Offer, Pin, Pinnable,
     Popovers, Popup, Room, Scrollbar, Sort, SortAxis, SplitButton, TableDelegate, TableEvent,
     TableSource, TableState, Text, Vacancy, heading, runtime, scrolled, snapped, total,
 };
@@ -1421,7 +1421,8 @@ impl Tooled for LibraryView {
         // with the rows, or an empty result would lock the filter that emptied it in place.
         let table = self.table(self.section);
         let filters = table.filters(cx);
-        let narrowable = !filters.iter().all(Filter::idle) || table.narrowed(cx);
+        let offered = filters.iter().any(|axis| axis.offer() == Offer::Active);
+        let narrowable = offered || table.narrowed(cx);
         if narrowable {
             tools.push(tools::filters(
                 &self.popovers,

@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::hash::{BuildHasher as _, RandomState};
 use std::io::Write as _;
-use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis, RangeAxis, Unit};
+use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis, Offer, RangeAxis, Unit};
 
 use gpui::{AnyElement, IntoElement as _, App, Entity, SharedString, TextAlign};
 use i18n::t;
@@ -255,13 +255,17 @@ impl AlbumSource {
         true
     }
 
-    /// Whether the other filters leave an album that is not a favorite, so Favorites only has
-    /// something to drop.
-    fn unstarred(&self, cx: &App) -> bool {
+    /// How the menu lists Favorites only, which drops the albums that are no favorites.
+    fn favorites_offer(&self, cx: &App) -> Offer {
+        if self.starred {
+            return Offer::Active;
+        }
         let library = self.library.read(cx);
-        self.albums(cx)
+        let albums = self.albums(cx);
+        let unstarred = albums
             .iter()
-            .any(|album| !library.saved_album(&album.id) && self.kept(album, cx))
+            .filter(|album| !library.saved_album(&album.id));
+        Offer::over(unstarred, |album| self.kept(album, cx))
     }
 
     /// The day the listener favorited an album, when a catalog shelf knows it.
@@ -330,7 +334,7 @@ impl TableSource for AlbumSource {
                 key: "filter-favorites",
                 label: t!("filter-favorites"),
                 on: self.starred,
-                idle: !self.starred && !self.unstarred(cx),
+                offer: self.favorites_offer(cx),
             }));
         }
         axes.extend(self.reach.axes(self.albums(cx).mixed()));

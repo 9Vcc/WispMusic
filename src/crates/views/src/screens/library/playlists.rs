@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis, RangeAxis, Unit};
+use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis, Offer, RangeAxis, Unit};
 
 use gpui::{AnyElement, IntoElement as _, App, Entity, TextAlign};
 use i18n::t;
@@ -178,7 +178,7 @@ impl TableSource for PlaylistSource {
             key: "filter-owned",
             label: t!("filter-owned"),
             on: self.owned,
-            idle: false,
+            offer: Offer::Active,
         }));
         axes.extend(self.reach.axes(self.playlists(cx).mixed()));
         axes
