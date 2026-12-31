@@ -19,10 +19,11 @@ use gpui::{
 };
 use i18n::t;
 use state::{AppSettings, Playback, QueuePosition, Wisp};
-use ui::{ActiveTheme as _, Artwork, Button, Scrubber, ScrubberState, clock, tabular};
+use ui::{ActiveTheme as _, Artwork, Button, Scrubber, ScrubberState, Speaker, clock, tabular};
 
 use crate::shared::marquee::{MarqueeState, marquee};
 use crate::shared::transport::{next, play_mode, previous, toggle};
+use crate::shared::volume::loudness;
 
 const WIDTH: f32 = 360.;
 const BAR: f32 = 72.;
@@ -917,13 +918,13 @@ impl MiniPlayer {
 
     fn footer(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
-        let (volume, muted) = {
+        let (level, muted) = {
             let playback = self.playback.read(cx);
             (playback.shown_volume(cx), playback.muted(cx))
         };
         let volume = match muted {
             true => 0.,
-            false => volume,
+            false => level,
         };
         let percent = SharedString::from(format!("{}%", (volume * 100.).round() as i32));
         let playback = self.playback.clone();
@@ -943,10 +944,7 @@ impl MiniPlayer {
                 Button::new("mini-mute")
                     .ghost()
                     .small()
-                    .icon(match muted {
-                        true => "icons/volume-x.svg",
-                        false => "icons/volume-2.svg",
-                    })
+                    .leading(Speaker::new("mini-speaker", loudness(level, muted)))
                     .tooltip_above(match muted {
                         true => "player-unmute",
                         false => "player-mute",

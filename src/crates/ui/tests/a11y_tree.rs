@@ -39,9 +39,10 @@ use gpui::{
     div, px,
 };
 use ui::{
-    Button, Card, Checkbox, DraggedPin, Field, Form, Glowing as _, Input, Label, Menu, MenuItem,
-    OptionCard, OtpInput, PageDots, Pin, PinKind, Pinnable as _, Popovers, Radio, RangeScrubber,
-    RangeState, Scrubber, ScrubberState, SplitButton, Spot, Swell, Theme, Toast,
+    Button, Card, Checkbox, DraggedPin, Field, Form, Glowing as _, Input, Label, Loudness, Menu,
+    MenuItem, OptionCard, OtpInput, PageDots, Pin, PinKind, Pinnable as _, Popovers, Radio,
+    RangeScrubber, RangeState, Scrubber, ScrubberState, Speaker, SplitButton, Spot, Swell, Theme,
+    Toast,
 };
 
 /// Formats what the frame builder would put in the tree for `element`.
@@ -893,6 +894,42 @@ async fn glowed_row_keeps_its_role_and_name(cx: &mut TestAppContext) {
     assert!(
         lines.iter().any(|line| line.contains("name=Some(\"Ada\")")),
         "a row that fades its hover loses its name: {lines:?}"
+    );
+}
+
+#[gpui::test]
+async fn speaker_button_keeps_its_role_and_name(cx: &mut TestAppContext) {
+    let lines = open_probe(cx, |window, cx| {
+        let element = Button::new("volume")
+            .leading(Speaker::new("speaker", Loudness::Medium))
+            .tooltip("player-mute")
+            .render(window, cx)
+            .into_element();
+        snapshot("speaker-button", &element)
+    });
+    let lines = rendered(&lines, "speaker-button");
+    assert!(
+        lines.iter().any(|line| line.contains("role=Button")),
+        "a volume button with a speaker leading drops out of the tree: {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|line| line.contains("name=Some")),
+        "a volume button with a speaker leading loses its name: {lines:?}"
+    );
+}
+
+#[gpui::test]
+async fn speaker_draws_without_adding_a_node(cx: &mut TestAppContext) {
+    let lines = open_probe(cx, |window, cx| {
+        let element = Speaker::new("speaker", Loudness::High)
+            .render(window, cx)
+            .into_element();
+        snapshot("speaker", &element)
+    });
+    let lines = rendered(&lines, "speaker");
+    assert!(
+        lines.iter().all(|line| line.contains("NO NODE")),
+        "a speaker adds a node of its own beside the button that names it: {lines:?}"
     );
 }
 

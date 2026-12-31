@@ -6,12 +6,12 @@ use gpui::{
 use i18n::t;
 use state::Playback;
 use ui::{
-    ActiveTheme as _, Button, GLASS_FILL, Glass as _, Notches as _, Rising as _, Scrubber,
-    ScrubberState, Smooth as _, Swell, Text,
+    ActiveTheme as _, Button, GLASS_FILL, Glass as _, Loudness, Notches as _, Rising as _,
+    Scrubber, ScrubberState, Smooth as _, Speaker, Swell, Text,
 };
 
 use crate::shared::seek::SeekLook as _;
-use crate::shared::transport::{NOTCH, percent, volume_icon};
+use crate::shared::transport::{NOTCH, percent};
 
 /// How tall the slider stands once it has risen.
 pub(crate) const VOLUME_RISE: f32 = 132.;
@@ -122,7 +122,7 @@ pub(crate) fn inline_volume<V: VolumeHost>(
         .w_full()
         .child(
             div().flex_none().w(clock).flex().items_center().justify_end().child(
-                mute_button(level, cx)
+                mute_button(loudness(level, muted), cx)
                     .when(frosted, Button::frosted)
                     .name(match muted {
                         true => t!("player-unmute"),
@@ -172,7 +172,7 @@ pub(crate) fn volume_slider<V: VolumeHost>(
         .gap_1()
         .on_scroll(cx.listener(turn_volume))
         .child(
-            mute_button(level, cx)
+            mute_button(loudness(level, muted), cx)
                 .tooltip_above(match muted {
                     true => "player-unmute",
                     false => "player-mute",
@@ -218,7 +218,7 @@ pub(crate) fn rising_volume<V: VolumeHost>(
                     cx.notify();
                 }))
                 .child(
-                    mute_button(level, cx)
+                    mute_button(loudness(level, muted), cx)
                         .when(frosted, Button::frosted)
                         .when_some(grow, |button, depth| {
                             button.grow(depth).hover_tint(theme.primary)
@@ -294,13 +294,12 @@ pub(crate) fn rising_volume<V: VolumeHost>(
         })
 }
 
-fn mute_button<V: VolumeHost>(level: f32, cx: &mut Context<V>) -> Button {
+fn mute_button<V: VolumeHost>(loudness: Loudness, cx: &mut Context<V>) -> Button {
     Button::new("volume")
         .ghost()
         .small()
         .barred()
-        .icon(volume_icon(level))
-        .snapping()
+        .leading(Speaker::new("speaker", loudness))
         .on_click(cx.listener(|this: &mut V, _, _, cx| {
             this.playback()
                 .update(cx, |playback, cx| playback.toggle_muted(cx));
@@ -343,4 +342,40 @@ fn end_slide<V: VolumeHost>(host: &mut V, cx: &mut Context<V>) {
         .update(cx, |playback, cx| playback.end_volume_slide(cx));
     host.released(cx);
     cx.notify();
+}
+
+/// How the speaker shows a volume `level` from 0 to 1. It goes by the whole percent the slider
+/// reads out, so the icon changes exactly at 25% and 50%.
+pub(crate) fn loudness(level: f32, muted: bool) -> Loudness {
+    match (level * 100.).round() {
+        _ if muted => Loudness::Muted,
+        percent if percent < 25. => Loudness::Low,
+        percent if percent < 50. => Loudness::Medium,
+        _ => Loudness::High,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ui::Loudness;
+
+    use super::loudness;
+
+    #[test]
+    fn the_speaker_gains_waves_as_the_volume_rises() {
+        let shown = [0.01, 0.24, 0.25, 0.49, 0.499, 0.5, 1.].map(|level| loudness(level, false));
+        assert_eq!(
+            shown,
+            [
+                Loudness::Low,
+                Loudness::Low,
+                Loudness::Medium,
+                Loudness::Medium,
+                Loudness::High,
+                Loudness::High,
+                Loudness::High,
+            ]
+        );
+        assert_eq!(loudness(0., true), Loudness::Muted);
+    }
 }
