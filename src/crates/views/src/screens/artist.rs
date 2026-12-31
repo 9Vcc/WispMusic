@@ -356,17 +356,13 @@ impl ArtistView {
             .items_center()
             .gap_2()
             .child(
-                HeroPlayButton::new(
-                    "play-artist",
-                    self.popular.as_ref().clone(),
-                    self.playback.clone(),
-                )
-                .load_origin(self.playing_from(cx)),
+                HeroPlayButton::new("play-artist", self.popular.clone(), self.playback.clone())
+                    .load_origin(self.playing_from(cx)),
             )
             .child(
                 HeroPlayButton::shuffle(
                     "shuffle-artist",
-                    self.popular.as_ref().clone(),
+                    self.popular.clone(),
                     self.playback.clone(),
                 )
                 .load_origin(self.playing_from(cx)),

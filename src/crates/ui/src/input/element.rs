@@ -334,7 +334,7 @@ impl Element for Text {
         self.input.update(cx, |input, _| {
             // An empty field keeps the layout too: the IME asks for the caret box before the
             // first character lands, and without a line it has nowhere to put its window.
-            input.last_layout = Some(line);
+            input.last_layout = Some(Box::new(line));
             input.last_bounds = Some(Bounds::from_corners(origin, bounds.bottom_right()));
         });
     }

@@ -272,7 +272,7 @@ impl SongView {
             .gap_3()
             .child(HeroPlayButton::new(
                 "play-song",
-                vec![track.clone()],
+                Rc::new(vec![track.clone()]),
                 self.playback.clone(),
             ))
             .children(self.like_button(track, cx))

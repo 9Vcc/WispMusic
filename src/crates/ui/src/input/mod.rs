@@ -428,7 +428,8 @@ pub struct Input {
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
-    last_layout: Option<ShapedLine>,
+    /// Boxed, since the app makes about a hundred fields and few of them are ever drawn.
+    last_layout: Option<Box<ShapedLine>>,
     last_bounds: Option<Bounds<Pixels>>,
     /// The caret and layout an input last pushed the IME position for, so a composition that
     /// scrolls the text or moves the caret takes the IME's window along with it.
